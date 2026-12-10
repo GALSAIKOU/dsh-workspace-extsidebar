@@ -58,6 +58,14 @@
 未做：窄窗让位、跨会话切换不刷新、编辑保存/上传/打包下载、Git diff 内容、卸载回归（见 NOTES.md 待办）。
 过程中把窗口临时放大到 3600×2000，验证后已恢复原尺寸 (950,428,1942×1243)。
 
+### 署名与命名核查（2026-12-10 用户确认）
+
+- 用户确认：该插件为自己在离线环境所作，不存在需要保留的第三方个人署名。
+- 许可证版权行随改名同步为 `dsh-workspace-extsidebar contributors`；fork 对上游
+  `@deepseek-ai/dsh-client-ui-layout`（DeepSeek-AI, MIT）的衍生声明保留不动。
+- 公开检索：`dsh-workspace-sidebar-region` / `dsh-workspace-extsidebar` /
+  `dsh-client-ui-layout-4col` 均无命中；同类 `dsh-workspace-sidebar` 若干但与四栏实现不同构。
+
 ### 待确认
 
 - 剩余真机项按 `tests/ACCEPTANCE.md` 补签（见 NOTES.md 待办）

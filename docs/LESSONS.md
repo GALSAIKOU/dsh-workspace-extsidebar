@@ -9,10 +9,16 @@
 | 包名 / 客户端模块 id / loader 行 id / 日志前缀 | **改** | 对外身份，需与仓名一致 |
 | 显示名（locale `meta.title`） | 改为「工作区扩展侧边栏」/「Workspace Ext Sidebar」 | 用户可以感知的名字 |
 | 文档、脚本、MANIFEST、离线包名 | **改** | 保持单一事实来源 |
+| LICENSE 版权行（`… contributors`） | **改**（2026-12-10 用户确认为自研工具后） | 原名只是占位；fork 对 `@deepseek-ai/dsh-client-ui-layout`（DeepSeek-AI, MIT）的衍生声明保留 |
 | `localStorage` 键（`dsh.workspace-region.v1.*`） | **不改** | 已装机的用户偏好不能丢；键域本身按工作区隔离，与名字无关 |
 | 宿主 HTTP 路由（`/workspace-region/*`） | **不改** | client 与 host 之间的内部协议；改名没有收益，反而扩大回归面 |
 | locale 命名空间 `workspaceRegion`、快捷键 id `sidebar.workspace.toggle` | **不改** | 同上，属内部契约 |
 | fork 包名 `dsh-client-ui-layout-4col` | **不改** | 它表明「基于上游 ui-layout 的四栏衍生」，便于宿主升级时重基线 |
+
+命名唯一性（2026-12-10 检索）：`dsh-workspace-sidebar-region`、`dsh-workspace-extsidebar`、
+`dsh-client-ui-layout-4col` 在公开检索中均无命中；同类插件多叫 `dsh-workspace-sidebar`
+（ivanant / yeloooooooooo / longyi-0x0 等，走会话右栏路线）或 `dsh-better-sidebar`，
+没有同功能的「四栏 fork + workspacebar 轨道」实现。改名反而避开了那个拥挤的名字。
 
 旧名残留检查已固化在 `tests/check-static.ps1`（扫描 packages/forks/tools/tests），
 文档中仅 `LESSONS.md` 与上游 `MANIFEST.original.json` 允许出现旧名。
