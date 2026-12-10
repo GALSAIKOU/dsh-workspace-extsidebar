@@ -53,6 +53,7 @@
 | 改动页（G1） | ✅ 分支栏、拉取/推送、提交输入框、未暂存分组（AGENTS.md）就位 | changes-tab.png |
 | Host 路由 | ✅ `/workspace-region/raw`、`/workspace-region/fs` 返回 403（围栏生效），未知路由 404 | curl 实测 |
 | 组合/版本 | ✅ `--dump-config` 两个 bundle 均在组合中，loader 行 `workspace-extsidebar`，宿主 0.2.2-rc.5 | run-all |
+| 持久化（T2） | ✅ 重启 DSH 后第四栏仍为展开态（窄窗下让位、入口呈琥珀色），放大窗口即恢复原宽度与页签（改动页 + AGENTS.md 实例） | restart-persistence.png / persistence-wide.png |
 
 未做：窄窗让位、跨会话切换不刷新、编辑保存/上传/打包下载、Git diff 内容、卸载回归（见 NOTES.md 待办）。
 过程中把窗口临时放大到 3600×2000，验证后已恢复原尺寸 (950,428,1942×1243)。
