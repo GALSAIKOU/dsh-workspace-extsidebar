@@ -56,6 +56,30 @@
 - 隔离安装测试用最小 profile（仅两个核心 bundle），证明插件**不依赖本机已有插件**，
   也顺带验证卸载能把 profile 还原。
 
+## 0.9.0 批次的坑（2026-12-10）
+
+- **“自动保存不生效”是两处叠加**：`saveRefLazy` 只声明、从未赋值，定时器自然什么也不做；
+  即使赋值，`save()` 成功后会 `setEditing(false)`，把正在编辑的文档踢回预览。修复必须同时
+  处理：自动保存传 `{keepEditing:true}`，并让编辑栏只在手动模式出现保存/取消。
+- **完整路径打不开不是解析问题**：`openPathAsTab` 调用了不存在的 `openExternalInstance`，
+  ReferenceError 被 async 调用吞掉，表现只是“没反应”。新增外部页签入口时，
+  render-smoke 必须直接断言这个函数，而不是只渲染一个手工构造的 external 实例。
+- **内容搜索的“完整”是产品契约**：宿主曾用 60s deadline + 5 万条记录预算 + 每文件 2000 条
+  + 4MB 文件上限；任何一项都会让“找全”变成假话。现在只在客户端断开时 kill rg。
+  代价是超大仓首次搜索可能很久，这是用户明确选择的方向，不要擅自加回上限。
+- **`CONTENT_HUNKS_PER_FILE` / `CONTENT_FLUSH_MS` 竟然从未定义**：`node --check` 只查语法，
+  渲染冒烟又没走流式命中路径，于是内容搜索在第一帧就 ReferenceError。现在 `runContentSearch`
+  被 render-smoke 用假 fetch/Response 端到端跑一遍；凡是“只在一个分支里用到”的常量，
+  都要有测试走到那个分支。
+- **rg 的 submatch 偏移是 UTF-8 字节**，直接当 JS 字符串下标会切坏中文；高亮前必须做一次
+  码点→字节映射（见 `utf8ByteMap`）。文件名高亮是 JS 下标，不能复用同一映射。
+- **Ctrl+F 不要注册进宿主 shortcuts**：宿主已有该默认键，`shortcuts.register` 会对重复默认
+  抛 `Conflicting shortcut defaults`，反而变成启动失败。栏内快捷键用本地匹配 +
+  `data-workspace-region` 聚焦范围，设置页自行录制。
+- **初始化必须可失败**：host `apply` 用整体 try + 每路由 guardedRoute；client 的 React
+  require 失败要返回惰性插件。错误写 `~/.dsh/logs/dsh-workspace-extsidebar.log`，
+  客户端经 `/workspace-region/clientlog` 回传，别只依赖 DevTools。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入

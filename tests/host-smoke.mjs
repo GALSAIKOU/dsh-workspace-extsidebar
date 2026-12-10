@@ -1,0 +1,265 @@
+/**
+ * Host-half smoke test.
+ *
+ * Verifies the parts of `index.js` that the client render harness cannot see:
+ *  - SVN status parsing (the seven-column format and the `xy` mapping),
+ *  - git status / diff over the real `git` binary,
+ *  - non-repository fallback (`vcs: "none"`),
+ *  - a complete streamed content search with the vendored ripgrep (no
+ *    deadline / no record cap: the response must reach `done`).
+ *
+ * Everything runs against temporary directories and a fake plugin context;
+ * the real DSH installation is never touched.
+ */
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..");
+const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
+const { parseSvnStatus } = await import(pathToFileURL(path.join(pluginDir, "vcs.js")).href);
+
+let failed = 0;
+function check(name, fn) {
+  try {
+    fn();
+    console.log(`PASS  ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL  ${name} :: ${error && error.message}`);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * SVN status parser                                                   *
+ * ------------------------------------------------------------------ */
+
+check("SVN status parser keeps changed paths and drops ignored/external ones", () => {
+  const row = (flags, file) => `${flags.padEnd(7, " ")} ${file}`;
+  const entries = parseSvnStatus(
+    [
+      row("M", "src/app.py"),
+      row(" M", "prop-only.py"),
+      row("?", "new file.txt"),
+      row("!", "missing.py"),
+      row("I", "ignored.log"),
+      row("X", "external"),
+      "",
+    ].join("\r\n"),
+  );
+  const byPath = Object.fromEntries(entries.map((entry) => [entry.path, entry]));
+  if (!byPath["src/app.py"] || byPath["src/app.py"].xy !== " M") throw new Error("modified file missing/wrong xy");
+  if (!byPath["prop-only.py"] || byPath["prop-only.py"].xy !== " M") throw new Error("property-only change missing");
+  if (!byPath["new file.txt"]) throw new Error("path with a space was not preserved");
+  if (!byPath["missing.py"]) throw new Error("missing file missing");
+  if (byPath["ignored.log"] || byPath["external"]) throw new Error("ignored/external entries leaked through");
+  if (entries.length !== 4) throw new Error(`expected 4 entries, got ${entries.length}`);
+});
+
+/* ------------------------------------------------------------------ *
+ * Fake DSH context                                                    *
+ * ------------------------------------------------------------------ */
+
+const routes = new Map();
+let workspaceRoot = tmpdir();
+const ctx = {
+  connection: { requestRejection: () => undefined },
+  webServer: {
+    register(spec) {
+      routes.set(spec.path, spec.handler);
+      return () => {};
+    },
+  },
+  effect(fn) {
+    return fn();
+  },
+  sessions: {
+    get() {
+      return { header: { cwd: workspaceRoot } };
+    },
+  },
+  get() {
+    return undefined;
+  },
+};
+
+const plugin = await import(pathToFileURL(path.join(pluginDir, "index.js")).href);
+plugin.apply(ctx);
+check("host plugin registers all routes without throwing", () => {
+  for (const route of ["/workspace-region/git", "/workspace-region/res", "/workspace-region/clientlog"]) {
+    if (!routes.has(route)) throw new Error(`missing route ${route}`);
+  }
+});
+
+function call(routePath, method, url, body) {
+  return new Promise((resolve, reject) => {
+    const handler = routes.get(routePath);
+    if (typeof handler !== "function") {
+      reject(new Error(`missing route ${routePath}`));
+      return;
+    }
+    const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
+    const req = {
+      method,
+      url,
+      headers: {},
+      on() {
+        return this;
+      },
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) yield chunk;
+      },
+    };
+    const res = {
+      statusCode: 0,
+      headers: {},
+      writableEnded: false,
+      destroyed: false,
+      chunks: [],
+      writeHead(code, headers) {
+        this.statusCode = code;
+        this.headers = headers || {};
+      },
+      write(data) {
+        this.chunks.push(String(data));
+        return true;
+      },
+      end(data) {
+        if (data !== undefined) this.chunks.push(String(data));
+        this.writableEnded = true;
+        resolve({ code: this.statusCode, text: this.chunks.join("") });
+      },
+      destroy() {
+        this.destroyed = true;
+      },
+    };
+    Promise.resolve(handler(req, res)).catch(reject);
+  });
+}
+
+const tempDirs = [];
+function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/* ------------------------------------------------------------------ *
+ * Git status / diff / non-repo fallback                               *
+ * ------------------------------------------------------------------ */
+
+const hasGit = spawnSync("git", ["--version"], { windowsHide: true }).status === 0;
+const repo = tempDir("wsr-git-");
+if (hasGit) {
+  execFileSync("git", ["init", "-q", repo], { windowsHide: true });
+  execFileSync("git", ["-C", repo, "config", "user.email", "test"], { windowsHide: true });
+  execFileSync("git", ["-C", repo, "config", "user.name", "test"], { windowsHide: true });
+  writeFileSync(path.join(repo, "a.txt"), "alpha needle\n");
+  execFileSync("git", ["-C", repo, "add", "a.txt"], { windowsHide: true });
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", "one"], { windowsHide: true });
+  writeFileSync(path.join(repo, "a.txt"), "alpha needle changed\nneedle again\n");
+}
+
+const plain = tempDir("wsr-plain-");
+writeFileSync(path.join(plain, "note.txt"), "plain needle\n");
+
+if (hasGit) {
+  await (async () => {
+    workspaceRoot = repo;
+    const response = await call("/workspace-region/git", "POST", "/workspace-region/git/status", { sessionId: "s1" });
+    check("git status reports the modified file", () => {
+      const payload = JSON.parse(response.text);
+      if (payload.vcs !== "git" || payload.isRepo !== true) throw new Error(response.text);
+      if (!payload.entries.some((entry) => entry.path === "a.txt" && entry.xy.includes("M"))) {
+        throw new Error(`modified file missing: ${response.text}`);
+      }
+    });
+    const diff = await call("/workspace-region/git", "POST", "/workspace-region/git/diff", {
+      sessionId: "s1",
+      path: "a.txt",
+      vcs: "git",
+    });
+    check("git diff returns the working-tree patch", () => {
+      const payload = JSON.parse(diff.text);
+      if (payload.vcs !== "git" || !payload.unstaged.includes("needle again")) throw new Error(diff.text);
+    });
+  })();
+} else {
+  console.log("SKIP  git status/diff (git is not installed)");
+}
+
+workspaceRoot = plain;
+const nonRepo = await call("/workspace-region/git", "POST", "/workspace-region/git/status", { sessionId: "s1" });
+check("non-repository workspace falls back to vcs:none", () => {
+  const payload = JSON.parse(nonRepo.text);
+  if (payload.vcs !== "none" || payload.entries.length !== 0) throw new Error(nonRepo.text);
+});
+
+/* ------------------------------------------------------------------ *
+ * Content search (vendored ripgrep)                                  *
+ * ------------------------------------------------------------------ */
+
+const rgName = process.platform === "win32" ? "rg.exe" : "rg";
+const rgPath = path.join(
+  repoRoot,
+  "vendor",
+  "ripgrep",
+  "@vscode",
+  `ripgrep-${process.platform}-${process.arch}`,
+  "bin",
+  rgName,
+);
+if (existsSync(rgPath)) {
+  process.env.DSH_WORKSPACE_REGION_RG = rgPath;
+  workspaceRoot = plain;
+  const search = await call(
+    "/workspace-region/res",
+    "GET",
+    "/workspace-region/res/content?sessionId=s1&q=needle&gitignore=1",
+  );
+  check("content search streams matches and finishes (no deadline)", () => {
+    const frames = search.text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const failure = frames.find((frame) => frame.type === "error");
+    if (failure) throw new Error(JSON.stringify(failure));
+    const done = frames.find((frame) => frame.type === "done");
+    if (done === undefined) throw new Error(`no done frame: ${search.text}`);
+    const matches = frames.filter((frame) => frame.type === "match");
+    if (matches.length !== 1) throw new Error(`expected 1 match, got ${matches.length}`);
+    if (!Array.isArray(matches[0].ranges) || matches[0].ranges.length !== 1) {
+      throw new Error("the match lost its submatch ranges");
+    }
+  });
+} else {
+  console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Cleanup                                                             *
+ * ------------------------------------------------------------------ */
+
+for (const dir of tempDirs) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (_unavailable) {
+    /* best effort */
+  }
+}
+
+if (failed > 0) {
+  console.log(`\nhost smoke: ${failed} failure(s)`);
+  process.exit(1);
+}
+console.log("\nhost smoke: all checks passed");

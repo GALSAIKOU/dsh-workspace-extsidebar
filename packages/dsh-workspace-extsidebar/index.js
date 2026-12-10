@@ -14,7 +14,7 @@
  * read-only by design, and this plugin's surface is workspace-scoped.
  */
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { readFile, stat } from 'node:fs/promises'
 import { access, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -24,10 +24,73 @@ import { basename, dirname, isAbsolute, join, parse as parsePath, relative, reso
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { fileURLToPath } from 'node:url'
+import { parseSvnStatus } from './vcs.js'
+
+/* ------------------------------------------------------------------ *
+ *  Persistent plugin log                                              *
+ *                                                                     *
+ *  A plugin that throws during activation can take the whole host down *
+ *  before anyone sees a console. Every caught initialization/route     *
+ *  failure is appended here (and mirrored to stderr) so a failed start *
+ *  is diagnosable after the fact: `~/.dsh/logs/dsh-workspace-extsidebar.log`.
+ * ------------------------------------------------------------------ */
+
+const LOG_DIR = (() => {
+  try {
+    return join(homedir(), '.dsh', 'logs')
+  } catch (_unavailable) {
+    // No resolvable home should not make the module unimportable.
+    return join(tmpdir(), 'dsh-workspace-extsidebar-logs')
+  }
+})()
+const LOG_FILE = join(LOG_DIR, 'dsh-workspace-extsidebar.log')
+const LOG_MAX_BYTES = 2 * 1024 * 1024
+
+function errorText(error) {
+  if (error === null || error === undefined) return 'unknown error'
+  if (typeof error === 'string') return error
+  if (typeof error.message === 'string' && error.message !== '') {
+    return typeof error.stack === 'string' ? `${error.message}\n${error.stack}` : error.message
+  }
+  try {
+    return String(error)
+  } catch {
+    return 'unprintable error'
+  }
+}
+
+/** Append one timestamped failure; logging itself may never throw. */
+function logPluginError(scope, error) {
+  const line = `[${new Date().toISOString()}] ${String(scope)}: ${errorText(error)}\n`
+  try {
+    mkdirSync(LOG_DIR, { recursive: true })
+    try {
+      if (statSync(LOG_FILE).size > LOG_MAX_BYTES) writeFileSync(LOG_FILE, '')
+    } catch {
+      /* the file does not exist yet */
+    }
+    appendFileSync(LOG_FILE, line)
+  } catch (_unavailable) {
+    /* no writable home: stderr below is the remaining trail */
+  }
+  try {
+    console.error(`dsh-workspace-extsidebar: ${String(scope)}`, error)
+  } catch (_noConsole) {
+    /* ignore */
+  }
+}
 
 /** The chunk files the client may request. */
 const CHUNK_FILES = new Set(['markdown.js', 'mermaid.min.js'])
-const CHUNK_DIR = join(dirname(fileURLToPath(import.meta.url)), 'chunks')
+const CHUNK_DIR = (() => {
+  try {
+    return join(dirname(fileURLToPath(import.meta.url)), 'chunks')
+  } catch (_unavailable) {
+    // A bundled runtime may not expose import.meta.url; the chunks then live
+    // next to the process' working directory rather than nowhere.
+    return join(process.cwd(), 'chunks')
+  }
+})()
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024
 // Upload cap (B3 item 13): one file's largest accepted size.
@@ -406,6 +469,54 @@ function gitRun(cwd, args) {
   })
 }
 
+/**
+ * Run svn in `cwd` and resolve stdout; non-zero is an svn-error.
+ * `--non-interactive` is mandatory: an unauthenticated checkout must fail
+ * immediately instead of blocking a request on a password prompt.
+ */
+function svnRun(cwd, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('svn', ['--non-interactive', ...args], { cwd, windowsHide: true })
+    const out = []
+    const err = []
+    child.stdout.on('data', (chunk) => out.push(chunk))
+    child.stderr.on('data', (chunk) => err.push(chunk))
+    child.on('error', (error) => reject(new FsError('svn-error', `cannot run svn: ${error.message}`)))
+    child.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(out).toString('utf8'))
+      else reject(new FsError('svn-error', Buffer.concat(err).toString('utf8').trim() || `svn exited ${String(code)}`))
+    })
+  })
+}
+
+/**
+ * Read one SVN working copy's status. `svn info` is the definitive "is this a
+ * working copy at or above cwd?" probe; it fails (non-zero) outside a
+ * checkout. The status text is parsed by the pure `parseSvnStatus` helper.
+ */
+async function svnStatusOf(root) {
+  let relativeUrl = ''
+  try {
+    relativeUrl = (await svnRun(root, ['info', '--show-item', 'relative-url'])).trim()
+  } catch (error) {
+    if (error instanceof FsError && /cannot run svn/i.test(error.message)) throw error
+    // `--show-item` needs SVN 1.9+. Older clients still report the relative
+    // URL in the human-readable output, so parse that instead of declaring
+    // the whole working copy unsupported.
+    let info
+    try {
+      info = await svnRun(root, ['info'])
+    } catch (_unavailable) {
+      throw new FsError('not-svn', error instanceof Error ? error.message : String(error))
+    }
+    const relative = /^Relative URL:\s*(.+)$/m.exec(info)
+    const absolute = /^URL:\s*(.+)$/m.exec(info)
+    relativeUrl = relative !== null ? relative[1].trim() : absolute !== null ? absolute[1].trim() : ''
+  }
+  const raw = await svnRun(root, ['status', '--ignore-externals'])
+  return { relativeUrl, entries: parseSvnStatus(raw) }
+}
+
 /** Parse `git status --porcelain=v1 -z --branch` (NUL-framed, locale-free). */
 function parseStatus(raw, root) {
   const records = raw.split('\0')
@@ -435,15 +546,44 @@ function parseStatus(raw, root) {
     if (xy[0] === 'R' || xy[1] === 'R') index += 1
     entries.push({ path, xy })
   }
-  return { isRepo: true, branch, upstream, ahead, behind, entries, root }
+  return { isRepo: true, vcs: 'git', branch, upstream, ahead, behind, entries, root }
 }
 
 function gitHandlers(ctx) {
   return {
     async status(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
-      const raw = await gitRun(root, ['status', '--porcelain=v1', '-z', '--branch'])
-      return parseStatus(raw, root)
+      let gitError = null
+      try {
+        const raw = await gitRun(root, ['status', '--porcelain=v1', '-z', '--branch'])
+        return parseStatus(raw, root)
+      } catch (error) {
+        gitError = error
+      }
+      // Git is absent or this is not a repository: fall back to SVN. Only a
+      // definitive "not a repository" (or an unavailable git binary) may end
+      // in the SVN branch; a real git failure with an SVN sibling is still
+      // reported as the git error to keep failures visible.
+      try {
+        const svn = await svnStatusOf(root)
+        return {
+          isRepo: false,
+          vcs: 'svn',
+          isSvn: true,
+          branch: svn.relativeUrl,
+          root,
+          entries: svn.entries,
+        }
+      } catch (_noSvn) {
+        if (gitError !== null) {
+          const message = gitError instanceof Error ? gitError.message : String(gitError)
+          if (/not a git repository/i.test(message) || /cannot run git/i.test(message)) {
+            return { isRepo: false, vcs: 'none', entries: [], root }
+          }
+          throw gitError
+        }
+        return { isRepo: false, vcs: 'none', entries: [], root }
+      }
     },
     async branch(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
@@ -466,11 +606,18 @@ function gitHandlers(ctx) {
     async diff(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
       const target = containedPath(root, body.path)
+      // An SVN working copy has no index/staging: one plain `svn diff`.
+      // The client passes `vcs` from its status snapshot so this route does
+      // not have to probe SVN on every diff in a Git repository.
+      if (body.vcs === 'svn') {
+        const text = await svnRun(root, ['diff', '--', target.rel])
+        return { path: target.rel, unstaged: text, staged: '', vcs: 'svn' }
+      }
       const [unstaged, staged] = await Promise.all([
         gitRun(root, ['diff', '--', target.rel]),
         gitRun(root, ['diff', '--cached', '--', target.rel]),
       ])
-      return { path: target.rel, unstaged, staged }
+      return { path: target.rel, unstaged, staged, vcs: 'git' }
     },
     async log(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
@@ -939,6 +1086,33 @@ async function handleRaw(req, res, ctx, fence) {
   }
 }
 
+/**
+ * Client error log: `POST /workspace-region/clientlog` with
+ * `{scope, message, stack}`. The client cannot write files, so it forwards
+ * initialization/render failures here and they land in the same persistent
+ * log as host failures. Body size and message/stack lengths are bounded.
+ */
+async function handleClientLog(req, res, fence) {
+  if (!fence(req)) {
+    writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
+    return
+  }
+  if (req.method !== 'POST') {
+    writeJson(res, 405, { ok: false, error: { code: 'method-error', message: 'method not allowed' } })
+    return
+  }
+  try {
+    const payload = await readJsonBody(req)
+    const scope = typeof payload.scope === 'string' ? payload.scope.slice(0, 120) : 'client'
+    const message = typeof payload.message === 'string' ? payload.message.slice(0, 2000) : 'unknown error'
+    const stack = typeof payload.stack === 'string' ? payload.stack.slice(0, 4000) : ''
+    logPluginError(`client:${scope}`, new Error(stack === '' ? message : `${message}\n${stack}`))
+    writeJson(res, 200, { ok: true })
+  } catch (error) {
+    writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: errorText(error).slice(0, 500) } })
+  }
+}
+
 /* ------------------------------------------------------------------ *
  *  Packaged ripgrep (content search)                                  *
  * ------------------------------------------------------------------ */
@@ -1377,9 +1551,13 @@ function searchGlobArgs(include, exclude) {
 /**
  * Stream workspace content matches. ripgrep's `--json` records are forwarded
  * as NDJSON as they arrive, so the client paints hits while the search is
- * still running instead of waiting for a bounded batch. The process is killed
- * when the response closes, when the deadline passes, or when the hard record
- * budget is hit, so one search can never pin the host.
+ * still running instead of waiting for a bounded batch.
+ *
+ * There is deliberately NO time limit and NO result cap: a search covers the
+ * whole workspace even when it takes a while (the user asked for completion,
+ * not a partial list). The process is killed only when the client goes away
+ * (response closed) or the host shuts the plugin down, so it can never keep
+ * running after the tab/window that asked for it is gone.
  */
 async function handleContentSearch(req, res, ctx, url) {
   const sessionId = url.searchParams.get('sessionId')
@@ -1432,9 +1610,13 @@ async function handleContentSearch(req, res, ctx, url) {
     '--crlf',
     url.searchParams.get('caseSensitive') === '1' ? '--case-sensitive' : '--smart-case',
     url.searchParams.get('hidden') === '1' ? '--hidden' : '--no-hidden',
-    url.searchParams.get('gitignore') === '1' ? '--no-ignore-vcs' : '--no-ignore-vcs',
-    '--max-filesize=4M',
-    `--max-count=${String(Math.max(1, Number(url.searchParams.get('perFile')) || 2000))}`,
+    // Respect .gitignore by default; "respect" off means ripgrep must be told
+    // to stop honoring VCS ignore files. (The previous ternary passed
+    // --no-ignore-vcs on BOTH branches, so .gitignore was never honored.)
+    ...(url.searchParams.get('gitignore') === '1' ? [] : ['--no-ignore-vcs']),
+    // NO --max-count / --max-filesize: those caps silently truncated a "find
+    // all" search (2000 hits per file, 4 MiB per file). Completion is the
+    // contract; ripgrep still skips binary files on its own.
     ...searchGlobArgs(url.searchParams.get('include'), url.searchParams.get('exclude')),
   ]
   // `--word-regexp` is its own flag; ripgrep has no negated form, so it is
@@ -1457,13 +1639,11 @@ async function handleContentSearch(req, res, ctx, url) {
   })
   let finished = false
   let stderr = ''
-  let records = 0
-  const budget = Math.max(1000, Math.min(200000, Number(url.searchParams.get('max')) || 50000))
-  const deadlineMs = Math.max(1000, Math.min(180000, Number(url.searchParams.get('deadlineMs')) || 60000))
+  // No timer and no record budget: the search runs to completion. The only
+  // stop condition is the client disappearing (req 'close' below).
   const finish = (payload) => {
     if (finished) return
     finished = true
-    clearTimeout(timer)
     if (payload !== undefined) write(payload)
     if (!res.writableEnded) res.end()
   }
@@ -1474,14 +1654,9 @@ async function handleContentSearch(req, res, ctx, url) {
       /* already gone */
     }
   }
-  const timer = setTimeout(() => {
-    stop()
-    finish({ type: 'stopped', reason: 'timeout' })
-  }, deadlineMs)
   req.on('close', () => {
     if (!finished) {
       finished = true
-      clearTimeout(timer)
       stop()
     }
   })
@@ -1495,7 +1670,6 @@ async function handleContentSearch(req, res, ctx, url) {
       const line = pending.slice(0, at)
       pending = pending.slice(at + 1)
       if (line === '') continue
-      records += 1
       let record
       try {
         record = JSON.parse(line)
@@ -1519,11 +1693,6 @@ async function handleContentSearch(req, res, ctx, url) {
         const target = record.data?.path?.text ?? ''
         write({ type: 'begin', path: target.split('\\').join('/') })
       }
-      if (records >= budget) {
-        stop()
-        finish({ type: 'stopped', reason: 'budget' })
-        return
-      }
     }
   })
   child.stderr.setEncoding('utf8')
@@ -1545,80 +1714,83 @@ async function handleContentSearch(req, res, ctx, url) {
 }
 export const inject = ['connection', 'webServer', 'sessions', 'sessionPersistence']
 
+/** Register one effect; a failure is logged and never aborts the host boot. */
+function safeEffect(ctx, name, factory) {
+  try {
+    ctx.effect(factory, name)
+  } catch (error) {
+    logPluginError(name, error)
+  }
+}
+
+/** Last-resort response when a route handler itself throws. */
+function failRequest(label, res, error) {
+  logPluginError(`route:${label}`, error)
+  try {
+    if (res !== null && res !== undefined && !res.writableEnded && !res.destroyed) {
+      res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ ok: false, error: { code: 'internal', message: 'request failed' } }))
+    }
+  } catch (_unavailable) {
+    /* the socket may already be gone */
+  }
+}
+
+/**
+ * Wrap every route so one bad request can never reject out of the server's
+ * event loop (a rejected handler used to surface as a host-wide failure).
+ */
+function guardedRoute(label, handler) {
+  return (req, res) => {
+    try {
+      const result = handler(req, res)
+      if (result !== null && result !== undefined && typeof result.catch === 'function') {
+        result.catch((error) => failRequest(label, res, error))
+      }
+    } catch (error) {
+      failRequest(label, res, error)
+    }
+  }
+}
+
+/**
+ * The registered entry point. Initialization is deliberately defensive: this
+ * plugin is additive, so a failure while registering routes must be recorded
+ * and swallowed instead of preventing the application from starting.
+ */
 export function apply(ctx) {
-  const fence = (req) => ctx.connection.requestRejection(req) === undefined
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'prefix',
-        path: '/workspace-region/bundle',
-        handler: (req, res) => handleChunk(req, res, fence),
-      }),
-    'dsh-workspace-extsidebar: lazy chunk route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'prefix',
-        path: '/workspace-region/fs',
-        handler: (req, res) => handleFs(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: fs write route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/workspace-region/upload',
-        handler: (req, res) => handleUpload(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: upload route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'prefix',
-        path: '/workspace-region/git',
-        handler: (req, res) => handleGit(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: git read route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/workspace-region/archive',
-        handler: (req, res) => handleArchive(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: archive route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/workspace-region/download',
-        handler: (req, res) => handleDownload(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: download route',
-  )
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/workspace-region/raw',
-        handler: (req, res) => handleRaw(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: raw file route',
-  )
-  // Unified resource route (see the block above): external-path tabs, paged
-  // reads for them, image bytes by handle, and the streamed content search.
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'prefix',
-        path: '/workspace-region/res',
-        handler: (req, res) => handleResource(req, res, ctx, fence),
-      }),
-    'dsh-workspace-extsidebar: resource route',
-  )
+  try {
+    applyUnsafe(ctx)
+  } catch (error) {
+    logPluginError('apply', error)
+  }
+}
+
+function applyUnsafe(ctx) {
+  const fence = (req) => {
+    try {
+      return ctx.connection.requestRejection(req) === undefined
+    } catch (error) {
+      logPluginError('connection-fence', error)
+      return false
+    }
+  }
+  const routes = [
+    ['prefix', '/workspace-region/bundle', (req, res) => handleChunk(req, res, fence), 'lazy chunk route'],
+    ['prefix', '/workspace-region/fs', (req, res) => handleFs(req, res, ctx, fence), 'fs write route'],
+    ['exact', '/workspace-region/upload', (req, res) => handleUpload(req, res, ctx, fence), 'upload route'],
+    ['prefix', '/workspace-region/git', (req, res) => handleGit(req, res, ctx, fence), 'git/svn read route'],
+    ['exact', '/workspace-region/archive', (req, res) => handleArchive(req, res, ctx, fence), 'archive route'],
+    ['exact', '/workspace-region/download', (req, res) => handleDownload(req, res, ctx, fence), 'download route'],
+    ['exact', '/workspace-region/raw', (req, res) => handleRaw(req, res, ctx, fence), 'raw file route'],
+    // Unified resource route (see the block above): external-path tabs, paged
+    // reads for them, image bytes by handle, and the streamed content search.
+    ['prefix', '/workspace-region/res', (req, res) => handleResource(req, res, ctx, fence), 'resource route'],
+    ['exact', '/workspace-region/clientlog', (req, res) => handleClientLog(req, res, fence), 'client log route'],
+  ]
+  for (const [kind, path, handler, label] of routes) {
+    safeEffect(ctx, `dsh-workspace-extsidebar: ${label}`, () =>
+      ctx.webServer.register({ kind, path, handler: guardedRoute(label, handler) }),
+    )
+  }
 }

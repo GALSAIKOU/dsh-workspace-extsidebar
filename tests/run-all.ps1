@@ -57,6 +57,7 @@ function Invoke-NodeStep([string]$Name, [string]$ScriptRelPath) {
 [void](Invoke-Step '静态检查' 'check-static.ps1')
 [void](Invoke-Step 'PII 扫描' 'check-pii.ps1')
 [void](Invoke-NodeStep '渲染冒烟（32 场景）' 'packages\dsh-workspace-extsidebar\verify\render-smoke.mjs')
+[void](Invoke-NodeStep '宿主半冒烟' 'tests\host-smoke.mjs')
 if (-not $SkipComposition) { [void](Invoke-Step '组合校验' 'verify-composition.ps1') }
 if ($WithInstallTempProfile) { [void](Invoke-Step '隔离安装验收' 'install-temp-profile.ps1') }
 

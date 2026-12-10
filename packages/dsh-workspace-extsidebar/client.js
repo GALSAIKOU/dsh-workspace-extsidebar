@@ -27,7 +27,27 @@
 window.__ModuleLoader__.load({
   id: "dsh-workspace-extsidebar",
   factory(require) {
-    const React = require("react");
+    // A module that cannot even obtain React must not take the client boot
+    // down: report it and register an inert plugin instead.
+    let React;
+    try {
+      React = require("react");
+    } catch (error) {
+      try {
+        console.error("dsh-workspace-extsidebar: cannot load react", error);
+      } catch (_noConsole) {
+        /* nothing else can be done here */
+      }
+      return { inject: [], apply() {} };
+    }
+    if (React === null || React === undefined || typeof React.createElement !== "function") {
+      try {
+        console.error("dsh-workspace-extsidebar: react module is unusable");
+      } catch (_noConsole) {
+        /* ignore */
+      }
+      return { inject: [], apply() {} };
+    }
     const h = React.createElement;
     const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
     const primitives = (() => {
@@ -59,6 +79,49 @@ window.__ModuleLoader__.load({
     // Search results render in batches so a large result set never blocks the
     // UI in one paint (feedback #2).
     const SEARCH_BATCH = 200;
+    // Content-search streaming cadence and per-file preview cap. The COUNT of
+    // hits is always the real total; only the lines drawn under one file are
+    // capped so a hot file cannot flood the list.
+    const CONTENT_FLUSH_MS = 120;
+    const CONTENT_HUNKS_PER_FILE = 50;
+    // The column's own shortcuts are LOCAL (not registered with the host
+    // shortcut service): Ctrl+F already belongs to the host's find command, so
+    // a second global default would collide. They are matched only while focus
+    // is inside the column, and every one of them is editable in Settings.
+    const DEFAULT_SHORTCUTS = {
+      findInFile: "Ctrl+F",
+      searchFiles: "Ctrl+Shift+F",
+    };
+    const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
+    // Stable key names for keys whose `event.key` changes with Shift or layout.
+    const CODE_KEY_NAMES = {
+      Slash: "/",
+      Backslash: "\\",
+      Comma: ",",
+      Period: ".",
+      Semicolon: ";",
+      Quote: "'",
+      BracketLeft: "[",
+      BracketRight: "]",
+      Minus: "-",
+      Equal: "=",
+      Backquote: "`",
+      Space: "Space",
+      Enter: "Enter",
+      Escape: "Escape",
+      Tab: "Tab",
+      Backspace: "Backspace",
+      Delete: "Delete",
+      Insert: "Insert",
+      Home: "Home",
+      End: "End",
+      PageUp: "PageUp",
+      PageDown: "PageDown",
+      ArrowUp: "ArrowUp",
+      ArrowDown: "ArrowDown",
+      ArrowLeft: "ArrowLeft",
+      ArrowRight: "ArrowRight",
+    };
 
     const zh = {
       "footer.label": "工作区扩展侧边栏",
@@ -140,6 +203,12 @@ window.__ModuleLoader__.load({
       "file.search.truncated": "结果过多，仅显示部分。",
       "file.search.progress": "正在显示 {shown}/{total}…",
       "file.search.working": "正在搜索…",
+      "file.autosave.saving": "正在自动保存…",
+      "file.autosave.pending": "等待自动保存…",
+      "file.autosave.saved": "已自动保存 {time}",
+      "file.autosave.on": "自动保存已开启",
+      "file.autosave.paused": "自动保存已暂停（磁盘上的文件已更改）",
+      "file.autosave.failed": "自动保存失败",
       "file.preview": "预览",
       "file.preview.loading": "正在读取文件…",
       "file.preview.rendering": "正在渲染…",
@@ -199,6 +268,9 @@ window.__ModuleLoader__.load({
       "file.removeMany.message": "确定删除选中的 {count} 项吗？此操作不可撤销。",
       "file.removeMany.done": "已删除 {count} 项。",
       "git.notRepo": "该工作区不是 Git 仓库。",
+      "changes.notRepo": "该工作区不是 Git / SVN 工作副本。",
+      "changes.svn": "SVN 改动",
+      "git.svnUnsupported": "SVN 工作副本不支持提交图与历史；请在「变更」页查看差异。",
       "file.git.badge": "查看改动：{path}",
       "git.clean": "工作区没有改动。",
       "git.staged": "已暂存",
@@ -315,6 +387,12 @@ window.__ModuleLoader__.load({
       "file.search.truncated": "Too many results; showing a part.",
       "file.search.progress": "Showing {shown}/{total}…",
       "file.search.working": "Searching…",
+      "file.autosave.saving": "Auto-saving…",
+      "file.autosave.pending": "Waiting to auto-save…",
+      "file.autosave.saved": "Auto-saved {time}",
+      "file.autosave.on": "Auto-save is on",
+      "file.autosave.paused": "Auto-save paused (the file changed on disk)",
+      "file.autosave.failed": "Auto-save failed",
       "file.preview": "Preview",
       "file.preview.loading": "Reading file…",
       "file.preview.rendering": "Rendering…",
@@ -374,6 +452,9 @@ window.__ModuleLoader__.load({
       "file.removeMany.message": "Delete the {count} selected item(s)? This cannot be undone.",
       "file.removeMany.done": "Deleted {count} item(s).",
       "git.notRepo": "This workspace is not a Git repository.",
+      "changes.notRepo": "This workspace is not a Git or SVN working copy.",
+      "changes.svn": "SVN changes",
+      "git.svnUnsupported": "An SVN working copy has no commit graph or history here; open the Changes page for its diffs.",
       "file.git.badge": "View changes: {path}",
       "git.clean": "No changes in the working tree.",
       "git.staged": "Staged",
@@ -510,10 +591,90 @@ window.__ModuleLoader__.load({
       autoEdit: false,
       autoSave: true,
       wrapLines: true,
+      shortcuts: { ...DEFAULT_SHORTCUTS },
       search: { ...DEFAULT_SEARCH_PREFS },
       // Named search setups: { name, ...searchConfig }[] (see normalizePresets).
       searchPresets: [],
     };
+
+    /** The display/parse name of one keyboard event. */
+    function shortcutKeyOf(event) {
+      if (CODE_KEY_NAMES[event.code] !== undefined) return CODE_KEY_NAMES[event.code];
+      if (typeof event.code === "string" && /^Key[A-Z]$/.test(event.code)) return event.code.slice(3);
+      if (typeof event.code === "string" && /^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+      if (typeof event.code === "string" && /^F[0-9]{1,2}$/.test(event.code)) return event.code;
+      if (typeof event.key === "string" && event.key !== "") {
+        return event.key.length === 1 ? event.key.toUpperCase() : event.key;
+      }
+      return "";
+    }
+
+    /** Canonical text for a keydown: modifier order is Ctrl, Alt, Shift, Meta. */
+    function shortcutFromEvent(event) {
+      const key = shortcutKeyOf(event);
+      if (key === "" || MODIFIER_KEYS.has(event.key)) return "";
+      const parts = [];
+      if (event.ctrlKey) parts.push("Ctrl");
+      if (event.altKey) parts.push("Alt");
+      if (event.shiftKey) parts.push("Shift");
+      if (event.metaKey) parts.push("Meta");
+      parts.push(key);
+      return parts.join("+");
+    }
+
+    /** Normalize a stored binding; an empty/invalid value falls back. */
+    function normalizeShortcut(raw, fallback) {
+      if (typeof raw !== "string") return fallback;
+      const parts = raw
+        .split("+")
+        .map((part) => part.trim())
+        .filter((part) => part !== "");
+      if (parts.length === 0) return fallback;
+      const key = parts[parts.length - 1];
+      const mods = new Set();
+      for (const part of parts.slice(0, -1)) {
+        const lower = part.toLowerCase();
+        if (lower === "ctrl" || lower === "control" || lower === "cmdorctrl" || lower === "primary") mods.add("Ctrl");
+        else if (lower === "alt" || lower === "option") mods.add("Alt");
+        else if (lower === "shift") mods.add("Shift");
+        else if (lower === "meta" || lower === "cmd" || lower === "command" || lower === "super") mods.add("Meta");
+        else return fallback;
+      }
+      if (key === "") return fallback;
+      const ordered = [];
+      if (mods.has("Ctrl")) ordered.push("Ctrl");
+      if (mods.has("Alt")) ordered.push("Alt");
+      if (mods.has("Shift")) ordered.push("Shift");
+      if (mods.has("Meta")) ordered.push("Meta");
+      ordered.push(key.length === 1 ? key.toUpperCase() : key);
+      return ordered.join("+");
+    }
+
+    /** Whether a keydown matches a stored binding. */
+    function shortcutMatches(event, binding) {
+      const expected = normalizeShortcut(binding, "");
+      if (expected === "") return false;
+      const actual = shortcutFromEvent(event);
+      return actual !== "" && actual === expected;
+    }
+
+    /**
+     * Dispatch one column-local shortcut event. The detail object is shared
+     * with the listeners, so a listener that handles it sets `detail.handled`
+     * and the root can then prevent the browser's own default for the key.
+     */
+    function emitColumnEvent(name, detail) {
+      try {
+        if (typeof window === "undefined" || window === null || typeof window.dispatchEvent !== "function") {
+          return false;
+        }
+        if (typeof CustomEvent !== "function") return false;
+        window.dispatchEvent(new CustomEvent(name, { detail: detail }));
+        return true;
+      } catch (_unavailable) {
+        return false;
+      }
+    }
 
     function normalizeSearchPrefs(raw) {
       const value = raw !== null && typeof raw === "object" ? raw : {};
@@ -567,6 +728,13 @@ window.__ModuleLoader__.load({
         autoEdit: value.autoEdit === true,
         autoSave: value.autoSave !== false,
         wrapLines: value.wrapLines !== false,
+        shortcuts: (() => {
+          const raw = value.shortcuts !== null && typeof value.shortcuts === "object" ? value.shortcuts : {};
+          return {
+            findInFile: normalizeShortcut(raw.findInFile, DEFAULT_SHORTCUTS.findInFile),
+            searchFiles: normalizeShortcut(raw.searchFiles, DEFAULT_SHORTCUTS.searchFiles),
+          };
+        })(),
         search: normalizeSearchPrefs(value.search),
         searchPresets: normalizePresets(value.searchPresets),
       };
@@ -1036,6 +1204,53 @@ window.__ModuleLoader__.load({
       let n = 2;
       while (tabs.instances.some((row) => row.key === `${base}#${n}`)) n += 1;
       return `${base}#${n}`;
+    }
+
+    /**
+     * Open a file resolved from a FULL path typed into the search box. The
+     * host answers `{ absolutePath, token, name, mtimeMs, … }`; the tab keeps
+     * the absolute path and the opaque read/write handle, so it behaves like a
+     * workspace tab while living outside it. Re-opening the same path focuses
+     * the existing tab (and refreshes its handle, which a host restart
+     * invalidates) instead of piling up duplicates.
+     */
+    function openExternalInstance(tabs, payload) {
+      const absolutePath =
+        payload !== null && payload !== undefined && typeof payload.absolutePath === "string"
+          ? payload.absolutePath.trim()
+          : "";
+      if (absolutePath === "") return tabs;
+      const key = fileInstanceKey(absolutePath);
+      const token = typeof payload.token === "string" ? payload.token : undefined;
+      const name =
+        typeof payload.name === "string" && payload.name !== "" ? payload.name : baseName(absolutePath);
+      const existing = tabs.instances.find((row) => row.key === key);
+      if (existing !== undefined) {
+        const instances = tabs.instances.map((row) =>
+          row.key === key ? { ...row, external: true, token, name, unread: false, cursorLine: 1 } : row,
+        );
+        return { ...tabs, activeType: "file", instances, active: { ...tabs.active, file: key } };
+      }
+      let instances = [
+        ...tabs.instances,
+        {
+          key,
+          type: "file",
+          kind: "file",
+          path: absolutePath,
+          external: true,
+          token,
+          name,
+          cursorLine: 1,
+          unread: false,
+        },
+      ];
+      const same = instances.filter((row) => row.type === "file");
+      if (same.length > INSTANCES_PER_TYPE_MAX) {
+        const dropped = new Set(same.slice(0, same.length - INSTANCES_PER_TYPE_MAX).map((row) => row.key));
+        instances = instances.filter((row) => !dropped.has(row.key));
+      }
+      return { ...tabs, activeType: "file", instances, active: { ...tabs.active, file: key } };
     }
 
     /** The file-tree tab: a single, always-reopenable instance (feedback #1/#2). */
@@ -1901,6 +2116,7 @@ window.__ModuleLoader__.load({
         ".wsr-hunkRow:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-hunkLine{flex:none;min-width:34px;text-align:right;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary))}",
         ".wsr-hunkText{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace)}",
+        ".wsr-hitMark{background:color-mix(in srgb,var(--dsw-alias-state-warning,#d97706) 40%,transparent);color:inherit;border-radius:2px;padding:0 1px}",
         ".wsr-hunkCount{flex:none;font-size:10px;line-height:14px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-interactive-bg-active);border-radius:8px;padding:0 5px;margin-left:auto}",
         ".wsr-row[data-content='true'] .wsr-rowName{font-weight:500}",
         // ---- long-line folding ------------------------------------------
@@ -1925,6 +2141,9 @@ window.__ModuleLoader__.load({
         ".wsr-setSwitch:checked{background:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-setSwitch:checked::after{transform:translateX(14px)}",
         ".wsr-setSwitch:disabled{cursor:default}",
+        ".wsr-setShortcut{flex:none;min-width:96px;padding:4px 8px;border-radius:5px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;white-space:nowrap}",
+        ".wsr-setShortcut:hover{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-setShortcut[data-recording='true']{border-color:var(--dsw-alias-state-business-primary,#2563eb);color:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-setSelect{flex:none;max-width:150px;height:24px;padding:0 4px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-base);color:inherit;font:inherit;font-size:12px}",
         // ---- drop target feedback ---------------------------------------
         ".wsr-pane[data-drop='true'],.wsr-filecontentPane[data-drop='true']{box-shadow:inset 0 0 0 2px var(--dsw-alias-state-business-primary,#2563eb)}",
@@ -2030,6 +2249,12 @@ window.__ModuleLoader__.load({
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-pager{display:flex;align-items:center;gap:6px;flex:none}",
         ".wsr-pagerInfo{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);min-width:52px;text-align:center}",
+        ".wsr-autosaveBar{gap:6px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:14px;white-space:nowrap}",
+        ".wsr-autosaveDot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-success,#16a34a);flex:none}",
+        ".wsr-autosaveBar[data-state='saving'] .wsr-autosaveDot{background:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-autosaveBar[data-state='pending'] .wsr-autosaveDot{background:var(--dsw-alias-state-warning,#d97706)}",
+        ".wsr-autosaveBar[data-state='paused'] .wsr-autosaveDot,.wsr-autosaveBar[data-state='error'] .wsr-autosaveDot{background:var(--dsw-alias-state-danger,#dc2626)}",
+        ".wsr-autosaveText{overflow:hidden;text-overflow:ellipsis}",
         ".wsr-markdown{flex:1;min-height:0;display:flex;overflow:hidden}",
         ".wsr-toc{flex:none;width:180px;max-width:40%;overflow-y:auto;padding:8px 10px;border-right:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-tocTitle{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);margin-bottom:4px}",
@@ -2120,6 +2345,7 @@ window.__ModuleLoader__.load({
         ".wsr-diffTitle{padding:6px 10px;font-size:12px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}",
         ".wsr-diffText{flex:1;min-height:0;overflow:auto;margin:0;padding:8px 10px;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;white-space:pre}",
         ".wsr-gitBadge{flex:none;min-width:18px;text-align:center;padding:0 3px;border-radius:3px;font-size:10px;line-height:14px;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-secondary);cursor:pointer}",
+        ".wsr-vcsBadge{flex:none;padding:0 5px;border-radius:3px;font-size:10px;line-height:14px;letter-spacing:.04em;background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-secondary)}",
         ".wsr-uploadMeta{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".wsr-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--dsw-alias-bg-base,#000) 45%,transparent);padding:12px}",
         ".wsr-overlayCard{width:100%;max-width:320px;padding:12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-base));box-shadow:0 10px 30px rgba(0,0,0,.25)}",
@@ -2569,6 +2795,10 @@ window.__ModuleLoader__.load({
           rows.push({
             path: group.path,
             name: (hunk.text || "").trim() || "L" + String(hunk.line),
+            // The raw line and rg's submatch byte offsets are kept so the row
+            // can mark the exact matched text instead of showing it plain.
+            text: typeof hunk.text === "string" ? hunk.text.replace(/[\r\n]+$/, "") : "",
+            ranges: Array.isArray(hunk.ranges) ? hunk.ranges : [],
             type: "hunk",
             depth: 1,
             line: hunk.line,
@@ -2580,6 +2810,75 @@ window.__ModuleLoader__.load({
         }
       }
       return rows;
+    }
+
+    /**
+     * ripgrep reports submatch offsets in UTF-8 BYTES; JavaScript strings are
+     * UTF-16 code units. Mapping every offset through one code-point walk keeps
+     * non-ASCII lines highlighted exactly (a byte offset used as a string index
+     * slices Chinese text mid-character otherwise).
+     */
+    function utf8ByteMap(text) {
+      const map = new Map();
+      const encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+      let bytes = 0;
+      let index = 0;
+      map.set(0, 0);
+      for (const char of text) {
+        bytes += encoder === null ? char.length : encoder.encode(char).length;
+        index += char.length;
+        map.set(bytes, index);
+      }
+      return map;
+    }
+
+    /** React children for `text` with each [start, end) range wrapped in mark. */
+    function highlightSegments(text, ranges, rangesAreBytes) {
+      const value = typeof text === "string" ? text : "";
+      if (value === "" || !Array.isArray(ranges) || ranges.length === 0) return [value];
+      const byteMap = rangesAreBytes === false ? null : utf8ByteMap(value);
+      const parts = [];
+      let cursor = 0;
+      let mark = 0;
+      for (const range of ranges) {
+        if (!Array.isArray(range) || range.length < 2) continue;
+        const start = byteMap === null ? range[0] : byteMap.get(range[0]) ?? range[0];
+        const end = byteMap === null ? range[1] : byteMap.get(range[1]) ?? range[1];
+        if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+        const from = Math.max(cursor, Math.max(0, Math.min(value.length, start)));
+        const to = Math.max(from, Math.max(0, Math.min(value.length, end)));
+        if (to <= from) continue;
+        if (from > cursor) parts.push(value.slice(cursor, from));
+        parts.push(
+          h(
+            "mark",
+            { key: `hit-${String(mark)}`, className: "wsr-hitMark" },
+            value.slice(from, to),
+          ),
+        );
+        mark += 1;
+        cursor = to;
+      }
+      if (cursor < value.length) parts.push(value.slice(cursor));
+      return parts.length === 0 ? [value] : parts;
+    }
+
+    /** Case-insensitive literal ranges for a NAME hit inside one file name. */
+    function literalRanges(text, query) {
+      const value = typeof text === "string" ? text : "";
+      const needle = typeof query === "string" ? query.trim() : "";
+      if (value === "" || needle === "") return [];
+      const hay = value.toLowerCase();
+      const lower = needle.toLowerCase();
+      const ranges = [];
+      let from = 0;
+      for (;;) {
+        const at = hay.indexOf(lower, from);
+        if (at === -1) break;
+        ranges.push([at, at + needle.length]);
+        from = at + needle.length;
+      }
+      return ranges;
     }
 
     /* ------------------------------------------------------------------ *
@@ -2705,18 +3004,19 @@ window.__ModuleLoader__.load({
             } else if (frame.type === "error") {
               failure = frame.message || "search failed";
             } else if (frame.type === "stopped") {
+              // The host no longer stops a search on time or record count, but
+              // an explicitly capped run may still report a reason. Mark the
+              // result as partial instead of pretending it completed.
               flush(true);
-              if (frame.reason === "budget") {
-                patchSearch({
-                  groups: groups.slice(),
-                  totalHits,
-                  matches: groups.map((g) => ({ path: g.path, type: "file" })),
-                  state: "done",
-                  truncated: true,
-                  running: false,
-                });
-                return;
-              }
+              patchSearch({
+                groups: groups.slice(),
+                totalHits,
+                matches: groups.map((g) => ({ path: g.path, type: "file" })),
+                state: "done",
+                truncated: true,
+                running: false,
+              });
+              return;
             }
           }
           // Stop painting a superseded run immediately.
@@ -3661,7 +3961,11 @@ window.__ModuleLoader__.load({
               },
             },
             h("span", { className: "wsr-hunkLine" }, String(row.line)),
-            h("span", { className: "wsr-hunkText" }, row.name),
+            h(
+              "span",
+              { className: "wsr-hunkText" },
+              row.text === "" ? row.name : highlightSegments(row.text, row.ranges),
+            ),
           );
         }
         const isDir = row.type === "directory";
@@ -3835,7 +4139,10 @@ window.__ModuleLoader__.load({
           h(
             "span",
             { className: "wsr-rowName", "data-dir": isDir || undefined, "data-chain": row.chain || undefined },
-            row.name,
+            // A NAME search result marks the matching part of the file name.
+            search !== null && search.mode !== "content"
+              ? highlightSegments(row.name, literalRanges(row.name, search.query), false)
+              : row.name,
           ),
           row.contentParent === true && typeof row.hits === "number"
             ? h("span", { className: "wsr-hunkCount" }, String(row.hits))
@@ -4314,6 +4621,9 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = useState(false);
       const [saveError, setSaveError] = useState(null);
       const [conflict, setConflict] = useState(false);
+      // When the last automatic save landed. The editor bar shows it so "did
+      // auto-save actually run?" is answerable at a glance.
+      const [lastSavedAt, setLastSavedAt] = useState(null);
       // Bumped after a save / reload so the viewer's PREVIEW re-reads the file
       // (feedback #1: after saving, the preview used to keep the stale page).
       const [reloadSeq, setReloadSeq] = useState(0);
@@ -4346,6 +4656,7 @@ window.__ModuleLoader__.load({
         setPhase("idle");
         setSaveError(null);
         setConflict(false);
+        setLastSavedAt(null);
         setEditorDirty(key, false);
       }, [path, sessionId, key]);
 
@@ -4380,12 +4691,15 @@ window.__ModuleLoader__.load({
       const saveRefLazy = useRef(null);
       useEffect(() => {
         if (!editing || prefs.autoSave !== true) return undefined;
-        if (draft === baselineText || conflict === true || saving === true) return undefined;
+        if (draft === baselineText || conflict === true || saving === true || saveError !== null) return undefined;
         const timer = window.setTimeout(() => {
-          if (typeof saveRefLazy.current === "function") void saveRefLazy.current();
+          // Keep edit mode: an automatic save is a background write, not the
+          // user's "I am done" signal. (The old call exited edit mode, and the
+          // ref was never assigned, so auto-save never actually ran.)
+          if (typeof saveRefLazy.current === "function") void saveRefLazy.current({ keepEditing: true });
         }, 800);
         return () => window.clearTimeout(timer);
-      }, [draft, baselineText, editing, prefs.autoSave, conflict, saving]);
+      }, [draft, baselineText, editing, prefs.autoSave, conflict, saving, saveError]);
 
       const startEdit = async () => {
         setPhase("loading");
@@ -4438,8 +4752,13 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const save = async () => {
+      const save = async (options) => {
         if (saving) return false;
+        // Automatic saves keep the editor open; a manual save is the user's
+        // "done" signal and returns to preview as before.
+        const keepEditing =
+          options === true ||
+          (options !== null && typeof options === "object" && options.keepEditing === true);
         setSaving(true);
         try {
           const result = external
@@ -4448,7 +4767,8 @@ window.__ModuleLoader__.load({
           setBaseline(typeof result.mtimeMs === "number" ? result.mtimeMs : undefined);
           setBaselineText(draft);
           setEditorDirty(key, false);
-          setEditing(false);
+          if (!keepEditing) setEditing(false);
+          setLastSavedAt(Date.now());
           setSaveError(null);
           setConflict(false);
           // Re-read the file into the preview (feedback #1).
@@ -4473,11 +4793,21 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // The auto-save timer reaches the latest `save` through this ref (it is
+// declared before `save`, and assigning it during render keeps it fresh).
+      saveRefLazy.current = save;
+
       const cancelEdit = () => {
         setEditorDirty(key, false);
         setEditing(false);
         setSaveError(null);
         setConflict(false);
+      };
+
+      /** A user edit clears a previous auto-save error and re-arms the timer. */
+      const setDraftFromEditor = (next) => {
+        if (saveError !== null) setSaveError(null);
+        setDraft(next);
       };
 
       // The close-confirm bar asks through this handler (ref-kept so the
@@ -4495,10 +4825,11 @@ window.__ModuleLoader__.load({
       return {
         editing,
         draft,
-        setDraft,
+        setDraft: setDraftFromEditor,
         saving,
         saveError,
         conflict,
+        lastSavedAt,
         dirty,
         startEdit,
         save,
@@ -4511,6 +4842,66 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * Auto-save edit bar: a STATUS, not a pair of buttons. With auto-save on
+     * there is nothing for the user to press — the only useful question is
+     * "did it run?" — so Save/Cancel are replaced by the current phase and the
+     * time of the last successful write.
+     */
+    function AutoSaveBar(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      let phase = "on";
+      let text;
+      if (props.conflict === true) {
+        phase = "paused";
+        text = localized(t, "file.autosave.paused", "自动保存已暂停（磁盘上的文件已更改）", "Auto-save paused (the file changed on disk)");
+      } else if (typeof props.saveError === "string" && props.saveError !== "") {
+        phase = "error";
+        text = localized(t, "file.autosave.failed", "自动保存失败", "Auto-save failed");
+      } else if (props.saving === true) {
+        phase = "saving";
+        text = localized(t, "file.autosave.saving", "正在自动保存…", "Auto-saving…");
+      } else if (props.dirty === true) {
+        phase = "pending";
+        text = localized(t, "file.autosave.pending", "等待自动保存…", "Waiting to auto-save…");
+      } else if (typeof props.lastSavedAt === "number" && props.lastSavedAt > 0) {
+        phase = "saved";
+        let time = "";
+        try {
+          time = new Date(props.lastSavedAt).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          });
+        } catch (_unsupported) {
+          time = new Date(props.lastSavedAt).toTimeString().slice(0, 8);
+        }
+        text = formatTemplate(
+          localized(t, "file.autosave.saved", "已自动保存 {time}", "Auto-saved {time}"),
+          { time: time },
+        );
+      } else {
+        text = localized(t, "file.autosave.on", "自动保存已开启", "Auto-save is on");
+      }
+      return h(
+        "div",
+        {
+          className: "wsr-pager wsr-autosaveBar",
+          "data-state": phase,
+          role: "status",
+          "aria-live": "polite",
+          title: localized(
+            t,
+            "file.autosave.hint",
+            "自动保存已开启；按 Ctrl+S 保存并退出编辑。",
+            "Auto-save is on; press Ctrl+S to save and leave the editor.",
+          ),
+        },
+        h("span", { className: "wsr-autosaveDot", "aria-hidden": "true" }),
+        h("span", { className: "wsr-autosaveText" }, text),
+      );
+    }
+
     /** In-file find bar (feedback #10). */
     function FindBar(props) {
       const t = typeof props.t === "function" ? props.t : (key) => key;
@@ -4520,7 +4911,11 @@ window.__ModuleLoader__.load({
         h(WsrSearchIcon, { size: 12 }),
         h("input", {
           className: "wsr-findInput",
+          // The native search clear is the only clear control here (no themed
+          // twin), so type="search" stays; autoFocus makes the shortcut land
+          // in the input instead of requiring a second click.
           type: "search",
+          autoFocus: true,
           value: props.value,
           placeholder: localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
           "aria-label": localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
@@ -4569,6 +4964,18 @@ window.__ModuleLoader__.load({
       const [findOpen, setFindOpen] = useState(false);
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
+      // The configurable in-file shortcut reaches the editor through the same
+      // pane-scoped event used by the preview finders.
+      useEffect(() => {
+        const onFind = (event) => {
+          const detail = event && event.detail;
+          if (!detail || detail.paneIndex !== props.paneIndex) return;
+          setFindOpen(true);
+          detail.handled = true;
+        };
+        window.addEventListener("wsr:find-in-file", onFind);
+        return () => window.removeEventListener("wsr:find-in-file", onFind);
+      }, [props.paneIndex]);
       const draft = props.draft;
       const lineCount = draft.length === 0 ? 0 : draft.split("\n").length;
       const matches = useMemo(() => {
@@ -4753,6 +5160,7 @@ window.__ModuleLoader__.load({
         saving,
         saveError,
         conflict,
+        lastSavedAt,
         dirty,
         startEdit,
         save,
@@ -4766,18 +5174,34 @@ window.__ModuleLoader__.load({
       const state = useWholeText(props.ctx, props.sessionId, props.path, reloadSeq, props.source);
       const lineCount = state.status === "ready" ? state.lines : 0;
 
-      const editBar = h(
-        "div",
-        { className: "wsr-pager" },
-        h("button", { type: "button", className: "wsr-inlineBtn", disabled: saving || !dirty, onClick: save }, localized(t, "file.save", "保存", "Save")),
-        h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
-      );
+      const editBar =
+        prefs.autoSave === true
+          ? h(AutoSaveBar, { t: t, saving: saving, saveError: saveError, conflict: conflict, dirty: dirty, lastSavedAt: lastSavedAt })
+          : h(
+              "div",
+              { className: "wsr-pager" },
+              h("button", { type: "button", className: "wsr-inlineBtn", disabled: saving || !dirty, onClick: save }, localized(t, "file.save", "保存", "Save")),
+              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
+            );
       // In-file find (feedback #10): preview mode searches the current page and
       // scrolls the code pane; edit mode is handled inside SourceEditor.
       const codeRef = useRef(null);
       const [findOpen, setFindOpen] = useState(false);
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
+      // The column's configurable "find in file" shortcut is delivered as a
+      // window event carrying the focused pane, so only this viewer opens.
+      useEffect(() => {
+        const onFind = (event) => {
+          const detail = event && event.detail;
+          if (!detail || detail.paneIndex !== props.paneIndex) return;
+          if (editing) return;
+          setFindOpen(true);
+          detail.handled = true;
+        };
+        window.addEventListener("wsr:find-in-file", onFind);
+        return () => window.removeEventListener("wsr:find-in-file", onFind);
+      }, [editing, props.paneIndex]);
       const previewSubject = state.status === "ready" ? state.text : "";
       const previewMatches = useMemo(() => {
         if (findQuery === "" || previewSubject === "") return [];
@@ -4880,6 +5304,7 @@ window.__ModuleLoader__.load({
             : h(SourceEditor, {
                 t: t,
                 path: props.path,
+                paneIndex: props.paneIndex,
                 draft: draft,
                 onDraftChange: setDraft,
                 saving: saving,
@@ -5033,17 +5458,20 @@ window.__ModuleLoader__.load({
         setFindQuery("");
         setFindIndex(0);
       };
-      // Ctrl/Cmd+F opens the in-document finder while the preview is mounted.
+      // The column's configurable in-file shortcut opens the in-document finder
+      // while the preview (not the editor) is mounted. The event names the
+      // focused pane so a split's other markdown preview stays closed.
       useEffect(() => {
-        const onKey = (event) => {
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && bodyRef.current !== null) {
-            event.preventDefault();
-            setFindOpen(true);
-          }
+        const onFind = (event) => {
+          const detail = event && event.detail;
+          if (!detail || detail.paneIndex !== props.paneIndex) return;
+          if (editor.editing || bodyRef.current === null) return;
+          setFindOpen(true);
+          detail.handled = true;
         };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-      }, []);
+        window.addEventListener("wsr:find-in-file", onFind);
+        return () => window.removeEventListener("wsr:find-in-file", onFind);
+      }, [editor.editing, props.paneIndex]);
 
       const findBar = findOpen
         ? h(FindBar, {
@@ -5092,12 +5520,22 @@ window.__ModuleLoader__.load({
         };
       }, [html]);
 
-      const editBar = h(
-        "div",
-        { className: "wsr-pager" },
-        h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
-        h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
-      );
+      const editBar =
+        editor.prefs.autoSave === true
+          ? h(AutoSaveBar, {
+              t: t,
+              saving: editor.saving,
+              saveError: editor.saveError,
+              conflict: editor.conflict,
+              dirty: editor.dirty,
+              lastSavedAt: editor.lastSavedAt,
+            })
+          : h(
+              "div",
+              { className: "wsr-pager" },
+              h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
+              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
+            );
       const actions = editor.editing
         ? editBar
         : h(
@@ -5146,6 +5584,7 @@ window.__ModuleLoader__.load({
           h(SourceEditor, {
             t: t,
             path: props.path,
+            paneIndex: props.paneIndex,
             draft: editor.draft,
             onDraftChange: editor.setDraft,
             saving: editor.saving,
@@ -5229,12 +5668,22 @@ window.__ModuleLoader__.load({
       const editor = useFileEditor(props.ctx, props.sessionId, props.path, fileInstanceKey(props.path), t, props.source);
       const state = useWholeText(props.ctx, props.sessionId, props.path, editor.reloadSeq, props.source);
       const records = state.status === "ready" ? state.text.split("\n").map(parseJsonlLine) : [];
-      const editBar = h(
-        "div",
-        { className: "wsr-pager" },
-        h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
-        h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
-      );
+      const editBar =
+        editor.prefs.autoSave === true
+          ? h(AutoSaveBar, {
+              t: t,
+              saving: editor.saving,
+              saveError: editor.saveError,
+              conflict: editor.conflict,
+              dirty: editor.dirty,
+              lastSavedAt: editor.lastSavedAt,
+            })
+          : h(
+              "div",
+              { className: "wsr-pager" },
+              h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
+              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
+            );
       const actions = editor.editing
         ? editBar
         : h(
@@ -5251,6 +5700,7 @@ window.__ModuleLoader__.load({
           h(SourceEditor, {
             t: t,
             path: props.path,
+            paneIndex: props.paneIndex,
             draft: editor.draft,
             onDraftChange: editor.setDraft,
             saving: editor.saving,
@@ -5290,12 +5740,22 @@ window.__ModuleLoader__.load({
       // The sandbox needs the WHOLE document, not one preview page (feedback #7).
       const editor = useFileEditor(props.ctx, props.sessionId, props.path, fileInstanceKey(props.path), t, props.source);
       const state = useFullTextPreview(props.ctx, props.sessionId, props.path, editor.reloadSeq, props.source);
-      const editBar = h(
-        "div",
-        { className: "wsr-pager" },
-        h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
-        h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
-      );
+      const editBar =
+        editor.prefs.autoSave === true
+          ? h(AutoSaveBar, {
+              t: t,
+              saving: editor.saving,
+              saveError: editor.saveError,
+              conflict: editor.conflict,
+              dirty: editor.dirty,
+              lastSavedAt: editor.lastSavedAt,
+            })
+          : h(
+              "div",
+              { className: "wsr-pager" },
+              h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
+              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
+            );
       const actions = editor.editing
         ? editBar
         : h(
@@ -5312,6 +5772,7 @@ window.__ModuleLoader__.load({
           h(SourceEditor, {
             t: t,
             path: props.path,
+            paneIndex: props.paneIndex,
             draft: editor.draft,
             onDraftChange: editor.setDraft,
             saving: editor.saving,
@@ -5626,6 +6087,10 @@ window.__ModuleLoader__.load({
       // persisted query, so a reload resumes the same search.
       const [query, setQuery] = useState(tabs.search.query);
       const searchRequestRef = useRef(0);
+      const searchInputRef = useRef(null);
+      // A shortcut press expands the toolbar (if folded) and focuses the
+      // search input after the commit has painted.
+      const [focusSearchTick, setFocusSearchTick] = useState(0);
       const refreshAbortRef = useRef(null);
       const [creating, setCreating] = useState(null); // { kind:'file'|'folder', dir, name }
       const [renaming, setRenaming] = useState(null); // { path, name }
@@ -5677,6 +6142,33 @@ window.__ModuleLoader__.load({
       // viewer and has its own toggle, so folding the toolbar never touches
       // the find box and vice versa.
       const fileBarCollapsed = tabs.fileBarCollapsed === true;
+
+      // The configurable "search files" shortcut is dispatched by the column
+      // root (which knows the prefs); this body owns the actual input.
+      useEffect(() => {
+        const onFocusSearch = (event) => {
+          const detail = event && event.detail;
+          if (!detail) return;
+          detail.handled = true;
+          if (fileBarCollapsed) {
+            props.commitTabs(setFileBarCollapsed(tabsSource.getSnapshot(), false));
+          }
+          setFocusSearchTick((value) => value + 1);
+        };
+        window.addEventListener("wsr:focus-file-search", onFocusSearch);
+        return () => window.removeEventListener("wsr:focus-file-search", onFocusSearch);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [fileBarCollapsed]);
+      useEffect(() => {
+        if (focusSearchTick === 0) return undefined;
+        const timer = window.setTimeout(() => {
+          const input = searchInputRef.current;
+          if (input === null || input === undefined) return;
+          if (typeof input.focus === "function") input.focus();
+          if (typeof input.select === "function") input.select();
+        }, 0);
+        return () => window.clearTimeout(timer);
+      }, [focusSearchTick, fileBarCollapsed]);
 
       const refreshTree = () => {
         if (refreshAbortRef.current !== null) refreshAbortRef.current.abort();
@@ -6247,14 +6739,18 @@ window.__ModuleLoader__.load({
             patchSearch({ state: "idle", error: undefined, running: false });
             return;
           }
-          const files = workspaceFilesOf(props.ctx);
-          if (files === undefined || carrier === null || carrier === undefined) {
-            patchSearch({ matches: [], groups: [], state: "error", error: "no-carrier" });
-            return;
-          }
+          // A full path does not need a carrier session: an absolute path is
+          // resolved and read through its own host handle. Check it BEFORE the
+          // carrier gate so pasting a path works even in a workspace whose
+          // session list has not settled yet.
           if (isDirectPathQuery(query)) {
             patchSearch({ state: "done", running: false, matches: [] });
             void openPathAsTab(query);
+            return;
+          }
+          const files = workspaceFilesOf(props.ctx);
+          if (files === undefined || carrier === null || carrier === undefined) {
+            patchSearch({ matches: [], groups: [], state: "error", error: "no-carrier" });
             return;
           }
           if (searchPrefs.mode === "content") {
@@ -6405,7 +6901,10 @@ window.__ModuleLoader__.load({
         h(WsrSearchIcon, { size: 13 }),
         h("input", {
           className: "wsr-filebarInput",
-          type: "search",
+          ref: searchInputRef,
+          // Deliberately NOT type="search": the native WebKit cancel button
+          // would be a second clear control next to the themed one below.
+          type: "text",
           value: query,
           placeholder: placeholder,
           "aria-label": placeholder,
@@ -6987,7 +7486,7 @@ window.__ModuleLoader__.load({
        * split pane, so the two never drift apart (an external tab keeps its
        * read handle either way).
        */
-      const viewerFor = (row, closePreview) =>
+      const viewerFor = (row, closePreview, paneIndex) =>
         h(FileViewer, {
           key: `${row.key}:${reloadSeq}:${row.cursorLine || 1}`,
           ctx: props.ctx,
@@ -6997,6 +7496,9 @@ window.__ModuleLoader__.load({
           cursorLine: row.cursorLine || 1,
           t: t,
           onReload: requestReload,
+          // The pane index scopes the configurable in-file find shortcut, so
+          // a split's other viewers never open alongside the focused one.
+          paneIndex: paneIndex,
           ...viewerExtras,
           closePreview: closePreview,
         });
@@ -7017,6 +7519,7 @@ window.__ModuleLoader__.load({
           "div",
           {
             className: "wsr-pane",
+            "data-pane-index": index,
             "data-focus": index === tabs.activePane || undefined,
             "data-drop": typeof dropTarget === "number" && dropTarget === index ? "true" : undefined,
             style: style,
@@ -7060,7 +7563,7 @@ window.__ModuleLoader__.load({
                   "Empty pane: pick a tab above, open a file in the tree, or drag a tab here",
                 ),
               )
-            : viewerFor(row, closePane),
+            : viewerFor(row, closePane, index),
         );
       };
       const contentPane = split
@@ -7079,6 +7582,7 @@ window.__ModuleLoader__.load({
               "div",
               {
                 className: "wsr-filecontentPane",
+                "data-pane-index": 0,
                 "data-drop": dropTarget === 0 ? "true" : undefined,
                 onDragOver: (event) => {
                   event.preventDefault();
@@ -7096,7 +7600,7 @@ window.__ModuleLoader__.load({
                   handleDrop(event.dataTransfer, 0);
                 },
               },
-              viewerFor(active, () => props.closeInstance(active.key)),
+              viewerFor(active, () => props.closeInstance(active.key), 0),
             )
           : showSide
             ? h("div", {
@@ -7268,6 +7772,11 @@ window.__ModuleLoader__.load({
       const [diff, setDiff] = useState({ loading: false, text: "", staged: "", error: undefined });
       const status = git.status;
       const entries = status && Array.isArray(status.entries) ? status.entries : [];
+      // SVN working copies are read-only for this column: list the changed
+      // files and show their diff, but hide git-only stage/discard/pull/push
+      // and the commit box instead of offering actions svn cannot honor.
+      const isSvn = status !== null && status !== undefined && (status.isSvn === true || status.vcs === "svn");
+      const vcsLabel = isSvn ? localized(t, "tab.changes", "改动", "Changes") + " · SVN" : "";
       const activeKey = tabs.active.changes;
       const active = tabs.instances.find((row) => row.key === activeKey && row.type === "changes") || null;
       const activePath = active === null ? null : active.path;
@@ -7317,7 +7826,7 @@ window.__ModuleLoader__.load({
         }
         let alive = true;
         setDiff({ loading: true, text: "", staged: "", error: undefined });
-        gitApi("diff", { sessionId: props.sessionId, path: activePath })
+        gitApi("diff", { sessionId: props.sessionId, path: activePath, vcs: isSvn ? "svn" : "git" })
           .then((result) => {
             if (alive) setDiff({ loading: false, text: typeof result.unstaged === "string" ? result.unstaged : "", staged: typeof result.staged === "string" ? result.staged : "", error: undefined });
           })
@@ -7327,7 +7836,7 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false;
         };
-      }, [activePath, props.sessionId]);
+      }, [activePath, props.sessionId, isSvn]);
 
       const isStaged = (entry) => entry.xy[0] !== " " && entry.xy[0] !== "?" && entry.xy[0] !== "!";
       const staged = entries.filter(isStaged);
@@ -7349,36 +7858,38 @@ window.__ModuleLoader__.load({
           },
           h("span", { className: "wsr-gitBadge", title: entry.xy }, entry.xy.trim() === "" ? entry.xy : entry.xy.trim()),
           h("span", { className: "wsr-changePath" }, entry.path),
-          h(
-            "span",
-            { className: "wsr-changeActions" },
-            h(
-              "button",
-              {
-                type: "button",
-                className: "wsr-rowAction",
-                title: stagedEntry ? localized(t, "git.unstage", "取消暂存", "Unstage") : localized(t, "git.stage", "暂存", "Stage"),
-                onClick: (event) => {
-                  event.stopPropagation();
-                  requestWrite(stagedEntry ? "unstage" : "stage", { path: entry.path });
-                },
-              },
-              h(WsrPlusIcon, { size: 12 }),
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "wsr-rowAction",
-                title: localized(t, "git.discard", "丢弃", "Discard"),
-                onClick: (event) => {
-                  event.stopPropagation();
-                  requestWrite("discard", { path: entry.path });
-                },
-              },
-              h(WsrTrashIcon, { size: 12 }),
-            ),
-          ),
+          isSvn
+            ? null
+            : h(
+                "span",
+                { className: "wsr-changeActions" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-rowAction",
+                    title: stagedEntry ? localized(t, "git.unstage", "取消暂存", "Unstage") : localized(t, "git.stage", "暂存", "Stage"),
+                    onClick: (event) => {
+                      event.stopPropagation();
+                      requestWrite(stagedEntry ? "unstage" : "stage", { path: entry.path });
+                    },
+                  },
+                  h(WsrPlusIcon, { size: 12 }),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-rowAction",
+                    title: localized(t, "git.discard", "丢弃", "Discard"),
+                    onClick: (event) => {
+                      event.stopPropagation();
+                      requestWrite("discard", { path: entry.path });
+                    },
+                  },
+                  h(WsrTrashIcon, { size: 12 }),
+                ),
+              ),
         );
       };
 
@@ -7389,20 +7900,31 @@ window.__ModuleLoader__.load({
               { className: "wsr-empty" },
               git.loading
                 ? localized(t, "file.preview.loading", "正在读取文件…", "Reading file…")
-                : git.error || localized(t, "git.notRepo", "该工作区不是 Git 仓库。", "This workspace is not a Git repository."),
+                : git.error || localized(t, "changes.notRepo", "该工作区不是 Git / SVN 工作副本。", "This workspace is not a Git or SVN working copy."),
             )
-          : status.isRepo === false
-            ? h("div", { className: "wsr-empty" }, localized(t, "git.notRepo", "该工作区不是 Git 仓库。", "This workspace is not a Git repository."))
+          : isSvn === false && status.isRepo === false
+            ? h("div", { className: "wsr-empty" }, localized(t, "changes.notRepo", "该工作区不是 Git / SVN 工作副本。", "This workspace is not a Git or SVN working copy."))
             : entries.length === 0
             ? h("div", { className: "wsr-empty" }, localized(t, "git.clean", "工作区没有改动。", "No changes in the working tree."))
-            : h(
-                "div",
-                { className: "wsr-changeList" },
-                staged.length > 0 ? h("div", { className: "wsr-changeGroup" }, localized(t, "git.staged", "已暂存", "Staged")) : null,
-                staged.map(row),
-                unstaged.length > 0 ? h("div", { className: "wsr-changeGroup" }, localized(t, "git.unstaged", "未暂存", "Unstaged")) : null,
-                unstaged.map(row),
-              );
+            : isSvn
+              ? h(
+                  "div",
+                  { className: "wsr-changeList" },
+                  h(
+                    "div",
+                    { className: "wsr-changeGroup" },
+                    localized(t, "changes.svn", "SVN 改动", "SVN changes"),
+                  ),
+                  entries.map(row),
+                )
+              : h(
+                  "div",
+                  { className: "wsr-changeList" },
+                  staged.length > 0 ? h("div", { className: "wsr-changeGroup" }, localized(t, "git.staged", "已暂存", "Staged")) : null,
+                  staged.map(row),
+                  unstaged.length > 0 ? h("div", { className: "wsr-changeGroup" }, localized(t, "git.unstaged", "未暂存", "Unstaged")) : null,
+                  unstaged.map(row),
+                );
 
       const preview =
         activePath === null
@@ -7430,15 +7952,18 @@ window.__ModuleLoader__.load({
           "div",
           { className: "wsr-branchBar" },
           h("span", { className: "wsr-branchName", title: branch }, branch || "—"),
+          isSvn ? h("span", { className: "wsr-vcsBadge", title: vcsLabel }, "SVN") : null,
           typeof ahead === "number" || typeof behind === "number"
             ? h("span", { className: "wsr-branchMeta" }, `↑${String(ahead ?? 0)} ↓${String(behind ?? 0)}`)
             : null,
-          h(
-            "span",
-            { className: "wsr-branchActions" },
-            h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => requestWrite("pull") }, localized(t, "git.pull", "拉取", "Pull")),
-            h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => requestWrite("push") }, localized(t, "git.push", "推送", "Push")),
-          ),
+          isSvn
+            ? null
+            : h(
+                "span",
+                { className: "wsr-branchActions" },
+                h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => requestWrite("pull") }, localized(t, "git.pull", "拉取", "Pull")),
+                h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => requestWrite("push") }, localized(t, "git.push", "推送", "Push")),
+              ),
         ),
         notice === null
           ? null
@@ -7467,24 +7992,26 @@ window.__ModuleLoader__.load({
               ),
               h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => setConfirming(null) }, localized(t, "cancel", "取消", "Cancel")),
             ),
-        h(
-          "div",
-          { className: "wsr-commitBar" },
-          h("input", {
-            className: "wsr-inlineInput",
-            value: message,
-            placeholder: localized(t, "git.commit.placeholder", "提交消息…", "Commit message…"),
-            onChange: (event) => setMessage(event.target.value),
-            onKeyDown: (event) => {
-              if (event.key === "Enter" && message.trim() !== "") requestWrite("commit", { message });
-            },
-          }),
-          h(
-            "button",
-            { type: "button", className: "wsr-inlineBtn", disabled: busy || message.trim() === "", onClick: () => requestWrite("commit", { message }) },
-            localized(t, "git.commit", "提交", "Commit"),
-          ),
-        ),
+        isSvn
+          ? null
+          : h(
+              "div",
+              { className: "wsr-commitBar" },
+              h("input", {
+                className: "wsr-inlineInput",
+                value: message,
+                placeholder: localized(t, "git.commit.placeholder", "提交消息…", "Commit message…"),
+                onChange: (event) => setMessage(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter" && message.trim() !== "") requestWrite("commit", { message });
+                },
+              }),
+              h(
+                "button",
+                { type: "button", className: "wsr-inlineBtn", disabled: busy || message.trim() === "", onClick: () => requestWrite("commit", { message }) },
+                localized(t, "git.commit", "提交", "Commit"),
+              ),
+            ),
         h(
           "div",
           { className: "wsr-changesBody" },
@@ -7500,25 +8027,34 @@ window.__ModuleLoader__.load({
 
     function GitTabBody(props) {
       const t = typeof props.t === "function" ? props.t : (key) => key;
+      const gitFeed = useSource(null, gitSource, (value) => value);
+      const isSvn =
+        gitFeed.status !== null &&
+        gitFeed.status !== undefined &&
+        (gitFeed.status.isSvn === true || gitFeed.status.vcs === "svn");
       const [view, setView] = useState("changes");
       const [log, setLog] = useState({ loading: false, entries: [], error: undefined });
       const [graph, setGraph] = useState({ loading: false, text: "", error: undefined });
       const [detail, setDetail] = useState({ loading: false, text: "", error: undefined, hash: undefined });
+      // History and the commit graph are Git-only. An SVN working copy keeps
+      // the Changes view (which its diff route supports) and drops the other
+      // two instead of offering commands that can only fail.
+      const effectiveView = isSvn ? "changes" : view;
 
       useEffect(() => {
-        if (props.sessionId === null || props.sessionId === undefined) return;
-        if (view === "history") {
+        if (props.sessionId === null || props.sessionId === undefined || isSvn) return;
+        if (effectiveView === "history") {
           setLog({ loading: true, entries: [], error: undefined });
           gitApi("log", { sessionId: props.sessionId, limit: 50 })
             .then((result) => setLog({ loading: false, entries: Array.isArray(result.entries) ? result.entries : [], error: undefined }))
             .catch((error) => setLog({ loading: false, entries: [], error: errorMessage(error) }));
-        } else if (view === "graph") {
+        } else if (effectiveView === "graph") {
           setGraph({ loading: true, text: "", error: undefined });
           gitApi("graph", { sessionId: props.sessionId, limit: 60 })
             .then((result) => setGraph({ loading: false, text: typeof result.text === "string" ? result.text : "", error: undefined }))
             .catch((error) => setGraph({ loading: false, text: "", error: errorMessage(error) }));
         }
-      }, [view, props.sessionId]);
+      }, [effectiveView, props.sessionId, isSvn]);
 
       const showCommit = (hash) => {
         if (props.sessionId === null || props.sessionId === undefined) return;
@@ -7531,14 +8067,14 @@ window.__ModuleLoader__.load({
       const tabBtn = (key, label) =>
         h(
           "button",
-          { type: "button", className: "wsr-gitTab", "data-active": view === key || undefined, onClick: () => setView(key) },
+          { type: "button", className: "wsr-gitTab", "data-active": effectiveView === key || undefined, onClick: () => setView(key) },
           label,
         );
 
       const body =
-        view === "changes"
+        effectiveView === "changes"
           ? h(ChangesTabBody, { t: t, sessionId: props.sessionId, openChanges: props.openChanges })
-          : view === "history"
+          : effectiveView === "history"
             ? h(
                 "div",
                 { className: "wsr-gitPane" },
@@ -7589,8 +8125,8 @@ window.__ModuleLoader__.load({
           "div",
           { className: "wsr-gitTabs" },
           tabBtn("changes", localized(t, "git.view.changes", "变更", "Changes")),
-          tabBtn("history", localized(t, "git.view.history", "历史", "History")),
-          tabBtn("graph", localized(t, "git.view.graph", "提交图", "Graph")),
+          isSvn ? null : tabBtn("history", localized(t, "git.view.history", "历史", "History")),
+          isSvn ? null : tabBtn("graph", localized(t, "git.view.graph", "提交图", "Graph")),
         ),
         body,
       );
@@ -7676,6 +8212,49 @@ window.__ModuleLoader__.load({
         localStorage.setItem(DIAG_KEY, serialized);
       } catch (_unavailable) {
         /* storage can be unavailable; diagnostics must never throw */
+      }
+    }
+
+    let clientErrorCount = 0;
+    /**
+     * Record one client-side failure in BOTH places a post-mortem can reach:
+     * localStorage (survives a reload, visible in the column) and the host's
+     * persistent plugin log (survives a restart, readable without DevTools).
+     * Bounded, because a render loop can throw thousands of times.
+     */
+    function reportClientError(scope, error, extra) {
+      const message =
+        error !== null && error !== undefined && typeof error.message === "string" && error.message !== ""
+          ? error.message
+          : error !== null && error !== undefined && typeof error === "object"
+            ? String(error)
+            : String(error ?? "unknown error");
+      const stack =
+        error !== null && error !== undefined && typeof error.stack === "string"
+          ? String(error.stack).slice(0, 4000)
+          : undefined;
+      diagWrite({ error: `[${scope}] ${message}`, stack: stack, componentStack: extra });
+      try {
+        console.error(`dsh-workspace-extsidebar: ${scope}`, error !== null && error !== undefined ? error : message);
+      } catch (_noConsole) {
+        /* console may be unavailable */
+      }
+      if (clientErrorCount >= 30) return;
+      clientErrorCount += 1;
+      try {
+        if (typeof fetch !== "function") return;
+        const request = fetch("/workspace-region/clientlog", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          keepalive: true,
+          body: JSON.stringify({ scope: scope, message: message, stack: stack }),
+        });
+        if (request !== null && request !== undefined && typeof request.catch === "function") {
+          request.catch(() => {});
+        }
+      } catch (_unavailable) {
+        /* logging must never cascade */
       }
     }
 
@@ -7820,12 +8399,7 @@ window.__ModuleLoader__.load({
       }
 
       componentDidCatch(error, info) {
-        diagWrite({
-          error: String(error && error.message ? error.message : error),
-          stack: error && error.stack,
-          componentStack: info && info.componentStack,
-        });
-        console.error("dsh-workspace-extsidebar: render failed", error, info);
+        reportClientError("render", error, info && info.componentStack);
         // A failure during the boot-time first pass used to leave the column
         // dead until the module happened to remount (a hot update). Re-mount
         // the occupant twice with a short backoff: a fresh fiber starts with a
@@ -8131,9 +8705,62 @@ window.__ModuleLoader__.load({
                 })
               : h(PlaceholderBody, { t: t });
       const prefs = useSource(null, prefsSource, (value) => value);
+      /**
+       * The column's two configurable shortcuts. They are matched HERE, not in
+       * the host shortcut registry, because Ctrl+F/Ctrl+Shift+F already belong
+       * to host commands and a second global default would collide. Focus must
+       * be inside the column, so the rest of the app keeps its own bindings.
+       */
+      const onColumnKeyDown = (event) => {
+        if (event.defaultPrevented || event.isComposing) return;
+        try {
+          const target = event.target;
+          if (
+            target !== null &&
+            typeof target.closest === "function" &&
+            target.closest("[data-wsr-recording='true']") !== null
+          ) {
+            return;
+          }
+        } catch (_unavailable) {
+          /* a non-DOM target: keep going */
+        }
+        if (tabs.activeType !== "file") return;
+        if (shortcutMatches(event, prefs.shortcuts.searchFiles)) {
+          const detail = { handled: false };
+          if (emitColumnEvent("wsr:focus-file-search", detail) && detail.handled) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        if (!shortcutMatches(event, prefs.shortcuts.findInFile)) return;
+        const target = event.target;
+        let paneElement = null;
+        try {
+          paneElement =
+            target !== null && typeof target.closest === "function" ? target.closest("[data-pane-index]") : null;
+        } catch (_unavailable) {
+          paneElement = null;
+        }
+        // Ctrl+F only means "find in this file" when focus is in a file pane;
+        // elsewhere the browser/host find keeps working.
+        if (paneElement === null) return;
+        const parsed = Number(paneElement.getAttribute("data-pane-index"));
+        const detail = { paneIndex: Number.isFinite(parsed) ? parsed : tabs.activePane, handled: false };
+        if (emitColumnEvent("wsr:find-in-file", detail) && detail.handled) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      };
       return h(
         "div",
-        { className: "wsr-panel", "data-workspace-region": true, style: { width: typeof props.width === "number" ? props.width : undefined } },
+        {
+          className: "wsr-panel",
+          "data-workspace-region": true,
+          onKeyDownCapture: onColumnKeyDown,
+          style: { width: typeof props.width === "number" ? props.width : undefined },
+        },
         h("style", null, regionStyle()),
         h(WorkspaceHeader, {
           t: t,
@@ -8266,6 +8893,52 @@ window.__ModuleLoader__.load({
           disabled: props.disabled === true,
           onChange: (event) => props.onChange(event.target.checked),
         }),
+      );
+    }
+
+    /**
+     * A click-to-record shortcut field. The next non-modifier key press becomes
+     * the binding; Escape cancels. `data-wsr-recording` tells the column root
+     * to keep its hands off the key events while recording.
+     */
+    function ShortcutField(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const [recording, setRecording] = useState(false);
+      return h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-setShortcut",
+          "data-recording": recording || undefined,
+          "data-wsr-recording": recording ? "true" : undefined,
+          title: localized(t, "settings.shortcut.hint", "点击后按下组合键；Esc 取消。", "Click, then press the shortcut; Esc cancels."),
+          onClick: (event) => {
+            // A mouse click focuses the button in most engines; focusing it
+            // explicitly keeps key capture working when it does not.
+            const target = event && event.currentTarget;
+            if (target !== null && target !== undefined && typeof target.focus === "function") target.focus();
+            setRecording(true);
+          },
+          onBlur: () => setRecording(false),
+          onKeyDown: (event) => {
+            if (!recording) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.isComposing === true) return;
+            if (event.key === "Escape") {
+              setRecording(false);
+              return;
+            }
+            if (MODIFIER_KEYS.has(event.key)) return;
+            const next = shortcutFromEvent(event);
+            if (next === "") return;
+            props.onChange(next);
+            setRecording(false);
+          },
+        },
+        recording
+          ? localized(t, "settings.shortcut.recording", "按下组合键…", "Press a shortcut…")
+          : props.value,
       );
     }
 
@@ -8417,6 +9090,61 @@ window.__ModuleLoader__.load({
           checked: prefs.wrapLines !== false,
           onChange: (next) => set({ wrapLines: next }),
         }),
+        // ---- shortcuts ------------------------------------------------
+        h("div", { className: "wsr-setGroup" }, localized(t, "settings.groupShortcuts", "快捷键", "Shortcuts")),
+        h(
+          "div",
+          { className: "wsr-setGroupHint" },
+          localized(
+            t,
+            "settings.groupShortcutsHint",
+            "仅在焦点位于第四栏时生效。点击按钮后按下组合键；Esc 取消。",
+            "Active only while focus is inside the fourth region. Click a field and press the shortcut; Esc cancels.",
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-setRow" },
+          h(
+            "span",
+            { className: "wsr-setText" },
+            h("span", { className: "wsr-setTitle" }, localized(t, "settings.shortcut.findInFile", "文件内搜索", "Find in file")),
+            h("span", { className: "wsr-setHint" }, localized(t, "settings.shortcut.findInFileHint", "在正在查看/编辑的文件中查找。", "Find inside the file being viewed or edited.")),
+          ),
+          h(ShortcutField, {
+            t: t,
+            value: prefs.shortcuts.findInFile,
+            onChange: (value) => set({ shortcuts: { ...prefs.shortcuts, findInFile: value } }),
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-setRow" },
+          h(
+            "span",
+            { className: "wsr-setText" },
+            h("span", { className: "wsr-setTitle" }, localized(t, "settings.shortcut.searchFiles", "文件树搜索", "Search files")),
+            h("span", { className: "wsr-setHint" }, localized(t, "settings.shortcut.searchFilesHint", "展开搜索栏并聚焦输入框。", "Expand the search bar and focus its input.")),
+          ),
+          h(ShortcutField, {
+            t: t,
+            value: prefs.shortcuts.searchFiles,
+            onChange: (value) => set({ shortcuts: { ...prefs.shortcuts, searchFiles: value } }),
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-filterFoot" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-inlineBtnGhost",
+              onClick: () => set({ shortcuts: { ...DEFAULT_SHORTCUTS } }),
+            },
+            localized(t, "settings.shortcut.reset", "恢复默认快捷键", "Reset to default shortcuts"),
+          ),
+        ),
       );
     }
 
@@ -8607,26 +9335,55 @@ window.__ModuleLoader__.load({
      */
     const inject = ["slots", "locale", "shortcuts", "remote", "remote.workspaceFiles", "remote.session"];
 
-    function apply(ctx) {
-      // Unconditional boot marker: distinguishes "the client half never ran"
-      // from "it ran and a gate closed" without a console.
-      diagWrite({ boot: true, bootAt: Date.now() });
-      // Uncaught render errors never reach a boundary when they happen in a
-      // sibling or outside the tree; record them next to the render trail.
+    let globalErrorHooksInstalled = false;
+    /**
+     * Uncaught errors outside a React boundary still must leave a trail. This
+     * runs BEFORE any registration so an early failure is captured too.
+     */
+    function installGlobalErrorHooks() {
+      if (globalErrorHooksInstalled) return;
+      globalErrorHooksInstalled = true;
       try {
         if (typeof window !== "undefined" && window !== null && typeof window.addEventListener === "function") {
           window.addEventListener("error", (event) => {
-            diagWrite({ error: String((event && event.message) || "window error") });
+            reportClientError("window.error", (event && event.error) || (event && event.message) || "window error");
           });
           window.addEventListener("unhandledrejection", (event) => {
-            const reason = event && event.reason;
-            diagWrite({ error: String((reason && reason.message) || reason || "unhandled rejection") });
+            reportClientError("window.unhandledrejection", event && event.reason);
           });
         }
       } catch (_unavailable) {
         /* non-browser host: diagnostics are optional */
       }
+    }
 
+    /**
+     * The registered entry point. Every initialization step below runs inside
+     * this safety net: a failure is logged (localStorage + host log + console)
+     * and the rest of the application keeps booting. The plugin is additive —
+     * it must never be the reason the tool cannot start.
+     */
+    function apply(ctx) {
+      diagWrite({ boot: true, bootAt: Date.now() });
+      installGlobalErrorHooks();
+      try {
+        return applyUnsafe(ctx);
+      } catch (error) {
+        reportClientError("apply", error);
+        return undefined;
+      }
+    }
+
+    /** Register one slot seat without letting it abort the others. */
+    function safeInject(ctx, seat, callback) {
+      try {
+        ctx.slots.inject(seat, callback);
+      } catch (error) {
+        reportClientError(`slots.inject:${seat}`, error);
+      }
+    }
+
+    function applyUnsafe(ctx) {
       // Dictionaries for the locale-bound `t` prop every registered component receives.
       let localeRegistered = false;
       function registerLocale() {
@@ -8637,7 +9394,7 @@ window.__ModuleLoader__.load({
         try {
           ctx.effect(() => locale.register(NS, { zh, en }), "dsh-workspace-extsidebar: dictionaries");
         } catch (error) {
-          console.error("dsh-workspace-extsidebar: locale registration failed", error);
+          reportClientError("locale", error);
         }
       }
       registerLocale();
@@ -8657,11 +9414,11 @@ window.__ModuleLoader__.load({
             try {
               uiWorkspace.openSession(sessionId);
             } catch (error) {
-              console.error("dsh-workspace-extsidebar: open session failed", error);
+              reportClientError("open-session", error);
             }
             return;
           }
-          console.error("dsh-workspace-extsidebar: uiWorkspace.openSession is unavailable");
+          reportClientError("open-session", new Error("uiWorkspace.openSession is unavailable"));
         },
       });
 
@@ -8671,7 +9428,7 @@ window.__ModuleLoader__.load({
        * The callback never running IS the fork-absent signal (forkPresent stays
        * false and every surface degrades to nothing).
        */
-      ctx.slots.inject("workspacebar", () => {
+      safeInject(ctx, "workspacebar", () => {
         try {
           regionSource.set({ ...regionSource.getSnapshot(), forkPresent: true });
           const dispose = ctx.slots.register(
@@ -8681,14 +9438,14 @@ window.__ModuleLoader__.load({
           checkIntegrity(ctx);
           return dispose;
         } catch (error) {
-          console.error("dsh-workspace-extsidebar: workspacebar occupancy failed", error);
+          reportClientError("workspacebar", error);
           regionSource.set({ ...regionSource.getSnapshot(), broken: true });
           return () => {};
         }
       });
 
       // Primary toggle entry: the additive footer seat beside Settings.
-      ctx.slots.inject("sidebar.footer.action", () => {
+      safeInject(ctx, "sidebar.footer.action", () => {
         try {
           const shortcuts = service(ctx, "shortcuts");
           const catalog = shortcuts && shortcuts.catalog;
@@ -8706,13 +9463,13 @@ window.__ModuleLoader__.load({
             FooterToggleRow,
           );
         } catch (error) {
-          console.error("dsh-workspace-extsidebar: footer entry registration failed", error);
+          reportClientError("footer-entry", error);
           return () => {};
         }
       });
 
       // Settings row: the enable/disable switch with the fork-required hint.
-      ctx.slots.inject("settings.general.item", () => {
+      safeInject(ctx, "settings.general.item", () => {
         try {
           return ctx.slots.register(
             {
@@ -8728,7 +9485,7 @@ window.__ModuleLoader__.load({
             RegionSettingsRow,
           );
         } catch (error) {
-          console.error("dsh-workspace-extsidebar: settings row registration failed", error);
+          reportClientError("settings-row", error);
           return () => {};
         }
       });
@@ -8765,7 +9522,7 @@ window.__ModuleLoader__.load({
           );
         }
       } catch (error) {
-        console.error("dsh-workspace-extsidebar: shortcut registration failed", error);
+        reportClientError("shortcut-register", error);
       }
 
       // Workspace binding: subscribe the three read-only sources once the late
@@ -8814,7 +9571,7 @@ window.__ModuleLoader__.load({
             if (setupBinding() || attempts > 100) clearInterval(timer);
           } catch (error) {
             clearInterval(timer);
-            console.error("dsh-workspace-extsidebar: binding setup failed", error);
+            reportClientError("binding", error);
           }
         }, 100);
         ctx.effect(() => () => clearInterval(timer), "dsh-workspace-extsidebar: binding wait");

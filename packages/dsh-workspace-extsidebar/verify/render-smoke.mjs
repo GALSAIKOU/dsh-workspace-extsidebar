@@ -129,7 +129,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -643,6 +643,169 @@ for (const entry of scenarios) {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Focused regression checks for the 0.9 work                       *
+ * ------------------------------------------------------------------ */
+
+let shortcutOk = false;
+try {
+  const combo = internals.shortcutFromEvent({
+    code: "KeyF",
+    key: "f",
+    ctrlKey: true,
+    shiftKey: true,
+    altKey: false,
+    metaKey: false,
+  });
+  if (combo !== "Ctrl+Shift+F") throw new Error(`unexpected combo: ${combo}`);
+  if (!internals.shortcutMatches({ code: "KeyF", key: "f", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false }, "Ctrl+F")) {
+    throw new Error("Ctrl+F did not match");
+  }
+  if (internals.normalizeShortcut("primary+f", "Ctrl+F") !== "Ctrl+F") {
+    throw new Error("primary+letter did not normalize to Ctrl+letter");
+  }
+  shortcutOk = true;
+  console.log("PASS  configurable shortcuts parse and match");
+} catch (error) {
+  console.log(`FAIL  configurable shortcuts :: ${error && error.message}`);
+}
+
+let highlightOk = false;
+try {
+  // "前" is 3 UTF-8 bytes; ripgrep offsets are bytes, so [3,9) must select
+  // "needle" without slicing the Chinese character.
+  const parts = internals.highlightSegments("前needle后", [[3, 9]]);
+  if (parts.length !== 3) throw new Error(`expected 3 segments, got ${parts.length}`);
+  if (parts[1].type !== "mark" || parts[1].props.children !== "needle") {
+    throw new Error("the marked segment is wrong");
+  }
+  const ranges = internals.literalRanges("准备_prep_.py", "prep");
+  if (ranges.length !== 1 || ranges[0][0] !== 3) throw new Error("literalRanges returned the wrong offsets");
+  const nameParts = internals.highlightSegments("准备_prep_.py", ranges, false);
+  if (!nameParts.some((part) => part && part.type === "mark" && part.props.children === "prep")) {
+    throw new Error("name highlight is wrong");
+  }
+  highlightOk = true;
+  console.log("PASS  search hits highlight with UTF-8 offset conversion");
+} catch (error) {
+  console.log(`FAIL  search highlight :: ${error && error.message}`);
+}
+
+let contentStreamOk = false;
+try {
+  const groups = [];
+  for (let index = 0; index < 60; index += 1) {
+    internals.addContentHit(groups, { path: "a.py", line: index + 1, text: `line ${index}`, ranges: [[0, 4]] });
+  }
+  if (groups.length !== 1) throw new Error("hits were not grouped by file");
+  if (groups[0].hits !== 60) throw new Error(`count is not truthful: ${groups[0].hits}`);
+  if (groups[0].hunks.length !== internals.CONTENT_HUNKS_PER_FILE) {
+    throw new Error(`preview hunks were not capped: ${groups[0].hunks.length}`);
+  }
+  contentStreamOk = true;
+  console.log("PASS  content hits group/count without a display flood");
+} catch (error) {
+  console.log(`FAIL  content hit grouping :: ${error && error.message}`);
+}
+
+let contentRunOk = false;
+await (async () => {
+  try {
+    const patches = [];
+    const frames =
+      [
+        JSON.stringify({ type: "match", path: "a.py", line: 1, text: "needle here", ranges: [[0, 6]] }),
+        JSON.stringify({ type: "match", path: "a.py", line: 2, text: "needle again", ranges: [[0, 6]] }),
+        JSON.stringify({ type: "done", code: 0, partial: false, stderr: "" }),
+      ].join("\n") + "\n";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(frames, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+    try {
+      await internals.runContentSearch({
+        files: {},
+        carrier: "s1",
+        term: "needle",
+        requestId: 1,
+        controller: new AbortController(),
+        workspaceId: internals.regionSource.getSnapshot().workspaceId,
+        patchSearch: (patch) => patches.push(patch),
+        prefs: {
+          caseSensitive: false,
+          wholeWord: false,
+          regex: false,
+          includeHidden: false,
+          respectGitignore: true,
+          include: "",
+          exclude: "",
+        },
+        isCurrent: () => true,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const done = patches[patches.length - 1];
+    if (!done || done.state !== "done" || done.running !== false) throw new Error("the run never completed");
+    if (done.totalHits !== 2) throw new Error(`totalHits=${done.totalHits}`);
+    if (!Array.isArray(done.groups) || done.groups[0].hunks.length !== 2) throw new Error("hits were not grouped");
+    contentRunOk = true;
+    console.log("PASS  content search streams a response to completion");
+  } catch (error) {
+    console.log(`FAIL  content search run :: ${error && error.message}`);
+  }
+})();
+
+let externalOpenOk = false;
+try {
+  const baseTabs = {
+    instances: [],
+    activeType: "file",
+    active: { file: null, changes: null, git: null, tasks: null, terminal: null },
+  };
+  const path = "E:\\work\\prep\\prep_img.py";
+  const first = internals.openExternalInstance(baseTabs, { absolutePath: path, token: "t1", name: "prep_img.py" });
+  if (first.instances.length !== 1) throw new Error("the external tab was not created");
+  const row = first.instances[0];
+  if (row.external !== true || row.path !== path || row.token !== "t1" || first.active.file !== row.key) {
+    throw new Error("the external tab shape is wrong");
+  }
+  const second = internals.openExternalInstance(first, { absolutePath: path, token: "t2", name: "prep_img.py" });
+  if (second.instances.length !== 1 || second.instances[0].token !== "t2") {
+    throw new Error("re-opening a full path did not refresh the handle in place");
+  }
+  externalOpenOk = true;
+  console.log("PASS  full-path tabs open and deduplicate");
+} catch (error) {
+  console.log(`FAIL  full-path tab open :: ${error && error.message}`);
+}
+
+let autoSaveOk = false;
+try {
+  const saved = internals.AutoSaveBar({
+    t: (key) => key,
+    saving: false,
+    dirty: false,
+    conflict: false,
+    saveError: null,
+    lastSavedAt: Date.now(),
+  });
+  const savedJson = JSON.stringify(saved);
+  if (savedJson.includes('"button"')) throw new Error("auto-save status still renders a button");
+  if (!savedJson.includes("自动保存")) throw new Error("auto-save status text is missing");
+  const pending = JSON.stringify(
+    internals.AutoSaveBar({ t: (key) => key, saving: false, dirty: true, conflict: false, saveError: null, lastSavedAt: null }),
+  );
+  if (!pending.includes("等待自动保存")) throw new Error("the pending phase is missing");
+  const paused = JSON.stringify(
+    internals.AutoSaveBar({ t: (key) => key, saving: false, dirty: true, conflict: true, saveError: null, lastSavedAt: null }),
+  );
+  if (!paused.includes("自动保存已暂停")) throw new Error("the paused phase is missing");
+  autoSaveOk = true;
+  console.log("PASS  auto-save bar is status-only (no save/cancel)");
+} catch (error) {
+  console.log(`FAIL  auto-save bar :: ${error && error.message}`);
+}
+
 // The settings sheet is reachable only through the gear in the title row.
 let settingsOk = false;
 try {
@@ -952,7 +1115,21 @@ try {
   console.log(`FAIL  close split :: ${error && error.message}`);
 }
 
-const total = passed + (settingsOk ? 1 : 0) + (typeBarOk ? 1 : 0) + (integrityOk ? 1 : 0) + (dropOk ? 1 : 0) + (creatorOk ? 1 : 0) + (menuOk ? 1 : 0) + (closeOk ? 1 : 0);
-const expected = scenarios.length + 7;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}`);
+const total =
+  passed +
+  (settingsOk ? 1 : 0) +
+  (typeBarOk ? 1 : 0) +
+  (integrityOk ? 1 : 0) +
+  (dropOk ? 1 : 0) +
+  (creatorOk ? 1 : 0) +
+  (menuOk ? 1 : 0) +
+  (closeOk ? 1 : 0) +
+  (shortcutOk ? 1 : 0) +
+  (highlightOk ? 1 : 0) +
+  (contentStreamOk ? 1 : 0) +
+  (contentRunOk ? 1 : 0) +
+  (externalOpenOk ? 1 : 0) +
+  (autoSaveOk ? 1 : 0);
+const expected = scenarios.length + 13;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
