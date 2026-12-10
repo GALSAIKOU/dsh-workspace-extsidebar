@@ -68,7 +68,9 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 .\tests\install-temp-profile.ps1 -Keep   # 在临时 home 完整安装并断言，不碰真实 profile
 ```
 
-真机 UI 验收清单见 [`tests/ACCEPTANCE.md`](tests/ACCEPTANCE.md)。
+真机 UI 验收清单见 [`tests/ACCEPTANCE.md`](tests/ACCEPTANCE.md)；
+取证用 `tests/capture-window.ps1`（PrintWindow，DPI 感知，只截 DSH 窗口，不受遮挡影响）与
+`tests/capture-screen.ps1`（全屏）。
 
 ## 版本维护
 

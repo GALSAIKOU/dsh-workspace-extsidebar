@@ -8,7 +8,7 @@
 
 ## 待办
 
-- [ ] 真机 UI 按 `tests/ACCEPTANCE.md` 逐项走一遍并归档截图（U1–U5 / F1–F13 / G1–G4 / T1–T5 / R1–R5）
+- [ ] 真机 UI 剩余项补签（首轮已验 U1/U2/U3/F1/F4/G1/T1 与宿主路由，证据 tmp/evidence/）：U4/U5、F2/F3/F5–F13、G2–G4、T2–T5、R1–R5
 - [ ] 确认 GitHub 远程与推送（本仓目前仅本地 git，无 remote）
 - [ ] 视需要为 ZCode 会话设置定时任务：DSH 升级后提醒重跑验收
 

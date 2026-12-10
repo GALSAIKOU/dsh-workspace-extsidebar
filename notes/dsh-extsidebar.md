@@ -41,7 +41,23 @@
 - 插件 README/DEVELOPMENT 指向上游仓的 `docs/LESSONS-workspace-sidebar-region.md` 与 `plugins/` 目录，
   建仓时统一为 `docs/LESSONS.md` 与 `packages/`。
 
+### 真机验证（2026-12-10 17:31–17:44，DSH 0.2.2-rc.5）
+
+窗口 3600×2000 物理像素下逐项实操，证据在 `tmp/evidence/`（不入库）：
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 插件加载（client 半） | ✅ 左栏底部出现「工作区侧边栏」入口；设置→插件列表出现「工作区扩展侧边栏」与「应用布局（四栏）」两条目，均启用 | plugins-list2.png |
+| 第四栏（U2） | ✅ 点击底部入口后出现独立第四栏；列头显示工作区名+路径 `dsh-plugin /works/dsh-plugin`；一级页签 文件/改动/Git/任务/终端 与二级实例条并存 | after-footer-click2.png |
+| 文件页（F1/F4） | ✅ 文件树懒加载（.git / plugin / AGENTS.md，带大小与行数）；点开 AGENTS.md 走自绘 markdown，目录、代码块、列表渲染正常，实例计数 文件 2 | open-markdown.png |
+| 改动页（G1） | ✅ 分支栏、拉取/推送、提交输入框、未暂存分组（AGENTS.md）就位 | changes-tab.png |
+| Host 路由 | ✅ `/workspace-region/raw`、`/workspace-region/fs` 返回 403（围栏生效），未知路由 404 | curl 实测 |
+| 组合/版本 | ✅ `--dump-config` 两个 bundle 均在组合中，loader 行 `workspace-extsidebar`，宿主 0.2.2-rc.5 | run-all |
+
+未做：窄窗让位、跨会话切换不刷新、编辑保存/上传/打包下载、Git diff 内容、卸载回归（见 NOTES.md 待办）。
+过程中把窗口临时放大到 3600×2000，验证后已恢复原尺寸 (950,428,1942×1243)。
+
 ### 待确认
 
-- 真机 UI 验收签收（见 NOTES.md 待办）
+- 剩余真机项按 `tests/ACCEPTANCE.md` 补签（见 NOTES.md 待办）
 - 远程仓库是否建立（当前无 remote）
