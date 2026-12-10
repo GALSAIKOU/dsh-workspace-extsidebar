@@ -13,13 +13,17 @@
 
 ## 仓库事实
 
-- 主插件版本 `0.8.1`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步）；fork `0.2.2-rc.5.4col.1`（版本规则 `<宿主版本>.4col.N`）
+- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.2.2-rc.5.4col.1`（版本规则 `<宿主版本>.4col.N`）
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
-- Host 路由前缀：`/workspace-region/{bundle,fs,upload,git,archive,download,raw,res}`（改名时有意保留，见 docs/LESSONS.md）
-- 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）
+- Host 路由前缀：`/workspace-region/{bundle,fs,upload,git,archive,download,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md）
+- 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内搜索快捷键为插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索，仅焦点在第四栏时生效）
+- 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换
+- 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取
+- 插件日志：`~/.dsh/logs/dsh-workspace-extsidebar.log`（宿主初始化/路由与客户端错误共用）
 - 仓库安装形态：`profile\bundles\<name>`（复制或 junction） + `profile\node_modules\<name>` junction + `dsh.profile.bundles` 登记 + `link:./bundles/<name>` 依赖
 - 依赖形态：两 bundle 均无 npm 依赖；`@vscode/ripgrep` 仅作兜底；`git`/`tar` 为可选系统依赖
+- 分发形态：不发布 npm；源码与 tag 在 GitHub，安装包作为 GitHub Release 附件。发版流程见 `docs/RELEASE.md`，变更摘要见 `CHANGELOG.md`；离线包 bundle 内容 = 各自 `package.json` 的 `files` 白名单（主插件另带 `verify/render-smoke.mjs`）
 
 ## 测试与验收
 

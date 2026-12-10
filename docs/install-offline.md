@@ -105,7 +105,7 @@ dsh-workspace-extsidebar-complete-offline/
 - 包内每个文件的 SHA-256 在 `SHA256SUMS.txt`。可在解压目录执行：
 
   ```powershell
-  Get-Content .\SHA256SUMS.txt | ForEach-Object {
+  Get-Content .\SHA256SUMS.txt -Encoding UTF8 | ForEach-Object {
     $hash, $file = $_ -split '  ', 2
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLower()
     if ($actual -ne $hash) { Write-Warning "MISMATCH $file" }
@@ -116,7 +116,8 @@ dsh-workspace-extsidebar-complete-offline/
 
 ## 已验证范围
 
-构建脚本会在本机重新生成此包，并做以下验证后才产出 zip：
+源码仓库的发布流程（见仓库内 `docs/RELEASE.md`）会在产出 zip 前完成以下验证；
+构建脚本自身负责 bundle 白名单检查与 `SHA256SUMS.txt` 回验：
 
 1. 解压产物并按 `SHA256SUMS.txt` 逐文件校验；
 2. 在临时 DSH home 的干净 profile 中实跑 `install.ps1`，断言

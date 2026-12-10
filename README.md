@@ -15,6 +15,7 @@ Git / 任务 / 终端工作台与只读查看器。
 ## 目录
 
 ```text
+├── CHANGELOG.md                         # 版本变更摘要（发版时更新）
 ├── packages/dsh-workspace-extsidebar/   # 主插件（client.js / index.js / chunks / locale / docs / verify）
 ├── forks/dsh-client-ui-layout-4col/     # 四栏布局 fork（lib/client.js 无构建）
 ├── vendor/ripgrep/@vscode/              # 内容搜索兜底（win32-x64）
@@ -24,6 +25,7 @@ Git / 任务 / 终端工作台与只读查看器。
 ├── tests/                               # 测试与验收环境（见下）
 ├── docs/
 │   ├── install-offline.md               # 离线安装说明（也是离线包内的 README）
+│   ├── RELEASE.md                       # 发布流程（版本 / tag / 分支 / 打包 / 回验）
 │   ├── LESSONS.md                       # 维护期踩坑与改名记录
 │   └── MANIFEST.original.json           # 上游离线包原始清单（建仓存档）
 └── notes/                               # 工作区任务线笔记（ZCode）
@@ -53,6 +55,7 @@ Git / 任务 / 终端工作台与只读查看器。
 ```
 
 详细步骤（含「设置 → 插件」手动安装、SHA256 校验）见 [`docs/install-offline.md`](docs/install-offline.md)。
+离线包通过 GitHub Release 分发（不发布 npm），流程见 [`docs/RELEASE.md`](docs/RELEASE.md)。
 
 ## 测试与验收
 
@@ -76,7 +79,11 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 
 - 插件版本在 `packages/dsh-workspace-extsidebar/package.json`；
   fork 版本在 `forks/dsh-client-ui-layout-4col/package.json`。
-- 发版：改版本 → `git commit` → 打 tag `v<plugin-version>` → `tools/build-offline.ps1 -Zip`。
+- 发版流程（版本号、tag、分支策略、门禁、干净 worktree 打包、SHA256 回验、
+  发布说明）见 [`docs/RELEASE.md`](docs/RELEASE.md)；变更摘要按版本记录在
+  [`CHANGELOG.md`](CHANGELOG.md)。
+- 离线包内两个 bundle 只复制各自 `package.json` 的 `files` 白名单（主插件额外带
+  `verify/render-smoke.mjs`），设计稿与开发文档不会进入产物。
 - fork 随 DSH 升级而重基线；宿主升级后必须重跑 `tests/run-all.ps1` 与真机 UI 验收。
 
 ## 许可证

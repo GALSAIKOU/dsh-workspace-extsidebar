@@ -11,6 +11,9 @@
       ├── bundles/dsh-workspace-extsidebar/
       └── vendor/ripgrep/@vscode/{ripgrep,ripgrep-win32-x64}
 
+  bundle 内容只复制各自 package.json 的 `files` 白名单（与 npm 同源），
+  主插件额外带 verify/render-smoke.mjs；设计稿、开发文档、测试与笔记不进入产物。
+
   构建后自动按 SHA256SUMS.txt 回验，并可选打 zip。
 
   用法：
@@ -43,6 +46,34 @@ function Copy-Tree([string]$Source, [string]$Destination) {
   if ($LASTEXITCODE -ge 8) { throw "复制失败（robocopy $LASTEXITCODE）：$Source -> $Destination" }
 }
 
+# 按 package.json 的 files 白名单复制 bundle（与 npm 打包同源），仓库内的设计稿、
+# 开发文档、测试与笔记不进入产物。每条白名单必须至少命中一个文件，防止改了
+# files 却漏带运行文件。主插件额外带渲染冒烟：离线包 README 的校验步骤要用。
+$bundleExtras = @{
+  'dsh-workspace-extsidebar' = @('verify/render-smoke.mjs')
+}
+
+function Copy-Bundle([string]$Name, [string]$Source, [string]$Destination) {
+  $pkg = Get-PackageJson (Join-Path $Source 'package.json')
+  if (-not $pkg.files) { throw "bundle $Name 的 package.json 缺少 files 白名单" }
+  New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+  $all = Get-ChildItem -LiteralPath $Source -Recurse -File
+  $entries = @('package.json') + @($pkg.files) + @($bundleExtras[$Name])
+  foreach ($entry in $entries) {
+    if (-not $entry) { continue }
+    $pattern = $entry.Replace('\', '/')
+    $matched = @($all | Where-Object {
+      $_.FullName.Substring($Source.Length + 1).Replace('\', '/') -like $pattern
+    })
+    if ($matched.Count -eq 0) { throw "bundle $Name：files 条目未匹配到文件：$entry" }
+    foreach ($file in $matched) {
+      $target = Join-Path $Destination $file.FullName.Substring($Source.Length + 1)
+      New-Item -ItemType Directory -Path (Split-Path -Path $target -Parent) -Force | Out-Null
+      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+    }
+  }
+}
+
 $sources = [ordered]@{
   'dsh-client-ui-layout-4col'      = Join-Path $repoRoot 'forks\dsh-client-ui-layout-4col'
   'dsh-workspace-extsidebar'       = Join-Path $repoRoot 'packages\dsh-workspace-extsidebar'
@@ -63,7 +94,7 @@ if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -F
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 foreach ($name in $sources.Keys) {
-  Copy-Tree $sources[$name] (Join-Path $stage "bundles\$name")
+  Copy-Bundle $name $sources[$name] (Join-Path $stage "bundles\$name")
 }
 Copy-Tree $ripgrepRoot (Join-Path $stage 'vendor\ripgrep\@vscode')
 Copy-Item -LiteralPath (Join-Path $toolsDir 'install.ps1') -Destination (Join-Path $stage 'install.ps1') -Force

@@ -70,3 +70,61 @@
 
 - 剩余真机项按 `tests/ACCEPTANCE.md` 补签（见 NOTES.md 待办）
 - 远程仓库是否建立（当前无 remote）
+### 0.9.0 批次（2026-12-10，搜索 / 自动保存 / SVN / 快捷键 / 容错）
+
+用户反馈七项，逐项落地：
+
+1. **搜索框双清除**：文件搜索输入从 `type=search` 改为 `type=text`，去掉 WebKit 原生 X，
+   只保留自绘清除按钮。
+2. **`_prep_` 搜索超时**：宿主内容搜索删掉 60s deadline 与 50k 记录预算，同时去掉
+   `--max-count=2000`、`--max-filesize=4M`，让 rg 跑到自然结束；仍保留客户端断开即 kill。
+   顺带修正 `gitignore` 参数两条分支都传 `--no-ignore-vcs` 的笔误；并补上两个只被引用、
+   从未定义的常量 `CONTENT_HUNKS_PER_FILE` / `CONTENT_FLUSH_MS`（此前内容搜索第一帧即
+   ReferenceError）。
+3. **完整路径打不开**：`openPathAsTab` 调用了从未定义的 `openExternalInstance`，
+   抛 ReferenceError；补上该函数（绝对路径 + host token、同路径去重、重开刷新 token），
+   并把直达路径判断提到 carrier 门禁之前。
+4. **SVN 改动**：宿主 `git/status` 在 git 失败后探测 `svn info`，返回 `vcs:"svn"` 的 status；
+   `git/diff` 按 `vcs` 走 `svn diff`。客户端改动页为 SVN 隐藏暂存/丢弃/提交/拉取/推送，
+   只保留文件列表与 diff；Git 页对 SVN 只显示「变更」。
+5. **自动保存状态**：根因有两处——`saveRefLazy` 从未赋值（自动保存从未真正触发），
+   且 `save()` 成功后会退出编辑态。现在自动保存 `{keepEditing:true}`，编辑栏在
+   autoSave 开启时只渲染状态（等待/保存中/已自动保存 HH:MM:SS/磁盘冲突/失败），不再有
+   保存/取消按钮；Ctrl+S 仍可手动保存并退出。
+6. **快捷键**：不使用宿主 shortcuts 服务注册（Ctrl+F 与宿主命令默认冲突会抛错），
+   改为栏内本地匹配；设置页可点击录制。默认 `Ctrl+F` 文件内查找、`Ctrl+Shift+F`
+   聚焦文件树搜索框；仅焦点在第四栏时生效，按 pane 索引只打开当前窗格。
+7. **启动稳定性**：host `apply` 整体 try 包裹，每个路由再用 `guardedRoute` 兜底；
+   client `apply` 拆成 `applyUnsafe` + 安全入口，React 获取失败返回惰性插件；错误同时写
+   localStorage diag 与 `~/.dsh/logs/dsh-workspace-extsidebar.log`（经 `/workspace-region/clientlog`）。
+
+测试新增：`tests/host-smoke.mjs`（SVN 解析、git status/diff、非仓回退、rg 完整搜索）；
+`render-smoke.mjs` 增加快捷键解析、UTF-8 高亮、完整路径开页签、自动保存纯状态 4 项。
+
+### 2026-12-10 发布准备（文档 + 打包白名单）
+
+用户决定：**不发布 npm，源码与发行物只走 GitHub**；分发形态 = GitHub Release
+附离线包 zip。
+
+- 新增 `CHANGELOG.md`：自 0.7.7 基线起记录；0.9.0 暂列 `[Unreleased]`，真机复验并
+  打 tag 后改为版本段。
+- 新增 `docs/RELEASE.md`：版本 / tag 规则、`main` + tag 的分支策略（冻结期才开短命
+  `release/x.y.z`，旧线用 `maint/x.y`）、发版检查单、干净 worktree 打包、SHA256 回验、
+  GitHub Release 与回滚；明确不发布 npm。
+- `tools/build-offline.ps1`：bundle 复制从整目录改为各自 `package.json` 的 `files`
+  白名单（与 npm 打包同源），每条白名单必须命中文件，否则构建失败；主插件额外带
+  `verify/render-smoke.mjs`（离线包 README 的校验步骤要用）。设计稿、开发文档、
+  测试与笔记不再进入离线包。
+- 同步 `README.md`、`AGENTS.md`（目录地图 / 任务路由 / 文档地图）、
+  `docs/install-offline.md`（「已验证范围」措辞 + SHA 校验命令补 `-Encoding UTF8`，
+  否则 PS 5.1 按 ANSI 读 UTF-8 清单会把中文文件名 `README-安装说明.md` 读乱）。
+- `MEMORY.md` / `NOTES.md` 记录分发形态与 0.9.0 发版待办。
+
+验证（2026-12-10）：
+
+- `check-static.ps1` 47/0；`check-pii.ps1` 51 个文本文件 0 命中。
+- `run-all.ps1 -WithInstallTempProfile`：静态 / PII / 渲染 32 场景 / 宿主半冒烟 /
+  组合 6 项 / 隔离安装 20 项全部通过。
+- `build-offline.ps1 -Zip`：40 个文件，SHA256 回验全绿，zip 3.06 MB；解压后按
+  `SHA256SUMS.txt` 复验 40/0。主插件 bundle 14 个文件（含 `verify/render-smoke.mjs`），
+  fork 14 个文件；产物内无 `DESIGN.md` / `DEVELOPMENT.md` / `USAGE.md` / `ROADMAP-*`。

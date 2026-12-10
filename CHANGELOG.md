@@ -1,0 +1,63 @@
+# 更新日志
+
+> 面向使用者的版本变更摘要。发版流程、打包与回验见 [`docs/RELEASE.md`](docs/RELEASE.md)。
+> 本文件自 0.7.7（仓库基线）起记录；更早的离线包版本未进版本库。
+
+## [Unreleased] — 0.9.0
+
+### 修复
+
+- 文件搜索框去掉浏览器原生的清除按钮，只保留一个自绘清除入口。
+- 内容搜索取消 60 秒超时与 5 万条记录预算，同时去掉 `--max-count`、`--max-filesize`
+  限制，由 ripgrep 跑到自然结束；仍保留客户端断开即终止。修复首帧
+  `ReferenceError`（`CONTENT_HUNKS_PER_FILE` / `CONTENT_FLUSH_MS` 未定义）与
+  `--no-ignore-vcs` 参数笔误。
+- 在搜索框输入完整路径无法打开页签的问题已修复（`openExternalInstance` 未定义）；
+  同路径去重，重开时刷新 token。
+- 自动保存从未真正触发（`saveRefLazy` 未赋值），且手动保存成功后会退出编辑态。
+  现在自动保存保持编辑态，编辑栏在自动保存开启时只显示状态（等待 / 保存中 /
+  已自动保存 / 磁盘冲突 / 失败）。
+- 启动容错：Host 的 `apply` 与各路由均有兜底，单点异常不再导致整栏不可用；
+  错误同时写入 `localStorage` 诊断项与插件日志。
+
+### 新增
+
+- SVN 工作副本：改动页与 Git 页识别 `vcs: svn`，提供只读状态与 diff；SVN 下
+  隐藏暂存 / 丢弃 / 提交 / 拉取 / 推送。
+- 栏内快捷键：`Ctrl+F` 文件内查找、`Ctrl+Shift+F` 聚焦文件树搜索框，仅焦点在
+  第四栏时生效；设置页可点击录制。
+
+### 测试
+
+- 新增 `tests/host-smoke.mjs`：SVN 解析、git status/diff、非仓库回退、ripgrep
+  完整搜索。
+- 渲染冒烟新增快捷键解析、UTF-8 高亮、完整路径开页签、自动保存纯状态 4 个
+  场景（共 32 个）。
+
+## [0.8.1] - 2026-12-10
+
+### 变更
+
+- 许可证版权行同步为 `dsh-workspace-extsidebar contributors`；fork 对上游
+  DeepSeek-AI 的 MIT 衍生声明保持不变。
+
+## [0.8.0] - 2026-12-10
+
+### 变更
+
+- 插件更名 `dsh-workspace-sidebar-region` → `dsh-workspace-extsidebar`，显示名
+  统一为「工作区扩展侧边栏」。
+- 持久化键、`/workspace-region/*` 路由、locale 命名空间 `workspaceRegion`、
+  快捷键 id `sidebar.workspace.toggle` 保持不变（改名边界见
+  [`docs/LESSONS.md`](docs/LESSONS.md)「改名口径」）。
+
+### 修复
+
+- 安装脚本的运行中守卫只对真实 DSH home 生效；临时 profile 安装不再被误拦。
+
+## [0.7.7] - 2026-12-10
+
+### 新增
+
+- 从完整离线安装包建仓：导入主插件、四栏布局 fork、ripgrep 兜底、安装 / 卸载
+  脚本与测试验收环境。

@@ -1,45 +1,218 @@
 # dsh-workspace-extsidebar 工作区指令
 
-本文件由 ZCode 会话启动时自动加载。角色人设由 SessionStart hook 注入，不在本文件。
+本文件由 ZCode 会话启动时自动加载，是 agent 在本仓的工作手册。角色人设由 SessionStart hook 注入，不在本文件。
+本文件只写**规则、路由与门禁**；宿主版本、本机路径等易漂移事实以 `MEMORY.md` 为准。
 
-## 启动时必做
+> 一句话：维护 DSH（DeepSeek Harness）Web 客户端的「工作区扩展侧边栏」——在会话右侧新增
+> **绑定工作区**的第四栏（文件 / 改动 / Git / 任务 / 终端）。仓内两个 bundle：主插件
+> `packages/dsh-workspace-extsidebar` + 四栏布局 fork `forks/dsh-client-ui-layout-4col`。
+> 无构建、无 npm 依赖，源码即产物。
 
-1. 读 `./MEMORY.md`（稳定事实：宿主版本、路径、命令、契约）
-2. 读 `./NOTES.md`（任务线索引与待办）；需要细节时展开 `notes/<任务线>.md`
+## 0. 启动时必做
 
-## 仓库定位
+1. 读 `./MEMORY.md`：宿主版本、安装路径、命令、数据契约等稳定事实。
+2. 读 `./NOTES.md`：任务线索引与未完成待办；需要细节时展开 `notes/<任务线>.md`。
+3. `git status` + `git log -5 --oneline`：确认工作区是否干净、最近的提交节奏。
+4. 按 §3「任务路由」定位要改的文件与最低验证，再动手。
 
-维护 DSH（DeepSeek Harness）Web 客户端插件「工作区扩展侧边栏」：
+## 1. 目录地图（改哪里）
 
-- 主插件 `packages/dsh-workspace-extsidebar/`（client.js / index.js 无构建，直接可读可改）
-- 必需 fork `forks/dsh-client-ui-layout-4col/`（四栏布局，随 DSH 版本重基线）
-- 安装/打包 `tools/`，测试验收 `tests/`
-- 正史文档 `docs/LESSONS.md`；插件自带设计文档在 `packages/dsh-workspace-extsidebar/DESIGN.md` 与 `docs/`
+下表用 `插件根` 代指 `packages/dsh-workspace-extsidebar`。
 
-## 硬约束
+| 路径 | 角色 | 关键点 |
+|---|---|---|
+| `插件根/client.js` | 客户端半：第四栏全部 UI、状态、交互（约 8.8k 行） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；改前先定位相关段落 |
+| `插件根/index.js` | Host 半：`/workspace-region/*` 路由 | Node ESM；含连接围栏、工作区包含性检查、原子写；改动需重建 fiber 或重启 DSH |
+| `插件根/chunks/markdown.js` | 自绘 markdown 渲染器（懒加载 chunk） | 首开 markdown 才注入；不要内联进 `client.js` |
+| `插件根/chunks/mermaid.min.js` | Mermaid 浏览器构建（第三方） | 不手改 |
+| `插件根/locale/{zh,en}.json` | 插件市场元数据（`meta.title` / `meta.description`） | **UI 词典不在这里**，在 `client.js` 顶部 `zh` / `en` 两个对象 |
+| `插件根/verify/render-smoke.mjs` | 32 场景渲染冒烟 | 门禁用；不改断言（除非确认为真实缺陷） |
+| `插件根/docs/*.md` | DEVELOPMENT / DETAIL / USAGE / ROADMAP / 文件页交互设计 | 改行为前先读对应章节；设计定稿在顶层 `插件根/DESIGN.md` |
+| `forks/dsh-client-ui-layout-4col/lib/client.js` | 四栏布局：第四轨道 + `workspacebar` 座位 + 第三个拖柄 | 与上游差异保持**只增不改**；宿主升级需重基线 |
+| `forks/dsh-client-ui-layout-4col/lib/index.js` | fork 的 Host 半（空 `apply`） | 与上游一致，通常不动 |
+| `vendor/ripgrep/@vscode/` | 内容搜索 ripgrep 兜底（win32-x64） | 第三方二进制，不修改、不擅自升级 |
+| `tools/install.ps1` | 安装 / 卸载：仓库形态 + 离线包形态；copy / `-Dev` junction | 改行为先看 `tests/install-temp-profile.ps1` 的断言 |
+| `tools/build-offline.ps1` | 生成离线包 + SHA256 回验 + `-Zip` | bundle 内容按 `package.json` 的 `files` 白名单复制；产物在 `dist/`，不入库 |
+| `CHANGELOG.md` | 面向使用者的版本变更摘要 | 发版时把 `[Unreleased]` 改为版本段并写日期 |
+| `docs/RELEASE.md` | 发布流程：版本 / tag / 分支 / 打包 / 回验 / 发布说明 | 安装或打包行为变化时同步 |
+| `tests/` | 自动门禁、隔离安装、真机清单、取证 | `_common.ps1` 为共享函数；所有 `.ps1` 必须 UTF-8 BOM |
+| `docs/LESSONS.md` | 正史：改名口径、安装形态、PS 编码坑、fork 重基线、测试分层 | 维护决策先写这里 |
+| `docs/install-offline.md` | 离线安装说明（也是离线包内 README） | 与 `install.ps1` 参数保持同步 |
+| `notes/` | 任务日志 | 一线一文件；完成后归档 |
+| `dist/`、`tmp/` | 构建产物 / 截图证据 | `.gitignore` 已忽略，不提交 |
 
-- **改插件身份时保持数据契约不变**：`dsh.workspace-region.v1.*` localStorage 键与
-  `/workspace-region/*` 路由是已装机用户的数据/协议面，不经用户同意不改（改名口径见 docs/LESSONS.md）。
-- **`.ps1` 必须 UTF-8 BOM**（Windows PowerShell 5.1 按 ANSI 解码会乱码并报假语法错误）。
-- **不把个人信息/本机路径/凭证写进仓库**：提交前跑 `.\tests\check-pii.ps1`。
-- **安装/卸载前先完全退出 DSH**（安装脚本会改写 profile 的 package.json 与 node_modules；
-  脚本默认会检测并拒绝在运行中安装，`-Force` 仅限明确知情时使用）。
-- **不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记**：本仓只负责两个 bundle 的增删。
-- 提交前至少跑 `.\tests\run-all.ps1`；涉及安装路径改动再加 `-WithInstallTempProfile`。
+改动生效方式：
 
-## 常用命令
+- 客户端半（`client.js`）→ HMR 即时生效。
+- Host 半（`index.js`）→ 需重建 fiber（`plugin_manager set_bundle <name> false` 再 `true`）或重启 DSH。
+- fork 侧 → 需重启页面（bootstrap 批模块）。
+- `chunks/*` → 刷新页面。
+
+## 2. 硬约束（违反即事故）
+
+### 2.1 数据与协议契约不能动
+
+- 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown` / `width` / `tabs`）、
+  `dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`。
+  新增键必须带 `dsh.workspace-region.v` 前缀并按工作区隔离。
+- **绝不读写** `dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
+- 宿主路由前缀 `/workspace-region/*`、locale 命名空间 `workspaceRegion`、快捷键 id
+  `sidebar.workspace.toggle` 是内部契约；改名或迁移需用户明确同意。
+- 落盘只写布局偏好 `preference`，不写求解后的 `width`。
+- 旧名 `dsh-workspace-sidebar-region` 不得出现在 `packages/`、`forks/`、`tools/`、`tests/`
+  中；只有 `docs/LESSONS.md`、`docs/MANIFEST.original.json`、`docs/install-offline.md`
+  允许提及（`check-static.ps1` 扫描前四个目录）。
+
+### 2.2 与会话右侧栏彻底分离
+
+- 禁止：注册 `rightbar` / `rightbar.session` / `sidebar.right.pane.tab*`；调用
+  `ctx.sidebarRight*` / dockkit；改写 `uiSession.adapter.current`；借用
+  `ctx.layout.openRightbar`；用 `shell.overlay` 画假列；注册 `root` 替换 `AppFrame`。
+- 完整清单：`插件根/DESIGN.md` §4.2、`插件根/docs/DEVELOPMENT.md` §2.5。
+
+### 2.3 座位与 fork 契约
+
+- `workspacebar` 座位 owner props：`width` / `viewportWidth` / `canShow` / `preference` / `track`；
+  持久化只落 `preference`。
+- fork 对上游 `@deepseek-ai/dsh-client-ui-layout` 的改动是**加法**：三轨语义与求解顺序不变，
+  第四轨在窄窗先让位。不要重排已有轨道。
+- fork 版本规则 `<宿主版本>.4col.N`；宿主升级必须评估重基线（`docs/LESSONS.md`「fork 重基线」）。
+
+### 2.4 已定产品决策（不要「顺手」改回）
+
+- 工作区文件**不提供任何下载能力**（下载入口已整体移除；宿主 `archive` / `download` 路由保留
+  但不再挂 UI）。不要用系统程序打开（`openWorkspacePath`）替代下载，语义不同。
+- 文件搜索框输入完整路径 → 打开为**页签**（`/workspace-region/res/*`），不是系统程序。
+- 文件搜索栏与文件内查找是两个独立功能，不共享按钮/状态。
+- 分屏模型：`tabs.panes.length` 即窗格数，没有「分屏模式开关」；拖页签创建分屏。
+- 细节与历史根因见 `插件根/docs/DEVELOPMENT.md` §3.3–§3.5。
+
+### 2.5 安全与隐私
+
+- Host 路由必须保留 Connection `requestRejection` 围栏；新增路由复用同一模式 + JSON body
+  上限 + 工作区包含性检查；写入用 temp + rename 原子落盘。
+- JSON 请求正文上限 8 MB；上传上限 100 MB（413 `too-large`）。
+- 不引入网络访问、遥测、外部 CDN；离线包必须自足。
+- 不在仓库写个人路径 / 邮箱 / 机器名 / 凭证；提交前跑 `.\tests\check-pii.ps1`。
+- 不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记；本仓只负责两个 bundle 的增删。
+- 安装 / 卸载前先完全退出 DSH；`-Force` 仅限明确知情时使用。
+
+### 2.6 工程约束
+
+- 两个 bundle **无 npm 运行时依赖**，不做构建、不加 TS / 打包器；新增依赖必须先问。
+- `client.js`、fork 的 `lib/client.js` 是浏览器 classic script；`index.js` 是 Node ESM。
+  保持文件既有风格，不做全文件格式化。
+- 所有 `.ps1` 必须 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码会报假语法错误；
+  `check-static.ps1` 有断言）。
+- `client.js` 的 UI 文案必须同时加到 `zh` 与 `en` 词典；`locale/*.json` 只放插件元数据。
+- `chunks/mermaid.min.js`、`vendor/` 为第三方产物，不手改。
+- `verify/render-smoke.mjs` 纳入门禁，但不修改其断言（除非用户确认是真实缺陷）。
+
+## 3. 任务路由：改什么，跑什么
+
+| 改动类型 | 主要文件 | 最低验证 |
+|---|---|---|
+| 第四栏 UI / 交互 / 状态 | `插件根/client.js` | `node --check` + `render-smoke.mjs`；改 `WorkspaceBarRoot` / `FileTabBody` / 查看器后渲染冒烟**必须**跑 |
+| Host 路由 / 文件读写 / Git | `插件根/index.js` | `.\tests\run-all.ps1`；涉及安装/profile 再加 `-WithInstallTempProfile`；真机验证对应页 |
+| 四栏布局 / 座位 / 拖拽 | `forks/dsh-client-ui-layout-4col/lib/client.js` | `.\tests\run-all.ps1 -WithInstallTempProfile` + 真机 R1–R3；页面重启 |
+| 文案 / 本地化 | `插件根/client.js` 的 `zh`/`en`（必要时 `locale/*.json` meta） | `.\tests\check-static.ps1` + `render-smoke.mjs` |
+| 安装 / 打包 | `tools/*.ps1` | `.\tests\run-all.ps1 -WithInstallTempProfile` + `.\tools\build-offline.ps1 -Zip` + SHA256 回验 |
+| 文档 / 记忆 | `*.md`、`notes/` | `.\tests\check-pii.ps1`；结构调整后同步 `README.md` 与本文件 |
+| 发版 | 版本 + `CHANGELOG.md` + tag + 离线包；流程见 `docs/RELEASE.md` | 全部门禁 + 真机三层（`tests/ACCEPTANCE.md`）+ 产物 SHA256 回验 |
+
+## 4. 验证门禁（Definition of Done）
+
+| 层 | 命令 | 抓什么 |
+|---|---|---|
+| 静态 | `.\tests\check-static.ps1` | JS 语法、JSON、包元数据、旧名残留、PS1 BOM |
+| 隐私 | `.\tests\check-pii.ps1` | 绝对用户路径、邮箱、内网 IP、密钥/私钥、赋值口令、手机号、本机机器名 |
+| 渲染 | `node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs` | 组件体执行期错误（TDZ、未声明标识符、自检误判）；`node --check` 抓不到 |
+| 组合 | `.\tests\verify-composition.ps1` | `--dump-config`：两个 bundle 是否进入组合、是否可解析、loader 行 |
+| 隔离安装 | `.\tests\install-temp-profile.ps1` | 临时 DSH home 安装 → 断言 → 卸载复原，不碰真实 profile |
+| 真机 UI | `tests/ACCEPTANCE.md` + `.\tests\capture-window.ps1` | 第四栏、窄窗让位、持久化、右侧栏回归 R1–R5 |
+
+- 默认全量：`.\tests\run-all.ps1`；**涉及安装 / 卸载 / profile 路径必须加
+  `-WithInstallTempProfile`**。
+- **宿主 DSH 升级后必须重跑三层验收**（`run-all.ps1 -WithInstallTempProfile` + 真机表 +
+  fork 重基线评估），三层全过才算完成。
+- 只改文档 / 纯前端且本机没有 DSH 时，可 `-SkipComposition`；汇报中必须写明跳过了哪层。
+- 真机按 `tests/ACCEPTANCE.md` 编号执行并截图 / 录屏；证据放 `tmp/evidence/`，不入库。
+- **不要为了让测试变绿而修改 `render-smoke.mjs` 的断言**。确认误报也要先和用户确认。
+- 第四栏空白先跑渲染冒烟，不要只做 `node --check`；诊断判读见
+  `插件根/docs/DEVELOPMENT.md` §6.1–§6.2。
+
+## 5. 常用命令
 
 ```powershell
-.\tools\install.ps1 -Dev          # 链接安装（开发）
+# 安装 / 卸载
+.\tools\install.ps1 -Dev          # 链接安装（开发；改代码重启 DSH 即生效）
 .\tools\install.ps1               # 复制安装（目标机）
-.\tools\install.ps1 -Uninstall    # 卸载
-.\tools\build-offline.ps1 -Zip    # 出离线包
+.\tools\install.ps1 -Uninstall    # 卸载（恢复三栏）
+.\tools\install.ps1 -ProfileName desktop -DshHome <path> -DesktopRoot <path>
+
+# 测试
+.\tests\run-all.ps1
 .\tests\run-all.ps1 -WithInstallTempProfile
+.\tests\run-all.ps1 -SkipComposition
+.\tests\check-static.ps1
+.\tests\check-pii.ps1
 node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
+.\tests\verify-composition.ps1
+.\tests\install-temp-profile.ps1 [-Dev] [-Keep]
+
+# 取证
+.\tests\capture-window.ps1
+.\tests\capture-screen.ps1 -Out <path>
+
+# 离线包
+.\tools\build-offline.ps1 -Zip
 ```
 
-## 记忆纪律
+## 6. 工作方式
 
-- `MEMORY.md` ≤8KB，只放跨任务稳定事实；任务日志写 `notes/`。
-- `NOTES.md` 一线一行索引；完成任务移入 `notes/archive-*.md`。
-- 版本发布：改 `package.json` version → commit → `git tag v<version>` → 构建离线包。
+- **先读后改**：涉及 UI 先读 `插件根/client.js` 对应段落 +
+  `插件根/docs/DESIGN-files-interaction.md`；涉及架构先读 `插件根/DESIGN.md` 与
+  `插件根/docs/DEVELOPMENT.md`；涉及维护决策先读 `docs/LESSONS.md`。
+- **最小改动**：不做无关重构、不顺手升级依赖、不批量格式化；保持与周围代码一致的命名与写法。
+- **不伪造验证**：没跑的命令不要声称通过；真机项没有截图 / 录屏不算签收。无法执行时明确
+  说明原因与影响。
+- **遇到歧义**：产品决策以 `插件根/docs/DEVELOPMENT.md` §3 + `tests/ACCEPTANCE.md` 为准；
+  仍不明确再问用户。不要用「看起来更好」覆盖既有决定。
+- **记忆纪律与收尾**：
+  - 任务日志追加到 `notes/<任务线>.md`（做了什么、为什么、验证证据）。
+  - 更新 `NOTES.md` 待办；完成的条目移入 `notes/archive-*.md`。
+  - 只有跨任务稳定事实才进 `MEMORY.md`（≤8KB）；不要写完成摘要。
+- **提交 / 发版**（用户明确要求时）：
+  - 提交信息沿用历史风格：`feat:` / `fix(scope):` / `test:` / `docs:` / `chore(release):`，
+    中文摘要，正文列要点。
+  - 提交前跑 `.\tests\run-all.ps1`；涉及安装路径改动再加 `-WithInstallTempProfile`。
+  - 发版：以 `docs/RELEASE.md` 为准 —— 更新 `CHANGELOG.md` → 改 `插件根/package.json`
+    版本 → 同步 `MEMORY.md` 的版本事实 → commit → `git tag v<version>` → 从 tag 的干净
+    worktree 跑 `.\tools\build-offline.ps1 -Zip` → SHA256 回验。
+  - 不提交 `dist/`、`tmp/`、`tmp/evidence/`、`*.zip`。
+
+## 7. 故障排查速查
+
+| 症状 | 先查 |
+|---|---|
+| 第四栏整片空白 | 先跑 `render-smoke.mjs`；再读 `localStorage[dsh.workspace-region.diag.v1]`：无 `boot` = 客户端没加载；`rev` 旧 = 缓存；`gate` 某项为假 = 闸门；`errors` = 渲染抛错。详见 `DEVELOPMENT.md` §6–§7 |
+| 设置 → 插件没有条目 / 第四栏不出现 | `verify-composition.ps1`；检查 profile 的 `dsh.profile.bundles`、`node_modules` junction、`--dump-config` 的 `cannot resolve` |
+| 脚本中文乱码 / 报假语法错误 | `.ps1` 缺少 UTF-8 BOM |
+| 安装被拒绝 | DSH Desktop 正在运行；先完全退出 |
+| 改了没生效 | 客户端半 HMR；Host 半重建 fiber；fork 重启页面；chunk 刷新页面；`diag.rev` 仍是旧值 = 浏览器缓存 |
+| 拖动 / 分屏行为异常 | `DEVELOPMENT.md` §3.1 / §3.5 的不变量；用真实 Electron 引擎驱动验证，不要只看代码 |
+| `React error #310` | HMR 后钩子数量变化；完整重启 DSH 后复测 |
+| 窄窗第四栏消失 / 入口变琥珀色 | 这是设计中的让位（R3），不是缺陷 |
+
+## 8. 文档地图与阅读顺序
+
+- 维护经验正史：`docs/LESSONS.md`
+- 架构与契约：`插件根/DESIGN.md` → `插件根/docs/DEVELOPMENT.md`
+  （§2 契约、§3 交互决策、§6 调试、§7 速查）
+- 文件页交互：`插件根/docs/DESIGN-files-interaction.md`
+- 能力规划：`插件根/docs/ROADMAP-workspace-workbench.md`
+- 使用说明：`插件根/docs/USAGE.md`、`插件根/docs/DETAIL.md`
+- 验收：`tests/ACCEPTANCE.md`
+- 离线安装：`docs/install-offline.md`
+- 发布流程 / 变更摘要：`docs/RELEASE.md` / `CHANGELOG.md`
+- 稳定事实 / 任务索引：`MEMORY.md` / `NOTES.md`
