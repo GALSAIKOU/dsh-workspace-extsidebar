@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Workspace Ext Sidebar",
+    "description": "Adds an independent fourth layout region: a workspace-bound workbench (files / changes / Git / tasks / terminals) to the right of the session sidebar, with a two-level tab model and per-workspace persistence; the file page offers markdown (TOC + Mermaid), sandboxed HTML, JSONL cards, and paged text viewers, with heavy runtimes loaded on demand.",
+    "detail": "The fourth layout region (Workspace Sidebar) binds to the current workspace and provides a workspace-scoped workbench: the file page lazily loads the workspace tree, searches, and opens files through type-specific viewers — markdown (self-drawn, floating TOC, Mermaid), HTML (opaque-origin sandbox), JSONL (cards), text (paged). The markdown renderer and the mermaid runtime live in lazy chunks injected on first use. The changes / Git / tasks / terminal tabs are in place with capabilities arriving batch by batch. It owns a separate root seat (workspacebar), a two-level tab and instance model persisted per workspace, its own width memory and collapse control, and never reuses or affects the session-bound right sidebar. Requires the four-column layout fork (dsh-client-ui-layout-4col)."
+  }
+}

@@ -1,0 +1,958 @@
+/**
+ * Render smoke test for the workspace-region client half.
+ *
+ * The fourth column can fail as a *blank* column when any component throws
+ * during render (React unmounts the subtree). A syntax check cannot catch that
+ * — the historical defects were a temporal-dead-zone read (`split` used before
+ * its declaration) and an undeclared identifier (`treeHidden`). Both only
+ * surface when the component body actually executes.
+ *
+ * This harness loads client.js with a stubbed module loader and a minimal React
+ * runtime, then walks the real component tree for a matrix of states, failing on
+ * the first thrown error and reporting the component + message.
+ *
+ * Run: node verify/render-smoke.mjs [path-to-client.js]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const target = process.argv[2] || path.join(here, "..", "client.js");
+
+/* ------------------------------------------------------------------ *
+ * Minimal React runtime                                                *
+ * ------------------------------------------------------------------ */
+
+/** Hook state persists across re-renders, keyed by tree path + hook index,
+ *  so a captured setter followed by a re-render behaves like real React. */
+let hookStore = new Map();
+let hookIndex = 0;
+let hookPath = "root";
+
+class StubComponent {
+  constructor(props) {
+    this.props = props || {};
+    this.state = {};
+  }
+  setState(next) {
+    this.state = { ...this.state, ...(typeof next === "function" ? next(this.state) : next) };
+  }
+}
+
+const React = {
+  Fragment: Symbol("Fragment"),
+  Component: StubComponent,
+  createElement(type, props, ...children) {
+    return {
+      type,
+      props: {
+        ...(props || {}),
+        children:
+          children.length === 0 ? undefined : children.length === 1 ? children[0] : children,
+      },
+    };
+  },
+  useState(init) {
+    const key = `${hookPath}::h${hookIndex++}`;
+    if (!hookStore.has(key)) {
+      hookStore.set(key, typeof init === "function" ? init() : init);
+    }
+    const set = (next) => {
+      const prev = hookStore.get(key);
+      hookStore.set(key, typeof next === "function" ? next(prev) : next);
+    };
+    return [hookStore.get(key), set];
+  },
+  useReducer(reducer, init) {
+    const key = `${hookPath}::h${hookIndex++}`;
+    if (!hookStore.has(key)) hookStore.set(key, init);
+    return [hookStore.get(key), (action) => hookStore.set(key, reducer(hookStore.get(key), action))];
+  },
+  useEffect(fn) {
+    // Deliberately do NOT run the cleanup: running it immediately marked
+    // async loaders as unmounted, so every viewer stayed at "loading" and
+    // its READY branch was never executed (that gap hid a real crash).
+    try {
+      fn();
+    } catch (_ignored) {
+      /* effect failures are covered by the e2e suite */
+    }
+  },
+  useLayoutEffect(fn) {
+    try { fn(); } catch (_ignored) {}
+  },
+  useInsertionEffect() {},
+  useMemo(fn) {
+    return fn();
+  },
+  useCallback(fn) {
+    return fn;
+  },
+  useRef(value) {
+    const key = `${hookPath}::r${hookIndex++}`;
+    if (!hookStore.has(key)) hookStore.set(key, { current: value });
+    return hookStore.get(key);
+  },
+  useSyncExternalStore(_subscribe, getSnapshot) {
+    return getSnapshot();
+  },
+  useId() {
+    return `id${hookIndex++}`;
+  },
+  createContext(defaultValue) {
+    return { _context: true, defaultValue, Provider: "Provider", Consumer: "Consumer" };
+  },
+  useContext(context) {
+    return context && "defaultValue" in context ? context.defaultValue : undefined;
+  },
+  forwardRef(fn) {
+    return fn;
+  },
+  memo(fn) {
+    return fn;
+  },
+  Children: {
+    map(children, fn) {
+      if (Array.isArray(children)) return children.map(fn);
+      return children == null ? [] : [fn(children)];
+    },
+  },
+};
+
+/* ------------------------------------------------------------------ *
+ * Module loading                                                       *
+ * ------------------------------------------------------------------ */
+
+let source = fs.readFileSync(target, "utf8");
+// Expose internals for driving state (test-only, in memory).
+const returnAt = source.lastIndexOf("return {");
+source =
+  source.slice(0, returnAt) +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf }," +
+  source.slice(returnAt + "return {".length);
+
+const NOOP = () => {};
+/** The last tabs object committed by the column (drag/drop assertions). */
+let lastCommit = null;
+const storage = new Map();
+globalThis.window = {
+  __ModuleLoader__: {
+    load(definition) {
+      globalThis.__definition = definition;
+      return definition;
+    },
+  },
+  localStorage: {
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+  },
+  addEventListener: NOOP,
+  removeEventListener: NOOP,
+  matchMedia: () => ({ matches: false, addEventListener: NOOP, removeEventListener: NOOP }),
+  document: { addEventListener: NOOP, removeEventListener: NOOP, body: {}, documentElement: {} },
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  fetch: () => new Promise(NOOP),
+  navigator: { language: "zh-CN" },
+};
+const stubRequire = (name) =>
+  name === "react" ? React : new Proxy({}, { get: () => () => ({}) });
+new Function("window", "require", source)(globalThis.window, stubRequire);
+
+const exported = globalThis.__definition.factory(stubRequire);
+
+/* ------------------------------------------------------------------ *
+ * Slot registration (fake ctx)                                         *
+ * ------------------------------------------------------------------ */
+
+const registrations = [];
+const fakeCtx = new Proxy(
+  {},
+  {
+    get(_target, key) {
+      if (key === "slots") {
+        return {
+          inject(_seat, callback) {
+            callback();
+            return NOOP;
+          },
+          register(spec, component) {
+            registrations.push({ spec, component });
+            return { dispose: NOOP };
+          },
+          entries(seat) {
+            return registrations.filter((entry) => entry.spec.name === seat).map((e) => e.spec);
+          },
+          define() {
+            return {};
+          },
+        };
+      }
+      if (key === "effect") return (fn) => { try { fn(); } catch (_e) {} return NOOP; };
+      if (key === "get") {
+        return (name) => {
+          // A working file service: without it every viewer stops at "loading"
+          // and the READY branch is never executed (that gap hid a crash).
+          if (name === "remote") {
+            return {
+              workspaceFiles: {
+                async read(_sessionId, filePath, options) {
+                  const offset = options && typeof options.offset === "number" ? options.offset : 1;
+                  const limit = options && typeof options.limit === "number" ? options.limit : 2000;
+                  if (offset > FIXTURE_LINES) {
+                    return { ok: true, value: { text: "", lines: 0, eof: true, path: filePath } };
+                  }
+                  const count = Math.min(limit, FIXTURE_LINES - offset + 1);
+                  const text = Array.from({ length: count }, (_, index) => `line ${offset + index} of ${filePath}\n`).join("");
+                  return { ok: true, value: { text, lines: count, eof: offset + count > FIXTURE_LINES, path: filePath } };
+                },
+                async list() {
+                  return { ok: true, value: { entries: [] } };
+                },
+                async stat(_sessionId, filePath) {
+                  return { ok: true, value: { path: filePath, size: 128, mtimeMs: 1700000000000, text: true } };
+                },
+                async search() {
+                  return { ok: true, value: { matches: [] } };
+                },
+              },
+            };
+          }
+          return undefined;
+        };
+      }
+      return undefined;
+    },
+  },
+);
+exported.apply(fakeCtx);
+
+const internals = exported.__test;
+const rootComponent = registrations.find((entry) => entry.spec.name === "workspacebar")?.component;
+if (typeof rootComponent !== "function") {
+  console.log("FAIL  the workspacebar component was not registered");
+  process.exit(1);
+}
+
+/* ------------------------------------------------------------------ *
+ * Tree walking                                                         *
+ * ------------------------------------------------------------------ */
+
+let rendered = [];
+let failures = [];
+
+function walk(element, depth, treePath) {
+  if (element === null || element === undefined || typeof element === "boolean") return;
+  if (depth > 60) return;
+  if (Array.isArray(element)) {
+    element.forEach((child, index) => walk(child, depth + 1, `${treePath}[${index}]`));
+    return;
+  }
+  if (typeof element === "string" || typeof element === "number") return;
+  if (typeof element !== "object") return;
+  const type = element.type;
+  if (typeof type === "function") {
+    // Error boundaries must be classes; instantiate them like React does.
+    if (type.prototype !== undefined && typeof type.prototype.render === "function") {
+      const instance = Object.create(type.prototype);
+      instance.props = element.props || {};
+      instance.state = {};
+      instance.setState = () => {};
+      walk(type.prototype.render.call(instance), depth + 1, treePath);
+      return;
+    }
+    const name = type.name || "anonymous";
+    const previousPath = hookPath;
+    hookPath = `${treePath}>${name}`;
+    hookIndex = 0;
+    rendered.push(name);
+    try {
+      walk(type(element.props || {}), depth + 1, hookPath);
+    } catch (error) {
+      failures.push({ name, path: hookPath, error });
+      throw error;
+    } finally {
+      hookPath = previousPath;
+    }
+    return;
+  }
+  if (type === React.Fragment || typeof type === "string" || type === undefined) {
+    walk(element.props && element.props.children, depth + 1, treePath);
+    return;
+  }
+  walk(element.props && element.props.children, depth + 1, treePath);
+}
+
+/**
+ * Props the slot loader hands the occupant. `canShow` MUST be true: without it
+ * WorkspaceBarRoot returns null by design, which would make every scenario pass
+ * vacuously (that mistake hid a real crash during this test first run).
+ */
+const ROOT_PROPS = {
+  canShow: true,
+  ctx: fakeCtx,
+  t: (key) => key,
+  toggle: NOOP,
+  commitTabs: (next) => { lastCommit = next; },
+  setLayout: NOOP,
+  setLayoutType: NOOP,
+  setLayoutTreeWidth: NOOP,
+  openFile: NOOP,
+  preference: 900,
+  columnWidth: 900,
+};
+
+/** A scenario may deliberately render nothing (e.g. `broken` returns null). */
+let allowEmptyRender = false;
+
+function render() {
+  rendered = [];
+  hookIndex = 0;
+  hookPath = "root";
+  walk({ type: rootComponent, props: ROOT_PROPS }, 0, "root");
+  if (!allowEmptyRender && rendered.length < 4) throw new Error(`the column rendered only ${rendered.length} component(s); the body is missing`);
+  return rendered;
+}
+
+/** Collect clickable handlers with their aria-label / title / text. */
+function collectActions() {
+  const actions = [];
+  function visit(element, depth) {
+    if (element === null || element === undefined || typeof element === "boolean") return;
+    if (depth > 60) return;
+    if (Array.isArray(element)) {
+      element.forEach((child) => visit(child, depth + 1));
+      return;
+    }
+    if (typeof element !== "object") return;
+    const type = element.type;
+    if (typeof type === "function") {
+      if (type.prototype !== undefined && typeof type.prototype.render === "function") {
+        const instance = Object.create(type.prototype);
+        instance.props = element.props || {};
+        instance.state = {};
+        instance.setState = () => {};
+        visit(type.prototype.render.call(instance), depth + 1);
+        return;
+      }
+      const previousPath = hookPath;
+      hookPath = `${hookPath}>${type.name || "anonymous"}`;
+      hookIndex = 0;
+      try {
+        visit(type(element.props || {}), depth + 1);
+      } catch (_ignored) {
+        /* reported by render() */
+      } finally {
+        hookPath = previousPath;
+      }
+      return;
+    }
+    const props = element.props || {};
+    if (typeof props.onClick === "function") {
+      const label = props["aria-label"] || props.title || props.role || "";
+      actions.push({ label: String(label), onClick: props.onClick, props });
+    }
+    if (typeof props.onDragOver === "function") {
+      actions.push({ label: `dragover:${props.className || ""}`, onDragOver: props.onDragOver, props });
+    }
+    if (typeof props.onDrop === "function") {
+      actions.push({
+        label: `drop:${props.className || ""}`,
+        onDrop: props.onDrop,
+        props,
+      });
+    }
+    if (typeof props.onChange === "function") {
+      actions.push({
+        label: `change:${props["aria-label"] || ""}`,
+        onChange: props.onChange,
+        props,
+      });
+    }
+    if (typeof props.onBlur === "function") {
+      actions.push({
+        label: `blur:${props["aria-label"] || ""}`,
+        onBlur: props.onBlur,
+        props,
+      });
+    }
+    visit(props.children, depth + 1);
+  }
+  visit({ type: rootComponent, props: ROOT_PROPS }, 0);
+  return actions;
+}
+
+function click(predicate) {
+  const action = collectActions().find((candidate) => predicate(candidate));
+  if (!action) return false;
+  try {
+    action.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) }, stopPropagation: NOOP, preventDefault: NOOP });
+  } catch (_ignored) {
+    /* handler errors are the e2e suite's concern */
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ *
+ * Fixture helpers                                                      *
+ * ------------------------------------------------------------------ */
+
+/** How many lines the fake file service serves for any path. */
+const FIXTURE_LINES = 5;
+
+const SESSION = { sessionId: "s1", title: "Session", cwd: "F:\\demo", updatedAt: 2, running: false };
+
+/** A workspace-relative file instance row. */
+function file(relative) {
+  return { key: `f:${relative}`, type: "file", path: relative, name: relative };
+}
+
+/** An instance opened from an absolute path outside the workspace. */
+function externalFile(absolute) {
+  return {
+    key: `ext:${absolute.toLowerCase()}`,
+    type: "file",
+    path: absolute,
+    name: absolute.split(/[\\/]/).pop(),
+    external: true,
+    token: "token",
+  };
+}
+
+/**
+ * A pane slot. Panes hold INSTANCE KEYS (plain strings) — that is what
+ * `assignPane` writes; an object here silently renders an empty pane.
+ */
+function pane(relative) {
+  return `f:${relative}`;
+}
+
+/** The `active` record pointing at one file key. */
+function activeFile(relative, prefix = "f:") {
+  const key = `${prefix}${prefix === "ext:" ? relative.toLowerCase() : relative}`;
+  return { file: key, changes: null, git: null, tasks: null, terminal: null };
+}
+
+/** A search state for the given term in content mode. */
+function searchContent(state) {
+  const groups =
+    state === "done"
+      ? [
+          {
+            path: "a.md",
+            hits: 2,
+            hunks: [
+              { line: 3, text: "needle here", column: 1 },
+              { line: 9, text: "another needle", column: 9 },
+            ],
+          },
+        ]
+      : [];
+  return {
+    query: "needle",
+    mode: "content",
+    matches: [],
+    groups,
+    state,
+    error: state === "error" ? "rg-failed" : undefined,
+    truncated: false,
+    shown: groups.length === 0 ? 0 : 2,
+    scanned: 12,
+    running: state === "loading",
+  };
+}
+
+/** Reset every store to a bound, open, ready column. */
+function resetState(regionOverrides, tabsOverrides) {
+  hookStore = new Map();
+  internals.treeSource.set({
+    ...internals.treeSource.getSnapshot(),
+    levels: {},
+    expanded: [],
+    searchQuery: "",
+    searchMatches: null,
+    searchState: "idle",
+    searchError: undefined,
+    selected: {},
+  });
+  internals.regionSource.set({
+    ...internals.regionSource.getSnapshot(),
+    forkPresent: true,
+    broken: false,
+    shown: true,
+    conceded: false,
+    workspaceId: "ws1",
+    workspaceTitle: "demo",
+    workspacePath: "F:\\demo",
+    activeSessionId: "s1",
+    phase: "ready",
+    width: 900,
+    sessions: [SESSION],
+    ...regionOverrides,
+  });
+  internals.tabsSource.set({
+    ...internals.tabsSource.getSnapshot(),
+    instances: [],
+    panes: [],
+    paneCols: [],
+    activePane: 0,
+    active: { file: null, changes: null, git: null, tasks: null, terminal: null },
+    activeType: "file",
+    layout: "stacked",
+    // Every field a scenario can observe is reset explicitly: spreading the
+    // previous snapshot leaked `typeBarCollapsed` between scenarios and made a
+    // later assertion fail for the wrong reason.
+    typeBarCollapsed: false,
+    fileBarCollapsed: false,
+    search: {
+      query: "",
+      mode: "name",
+      matches: [],
+      groups: [],
+      state: "idle",
+      error: undefined,
+      truncated: false,
+      shown: 0,
+      scanned: 0,
+      running: false,
+    },
+    ...tabsOverrides,
+  });
+}
+
+/** One scenario: apply a fixture, then render the whole column once. */
+function base(regionOverrides, tabsOverrides) {
+  // Preferences are module-level: reset them or one test leaks into the next
+  // (the settings test toggles every type switch).
+  internals.prefsSource.set({
+    ...internals.prefsSource.getSnapshot(),
+    hiddenTypes: [],
+    mdPreview: true,
+    autoEdit: false,
+    autoSave: true,
+    wrapLines: true,
+  });
+  resetState(regionOverrides, tabsOverrides);
+}
+
+const scenarios = [];
+function scenario(name, run) {
+  scenarios.push({ name, run });
+}
+scenario("region waiting", () => base({ phase: "waiting", workspaceId: undefined }));
+scenario("no workspace", () => base({ phase: "none", workspaceId: undefined }));
+scenario("file type, nothing open", () => base());
+scenario("file type, tree layout", () => base(undefined, { layout: "side" }));
+scenario("file tab open (markdown preview)", () =>
+  base(undefined, { instances: [file("README.md")], active: activeFile("README.md") }));
+scenario("file tab open, plain text", () =>
+  base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") }));
+scenario("file tab open, image", () =>
+  base(undefined, { instances: [file("p.png")], active: activeFile("p.png") }));
+scenario("file tab open, unknown extension", () =>
+  base(undefined, { instances: [file("data.bin")], active: activeFile("data.bin") }));
+scenario("file tab open, external absolute path", () =>
+  base(undefined, { instances: [externalFile("F:\\outside\\note.txt")], active: activeFile("F:\\outside\\note.txt", "ext:") }));
+scenario("file tab open, html preview", () =>
+  base(undefined, { instances: [file("page.html")], active: activeFile("page.html") }));
+scenario("file tab open, jsonl cards", () =>
+  base(undefined, { instances: [file("log.jsonl")], active: activeFile("log.jsonl") }));
+scenario("file tab open, very long lines", () =>
+  base(undefined, { instances: [file("wide.txt")], active: activeFile("wide.txt") }));
+scenario("split 2 panes", () =>
+  base(undefined, {
+    layout: "side",
+    instances: [file("a.md"), file("b.md")],
+    panes: [pane("a.md"), pane("b.md")],
+    paneCols: [0.5, 0.5],
+    active: activeFile("a.md"),
+  }));
+scenario("split 3 panes with empty panes", () =>
+  base(undefined, {
+    layout: "side",
+    instances: [file("a.md")],
+    panes: [pane("a.md"), null, null],
+    paneCols: [0.34, 0.33, 0.33],
+    active: activeFile("a.md"),
+  }));
+scenario("split 2 panes, second pane empty", () =>
+  base(undefined, {
+    layout: "side",
+    instances: [file("a.md")],
+    panes: [pane("a.md"), null],
+    paneCols: [0.5, 0.5],
+    active: activeFile("a.md"),
+  }));
+scenario("split with tree instance in a pane", () =>
+  base(undefined, {
+    layout: "side",
+    instances: [file("a.md")],
+    panes: [pane("a.md"), "tree"],
+    paneCols: [0.5, 0.5],
+    active: activeFile("a.md"),
+  }));
+scenario("changes type", () => base(undefined, { activeType: "changes" }));
+scenario("git type", () => base(undefined, { activeType: "git" }));
+scenario("tasks type", () => base(undefined, { activeType: "tasks" }));
+scenario("terminal type", () => base(undefined, { activeType: "terminal" }));
+scenario("file bar collapsed", () => base(undefined, { fileBarCollapsed: true }));
+scenario("type bar collapsed", () => base(undefined, { typeBarCollapsed: true }));
+scenario("search running (content mode)", () => base(undefined, { search: searchContent("loading") }));
+scenario("search done with content groups", () => base(undefined, { search: searchContent("done") }));
+scenario("search failed", () => base(undefined, { search: searchContent("error") }));
+scenario("search name mode with matches", () =>
+  base(undefined, { search: { ...searchContent("done"), mode: "name", matches: [{ path: "a.md", name: "a.md" }], groups: [] } }));
+scenario("narrow column (side falls back)", () => base({ width: 400 }, { layout: "side" }));
+scenario("conceded (open, zero width)", () => base({ conceded: true }));
+scenario("region broken", () => base({ broken: true }));
+// A stale flag must NOT blank a healthy column: the component only renders
+// because the seat exists, so `forkPresent === false` is not proof of absence.
+scenario("stale fork flag still renders the column", () => base({ forkPresent: false }));
+scenario("no carrier session", () => base({ sessions: [] }));
+scenario("editing a markdown tab", () =>
+  base({}, { instances: [file("README.md")], active: activeFile("README.md") }));
+
+/* ------------------------------------------------------------------ *
+ * Run                                                                  *
+ * ------------------------------------------------------------------ */
+
+
+/** Flush promise continuations so async loaders (file reads) settle. */
+const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+let passed = 0;
+for (const entry of scenarios) {
+  try {
+    allowEmptyRender = entry.name === "region broken";
+    entry.run();
+    render();
+    // Second pass after the fake file service resolves: this is what reaches
+    // the READY branch of every viewer (the first pass only sees "loading").
+    await flushAsync();
+    render();
+    passed += 1;
+    console.log(`PASS  ${entry.name}`);
+  } catch (error) {
+    console.log(`FAIL  ${entry.name} :: ${error && error.message}`);
+    const stack = String((error && error.stack) || "").split("\n").slice(1, 4).join("\n");
+    if (stack) console.log(stack);
+  }
+}
+
+// The settings sheet is reachable only through the gear in the title row.
+let settingsOk = false;
+try {
+  base();
+  render();
+  const opened = click((action) => action.label.includes("设置") || /setting/i.test(action.label));
+  if (!opened) throw new Error("the settings button was not found in the title row");
+  const names = render();
+  if (!names.includes("SettingsSheet")) throw new Error("SettingsSheet did not render");
+  const controls = collectActions().filter(
+    (action) => action.onChange && action.props.type === "checkbox",
+  );
+  for (const control of controls) {
+    try {
+      control.onChange({ target: { checked: control.props.checked !== true } });
+    } catch (error) {
+      throw new Error(`settings control "${control.label}" threw: ${error && error.message}`);
+    }
+  }
+  render();
+  settingsOk = true;
+  console.log(`PASS  settings sheet opens and ${controls.length} switches toggle`);
+} catch (error) {
+  console.log(`FAIL  settings sheet :: ${error && error.message}`);
+}
+
+// Closing the workbench tab types: each type must render from the type bar.
+let typeBarOk = false;
+try {
+  base();
+  render();
+  const targets = ["changes", "git", "tasks", "terminal", "file"];
+  for (const type of targets) {
+    const hit = click((action) => action.props && action.props["data-type"] === type);
+    if (!hit) throw new Error(`the ${type} tab is missing from the type bar`);
+    render();
+  }
+  typeBarOk = true;
+  console.log("PASS  every type tab renders when selected");
+} catch (error) {
+  console.log(`FAIL  type bar :: ${error && error.message}`);
+}
+
+// The integrity gate must never blank the column on a shape assumption: the
+// runtime wraps registrations as `{ options }`, and reading only `entry.locale`
+// declared the plugin broken five seconds after mount.
+let integrityOk = false;
+try {
+  const NS_VALUE = "workspaceRegion";
+  const shapes = [
+    { name: "runtime shape (options.locale)", entries: [{ options: { locale: NS_VALUE } }], expectBroken: false },
+    { name: "legacy shape (top-level locale)", entries: [{ locale: NS_VALUE }], expectBroken: false },
+    { name: "no locale exposed", entries: [{}], expectBroken: false },
+    { name: "empty seat", entries: [], expectBroken: true },
+    { name: "foreign occupant", entries: [{ options: { locale: "other-plugin" } }], expectBroken: true },
+  ];
+  for (const shape of shapes) {
+    internals.regionSource.set({
+      ...internals.regionSource.getSnapshot(),
+      broken: false,
+      forkPresent: true,
+    });
+    const ctx = {
+      slots: { entries: (seat) => (seat === "workspacebar" ? shape.entries : []) },
+    };
+    internals.checkIntegrity(ctx, { assertOwnership: true });
+    const broken = internals.regionSource.getSnapshot().broken === true;
+    if (broken !== shape.expectBroken) {
+      throw new Error(`${shape.name}: broken=${broken}, expected ${shape.expectBroken}`);
+    }
+  }
+  integrityOk = true;
+  console.log(`PASS  integrity gate tolerates ${shapes.length} entry shapes`);
+} catch (error) {
+  console.log(`FAIL  integrity gate :: ${error && error.message}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Drag / drop model                                                    *
+ * ------------------------------------------------------------------ */
+
+// The reported defect: dragging a tab into the content area never created a
+// split (it replaced the pane, which read as "dragging only switches tabs"),
+// and the empty content area refused the drop whenever the tree tab was active.
+let dropOk = false;
+try {
+  // Panes hold instance keys (strings); null marks an empty pane.
+  const paneOf = (keys) => keys.slice();
+  const emptyTabs = { ...internals.tabsSource.getSnapshot(), instances: [], panes: [], paneCols: [], activePane: 0 };
+
+  // 1. Dropping onto an EMPTY area just opens the tab in the single pane.
+  const one = internals.dropIntoPane(emptyTabs, 0, "f:a.md");
+  if (one.panes.length !== 1) throw new Error(`empty area: panes=${one.panes.length}`);
+  if (one.panes[0] !== "f:a.md") throw new Error("empty area: wrong pane content");
+
+  // 2. Dropping a DIFFERENT tab on the single pane SPLITS it.
+  const single = { ...emptyTabs, panes: paneOf(["f:a.md"]), paneCols: [], activePane: 0 };
+  const split = internals.dropIntoPane(single, 0, "f:b.md");
+  if (split.panes.length !== 2) throw new Error(`single pane drop: panes=${split.panes.length} (expected a split)`);
+  if (split.panes[0] !== "f:a.md" || split.panes[1] !== "f:b.md") {
+    throw new Error(`single pane drop order: ${JSON.stringify(split.panes)}`);
+  }
+  if (split.paneCols.length !== 2) throw new Error("single pane drop: paneCols not recomputed");
+  if (split.activePane !== 1) throw new Error("single pane drop: dropped pane not focused");
+
+  // 3. Dropping the tab that is already there must NOT split.
+  const same = internals.dropIntoPane(single, 0, "f:a.md");
+  if (same.panes.length !== 1) throw new Error("re-dropping the same tab split the area");
+
+  // 4. On a real split, dropping replaces the target pane and keeps the widths.
+  const real = { ...emptyTabs, panes: paneOf(["f:a.md", "f:b.md"]), paneCols: [0.3, 0.7], activePane: 0 };
+  const replaced = internals.dropIntoPane(real, 0, "f:c.md");
+  if (replaced.panes.length !== 2) throw new Error("replace: pane count changed");
+  if (replaced.panes[0] !== "f:c.md") throw new Error("replace: wrong pane replaced");
+  if (Math.abs(replaced.paneCols[0] - 0.3) > 1e-9) throw new Error("replace: widths were reset");
+
+  // 5. The full-width tree body must accept a tab dropped while the TREE is
+  //    active (the state the user is in while browsing files). The body took
+  //    over the old empty-content-pane drop target so the tree can occupy the
+  //    whole width without losing drag-to-split.
+  base(undefined, {
+    // The TREE tab is active: this is the state the user is in while
+    // browsing files, and the state in which the old guard refused drops.
+    instances: [
+      { key: "tree", type: "file", kind: "tree", path: "", name: "Files", cursorLine: 1, unread: false },
+      { key: "f:a.md", type: "file", path: "a.md", name: "a.md" },
+    ],
+    panes: paneOf(["f:a.md"]),
+    paneCols: [],
+    activePane: 0,
+    active: { file: "tree", changes: null, git: null, tasks: null, terminal: null },
+  });
+  render();
+  lastCommit = null;
+  // The drop only happens if dragover calls preventDefault. This is the
+  // contract the "tree tab is active" guard used to break silently.
+  const overZone = collectActions().find(
+    (action) => action.onDragOver && String(action.props.className || "").includes("wsr-filebody"),
+  );
+  if (!overZone) throw new Error("no file-body dragover zone found");
+  let prevented = false;
+  overZone.onDragOver({
+    preventDefault: () => { prevented = true; },
+    dataTransfer: { dropEffect: "" },
+  });
+  if (!prevented) throw new Error("dragover did not preventDefault: the drop would be refused");
+  const dropZone = collectActions().find(
+    (action) => action.onDrop && String(action.props.className || "").includes("wsr-filebody"),
+  );
+  if (!dropZone) throw new Error("no file-body drop zone found");
+  dropZone.onDrop({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    dataTransfer: {
+      getData: (type) => (type === "application/x-wsr-tab" ? "f:b.md" : ""),
+      dropEffect: "move",
+    },
+  });
+  if (lastCommit === null) throw new Error("the drop did not commit anything");
+  if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
+    throw new Error(`drop committed ${JSON.stringify(lastCommit.panes)} (expected 2 panes)`);
+  }
+  if (lastCommit.layout !== "side") throw new Error(`drop committed layout=${lastCommit.layout}`);
+
+  dropOk = true;
+  console.log("PASS  drag/drop creates and replaces panes correctly");
+} catch (error) {
+  console.log(`FAIL  drag/drop :: ${error && error.message}`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Inline creation, row context menu and closing the split             *
+ * ------------------------------------------------------------------ */
+
+const TREE_LEVELS = {
+  "": {
+    entries: [
+      { name: "a.md", type: "file", size: 10 },
+      { name: "b.txt", type: "file", size: 12 },
+      { name: "src", type: "directory" },
+    ],
+  },
+};
+
+/** The creator input(s) currently mounted. */
+const creatorInputs = () =>
+  collectActions().filter(
+    (action) => action.props && action.props.className === "wsr-rowInput" && typeof action.onChange === "function",
+  );
+
+// The reported defect: clicking the toolbar "new file" at the ROOT rendered a
+// pending row for every visible row. It must render exactly one, and clicking
+// away (blur) must cancel instead of leaving an empty creator forever.
+let creatorOk = false;
+try {
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  render();
+  if (
+    !click(
+      (action) =>
+        action.props &&
+        (action.props["aria-label"] === "新建文件" || action.props["aria-label"] === "file.new.file"),
+    )
+  ) {
+    throw new Error("the new-file toolbar button was not found");
+  }
+  render();
+  let inputs = creatorInputs();
+  if (inputs.length !== 1) throw new Error(`root creation rendered ${inputs.length} creator(s), expected 1`);
+  const blur = collectActions().find(
+    (action) => action.props && action.props.className === "wsr-rowInput" && typeof action.onBlur === "function",
+  );
+  if (!blur) throw new Error("the creator input has no blur handler");
+  blur.onBlur();
+  render();
+  inputs = creatorInputs();
+  if (inputs.length !== 0) throw new Error(`blur left ${inputs.length} pending creator(s)`);
+
+  // Right-click a directory → "New file" must create INSIDE that directory,
+  // even though setTargetDir and startCreate run in the same click.
+  const dirRow = collectActions().find(
+    (action) => action.props && action.props.title === "src" && typeof action.props.onContextMenu === "function",
+  );
+  if (!dirRow) throw new Error("the directory row has no context-menu handler");
+  dirRow.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  render();
+  if (
+    !click(
+      (action) =>
+        action.props &&
+        action.props.role === "menuitem" &&
+        (action.props.children === "新建文件" || action.props.children === "file.new.file"),
+    )
+  ) {
+    throw new Error("the directory menu has no new-file item");
+  }
+  render();
+  inputs = creatorInputs();
+  if (inputs.length !== 1) throw new Error(`directory creation rendered ${inputs.length} creator(s), expected 1`);
+  if (!String(inputs[0].props["aria-label"] || "").includes("src")) {
+    throw new Error(`directory creation targeted another directory: ${inputs[0].props["aria-label"]}`);
+  }
+  creatorOk = true;
+  console.log("PASS  inline creation is single, targets the clicked directory, and blur cancels it");
+} catch (error) {
+  console.log(`FAIL  inline creation :: ${error && error.message}`);
+}
+
+// Right-clicking a row must open the interaction menu (it used to be defined
+// but never mounted, so only the selection strip was reachable).
+let menuOk = false;
+try {
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  render();
+  const row = collectActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!row) throw new Error("the file row has no context-menu handler");
+  row.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  const names = render();
+  if (!names.includes("WsrMenu")) throw new Error("the row context menu did not render");
+  const labels = collectActions()
+    .filter((action) => action.props && action.props.role === "menuitem")
+    .map((action) => action.props.children);
+  if (!labels.includes("打开") && !labels.includes("file.open")) {
+    throw new Error(`the row menu is missing "Open": ${JSON.stringify(labels)}`);
+  }
+  if (!labels.includes("重命名") && !labels.includes("file.rename")) {
+    throw new Error(`the row menu is missing "Rename": ${JSON.stringify(labels)}`);
+  }
+  menuOk = true;
+  console.log("PASS  right-clicking a tree row opens the interaction menu");
+} catch (error) {
+  console.log(`FAIL  row context menu :: ${error && error.message}`);
+}
+
+// Closing the split must clear the panes, restore the stacked layout, and put
+// the file tree back in front; shrinking a split to one pane does the same to
+// the layout so it can never stay stranded in "side".
+let closeOk = false;
+try {
+  const tabs = internals.tabsSource.getSnapshot();
+  const treeRow = { key: "tree", type: "file", kind: "tree", path: "", name: "Files", cursorLine: 1, unread: false };
+  const splitTabs = {
+    ...tabs,
+    instances: [treeRow, file("a.md")],
+    panes: ["f:a.md"],
+    paneCols: [1],
+    layout: "side",
+    active: { file: "f:a.md", changes: null, git: null, tasks: null, terminal: null },
+  };
+  const closed = internals.closeSplit(splitTabs);
+  if (closed.layout !== "stacked") throw new Error(`closeSplit layout=${closed.layout}`);
+  if (Array.isArray(closed.panes) && closed.panes.length >= 2) throw new Error("closeSplit left a split pane list");
+  if (closed.active.file !== "tree") throw new Error("closeSplit did not bring the tree to the front");
+  const shrunk = internals.withPanes(
+    { ...splitTabs, panes: ["f:a.md", "f:b.md"], paneCols: [0.5, 0.5] },
+    ["f:a.md"],
+    0,
+  );
+  if (shrunk.layout !== "stacked") throw new Error(`shrinking the split kept layout=${shrunk.layout}`);
+  closeOk = true;
+  console.log("PASS  closing the split returns to the full-width tree");
+} catch (error) {
+  console.log(`FAIL  close split :: ${error && error.message}`);
+}
+
+const total = passed + (settingsOk ? 1 : 0) + (typeBarOk ? 1 : 0) + (integrityOk ? 1 : 0) + (dropOk ? 1 : 0) + (creatorOk ? 1 : 0) + (menuOk ? 1 : 0) + (closeOk ? 1 : 0);
+const expected = scenarios.length + 7;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}`);
+process.exit(total === expected ? 0 : 1);

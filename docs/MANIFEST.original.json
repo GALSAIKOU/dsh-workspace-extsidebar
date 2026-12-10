@@ -1,0 +1,59 @@
+{
+    "package":  "dsh-workspace-sidebar-region-complete-offline",
+    "builtAt":  "2026-12-09 20:57:07 +08:00",
+    "verifiedDshVersion":  "0.2.2-rc.5",
+    "entry":  "install.ps1",
+    "bundles":  [
+                    {
+                        "name":  "dsh-client-ui-layout-4col",
+                        "version":  "0.2.2-rc.5.4col.1",
+                        "path":  "bundles/dsh-client-ui-layout-4col",
+                        "required":  true,
+                        "role":  "四栏布局 fork：禁用并替换宿主 ui-layout，提供 workspacebar 第四轨道与根插槽",
+                        "patch":  "cordis.patch.yml"
+                    },
+                    {
+                        "name":  "dsh-workspace-sidebar-region",
+                        "version":  "0.7.7",
+                        "path":  "bundles/dsh-workspace-sidebar-region",
+                        "required":  true,
+                        "role":  "主插件：工作区绑定第四栏（文件 / 改动 / Git / 任务 / 终端）与懒加载查看器",
+                        "patch":  "cordis.patch.yml"
+                    }
+                ],
+    "vendoredDependencies":  [
+                                 {
+                                     "name":  "@vscode/ripgrep",
+                                     "version":  "1.18.0",
+                                     "path":  "vendor/ripgrep/@vscode/ripgrep",
+                                     "reason":  "ripgrep 包入口；宿主未自带 @vscode/ripgrep 时的兜底"
+                                 },
+                                 {
+                                     "name":  "@vscode/ripgrep-win32-x64",
+                                     "version":  "1.18.0",
+                                     "path":  "vendor/ripgrep/@vscode/ripgrep-win32-x64",
+                                     "reason":  "win32-x64 的 rg.exe 二进制"
+                                 }
+                             ],
+    "hostProvided":  [
+                         "react",
+                         "@deepseek-ai/dsh-client-ui-primitives",
+                         "@deepseek-ai/dsh-client-ui-layout（由 fork 替换）",
+                         "@deepseek-ai/dsh-client-locale / renderer / session / theme / shortcuts",
+                         "workspaceFiles / connection / webServer 等宿主服务"
+                     ],
+    "systemDependencies":  [
+                               {
+                                   "name":  "git",
+                                   "required":  false,
+                                   "usedBy":  "改动页 / Git 页",
+                                   "note":  "不在包内；缺失时对应页显示错误，其余功能不受影响"
+                               },
+                               {
+                                   "name":  "tar",
+                                   "required":  false,
+                                   "usedBy":  "文件页「打包下载」",
+                                   "note":  "Windows 10 1803+ 自带 C:\\Windows\\System32\\tar.exe；缺失时打包下载不可用"
+                               }
+                           ]
+}

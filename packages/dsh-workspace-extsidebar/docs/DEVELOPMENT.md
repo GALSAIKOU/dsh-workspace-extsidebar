@@ -1,0 +1,469 @@
+# 开发文档：dsh-workspace-extsidebar
+
+面向本仓库维护者与二次开发者。阅读顺序：本文件 → `DESIGN.md`（设计定稿与证据链）→
+`../../docs/LESSONS.md`（交付期踩坑机制总结）。
+
+## 1. 架构总览
+
+```
+┌─ 布局 fork：forks/dsh-client-ui-layout-4col ──────────────────────────┐
+│  lib/client.js（无构建）                                                │
+│   ├─ computeColumns()      四轨求解（右栏先出价，第四栏吃余量）          │
+│   ├─ AppFrame              外壳：Grid 模板 + 三个 DragHandle            │
+│   ├─ createLayoutStore     defineStore：layoutInfo + 3 actions          │
+│   ├─ LayoutController      ctx.layout 面（upstream 5 方法 + 3 新方法）   │
+│   └─ root 座注册：children 声明 sidebar/main/rightbar/workspacebar/…    │
+└───────────────────────────────────────────────────────────────────────┘
+                                 ▲ 座位 workspacebar（owner props 见 §2.1）
+                                 │
+┌─ 插件：packages/dsh-workspace-extsidebar ──────────────────────────┐
+│  client.js（~2700 行，无构建）                                          │
+│   ├─ regionSource    工作区绑定 + 展示状态（forkPresent/workspaceId/...）│
+│   ├─ tabsSource      一级类型 activeType + 二级 instances + active      │
+│   ├─ treeSource      文件树（expanded/levels/compact/selected）         │
+│   ├─ apply()         fork 探测 + 三处座位注册 + 快捷键 + 绑定           │
+│   ├─ WorkspaceBarRoot  列：header + TypeBar + InstanceBar + body        │
+│   ├─ FileTabBody    文件页：搜索(名/内容)+过滤+树或窗格               │
+│   ├─ SettingsSheet  标题行齿轮打开的列级设置（页签显隐/编辑/折行）     │
+│   ├─ SplitPanes     2+ 窗格：拖页签进入创建，拖分隔线改宽度           │
+│   ├─ chunk 加载器    /workspace-region/bundle/* 按需注入                │
+│   └─ rebind()/toggleRegion()/checkIntegrity()                          │
+│  index.js（Host 半）  bundle/fs/git/res 路由：围栏 + 白名单 + ETag     │
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+`client.js` / `chunks/*.js` 由 DSH 客户端模块系统或 chunk 加载器直接 `require`/注入；
+`index.js` 是 Host 半（bundle 路由）。修改即生效（插件侧 HMR；**Host 半改动需重建
+fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；fork 侧需页面重启，见 §5）。
+
+## 2. 关键契约（不要违反，违反即违反约束 3）
+
+### 2.1 座位 owner props（`workspacebar`）
+
+| prop | 来源 | 用途 |
+|---|---|---|
+| `width` | `cols.workspacebar`（轨道实解） | 面板宽度 |
+| `viewportWidth` | 帧 `getBoundingClientRect().width` | 抽屉判定 |
+| `canShow` | `cols.workspacebar > 0` | 渲染门（false = 轨道已让步） |
+| `preference` | `layoutInfo.workspacebar`（原始 bid） | **持久化只落这个值** |
+| `track` | `layoutInfo.workspacebarTrack` | 轨道态（未用，留给扩展） |
+
+### 2.2 持久化键域
+
+- 写入：`localStorage["dsh.workspace-region.v1.<workspaceId>"]` =
+  `{shown, width, tabs}`。`tabs` = `{activeType, instances[], active{type:key|null}}`。
+- **绝不读写**：`dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
+- 落盘只写 `preference`（拖拽/回放），**不落求解 `width`**。
+- 实例去重键：文件 = `file:<工作区相对路径>`；Git/任务为单实例；终端预留
+  `terminal:<sessionId>:<terminalId>`。文件实例字段：`{key,type,path,name,cursorLine}`。
+- 切换工作区：`rebind` 用新工作区的 `tabs` 覆盖 `tabsSource`，并清空树缓存。
+
+### 2.3 只读文件面（宿主 `remote.workspaceFiles`）
+
+| 方法 | 用途 |
+|---|---|
+| `list(sessionId, path, signal)` | 懒加载目录；根目录传 `"."`，子目录传工作区相对路径 |
+| `read(sessionId, path, {offset,limit}, signal)` | 预览文本页（1 基行号；`lines`/`eof` 是权威行数） |
+| `search(sessionId, {query,excludedPaths,includeHidden,respectGitignore}, signal)` | 全局搜索 |
+| `changes(sessionId, path, signal)` | `AsyncIterable<『ready』|『change』>`，目录 watch |
+
+- **载体会话**：工作区无自己的 Session，文件调用取该工作区 `sessions` 中
+  `updatedAt` 最大的非归档会话（`carrierSessionId`）。载体变化会重建 watch。
+- 客户端模块 `inject` 必须声明 `remote` 与 `remote.workspaceFiles`（嵌套属性访问
+  受 cordis 守卫，参考 `dsh-better-sidebar` 的 `remote.session`）。
+- **RemoteResult**：unary 方法（`list`/`read`/`search`/`stat`）**不 reject**，而是返回
+  `{ok:true,value}` 或 `{ok:false,error:{code,message,details}}`（`dsh-client-connection`
+  的 `ConnectionRpcResult`）。一律经 `unwrapRemote()` 解包后再读 `value`，失败读
+  `error.message`。`changes` 是 stream，直接产出 `WorkspaceFileWatchFrame`。
+  > 直接读 `result.entries` 不会报错，只会得到 `undefined`——树会静默显示为空。
+- 结果落地前统一做**工作区守卫**：调用时记下 `region.workspaceId`，落地前比对，
+  防慢请求串工作区。搜索另有单调 `requestId` 防旧查询覆盖新查询。
+
+### 2.4 lazy chunk（B2）
+
+- 路由：`GET/HEAD /workspace-region/bundle/<name>`，`<name>` 仅 `markdown.js` /
+  `mermaid.min.js` 白名单；`index.js` 注入 `connection` + `webServer`，
+  fence 用 `ctx.connection.requestRejection(req) === undefined`。
+- 缓存：响应 `cache-control: no-cache` + ETag（sha1 前 12 位，按 mtime/size 记忆），
+  支持 `If-None-Match` → 304。
+- 客户端：`loadChunk(name, read)` 注入 `<script>` 一次并缓存 promise；
+  `chunks/markdown.js` 注册 `window.__wsrChunks__.markdown`，
+  `mermaid.min.js`（UMD）挂 `window.mermaid`。
+- 主 `client.js` **不内联** markdown 渲染器；查看器首开才注入。
+- Host 半改动需重建 fiber（见 §1）；chunk 文件改动需刷新页面。
+
+### 2.5 禁止清单（任何版本不得出现）
+
+注册 `rightbar`/`rightbar.session`/`sidebar.right.pane.tab*`；调用
+`ctx.sidebarRight`/`ctx.sidebarRightTabs`/dockkit；劫持 `uiSession.adapter.current`；
+借用 `ctx.layout.openRightbar`；`shell.overlay` 画假列；注册 `root` 替换 `AppFrame`。
+
+### 2.6 文件写路由（B3）
+
+- 路由：`POST /workspace-region/fs/<method>`，`<method>` ∈ `createFile`/`mkdir`/
+  `rename`/`remove`；body `{sessionId, path, name?, content?}`。
+- 围栏：同 chunk 路由（Connection `requestRejection`）。
+- **包含检查**：目标经 `resolve` 后必须落在载体会话工作区根内（`relative` 非 `..`
+  前缀）；空 `path` = 工作区根（createFile/mkdir 的父目录）。越界 403
+  `outside-workspace`。写用 `node:fs` 直写 + 原子 temp/rename。
+- 根保护：`rename`/`remove` 拒绝工作区根（lstat dev/ino 同一性 + 拼写回退）。
+- 名称形状：单段、非 `.`/`..`、无 `<>:"|?*`/控制符/Windows 保留设备名。
+- 错误码：`bad-request` / `outside-workspace` / `already-exists`(409) /
+  `not-found`(404) / `fs-error` / `session-unknown`(404)。
+- 客户端：`fsApi(method, payload)` 封装；文件页内联创建/重命名 + 删除二次确认。
+- 未做：删除回收站（规划 §5 风险④，可配置）。
+- **拖拽上传（B3 第四阶段）**：`POST /workspace-region/upload?sessionId&dir&name`
+  （exact 路由，body 原始字节）流式写 temp+rename；上限 100 MB（413 `too-large`）。
+  客户端树容器 `onDragOver/onDrop`，用 `XMLHttpRequest` 拿上传进度、可 abort 取消；
+  完成后刷新树。
+- **多选批量（B3 第三阶段）**：文件树 Ctrl/Cmd+click 多选（`treeSource.selected`，
+  行 `data-selected` 高亮）；批量条（已选 N 项 / 打开方式 / 删除 / 清除）；
+  批量删除走汇总确认后逐个 `fs/remove`；「打开方式」用
+  `remote.session.openWorkspacePath({path})`（client `inject` 含 `remote.session`，
+  不可用时提示）。
+- **编辑器（B3 第二阶段）**：`fs/stat`（mtimeMs/bytes/kind）+ `fs/save`
+  （原子写、保持原 CRLF/LF、`expectedMtimeMs` 不符 → 409 `fs-conflict`）。
+  客户端 `TextViewer` 编辑模式：stat 取基线 → textarea 编辑（Ctrl/Cmd+S）→ save；
+  脏标记在全局 `editorDirtySource`（按实例 key），实例关闭前弹确认条
+  （丢弃并关闭 / 取消）。自绘 textarea 编辑器，未引入 CodeMirror。
+
+### 2.7 Git 读（B4a）
+
+- 路由：`POST /workspace-region/git/<method>`，`<method>` ∈ `status`/`branch`/`diff`/`log`；
+  系统 `git` CLI 逐请求 spawn（`-c color.ui=false --no-pager -C <root>`）。
+- `status`：`--porcelain=v1 -z --branch` 解析（NUL 帧、重命名取下一记录、`##` 头解析
+  branch/upstream/ahead/behind）；非仓库（git 128）→ `{ok:true,isRepo:false,entries:[]}`。
+- 载体会话根：header.cwd → `sessionPersistence.stat(sessionId).header.cwd` →
+  `sandboxPolicy.workspaceRoot`（与只读 `workspaceFileScope` 同链）。
+- 客户端：`gitSource`（status）；`ChangesTabBody`（分支底栏 + 分组列表 + diff 预览，
+  `changes:` 实例）；文件树按 `statusByPath` 显示 XY 徽标。
+- **B4b**：`git/show`（`show --stat --patch`）、`git/graph`（`log --graph --oneline
+  --decorate --all`）、`git/blame`（`--line-porcelain` 解析 author/line/text）。
+  客户端「Git」页单实例三视图：变更（内嵌 `ChangesTabBody`）/ 历史（log 列表 + show）/
+  提交图（ASCII）。blame 的 UI 接入（文件页）待续。
+- **B4c**：`git/stage` / `git/unstage` / `git/discard` / `git/commit` / `git/pull`
+  （`--ff-only`）/ `git/push`（无 force）。客户端确认策略：stage/unstage 无确认；
+  discard/commit/pull/push 全部二次确认（确认条文案随动作）。
+- **B4d 打包下载**：`POST /workspace-region/archive?sessionId&name&paths`（exact）；
+  系统 `tar -a -c` 打 zip 到 tempdir 再流式返回并删除；`paths` 逗号分隔（空=根），
+  逐路径包含检查。客户端工具条「打包下载」（选中 → 打包选中；未选中 → 打包整个工作区）。
+- 未做：blame 的 UI 接入（host `git/blame` 已实现）。
+
+## 3. 状态机与数据流
+```
+adapter.current / workspaces.list / sessions.list
+        │ subscribe（late service 就绪后一次性绑定）
+        ▼
+      rebind(ctx)
+        ├─ 工作区变化 → 重载 rows + 回放持久化 + 换 tabs + 清树
+        └─ 同工作区 → 仅 activeSessionId / 已稳定标题（签名守卫）
+        ▼
+   regionSource ──► WorkspaceHeader / TypeBar / InstanceBar / FileTabBody
+   tabsSource   ──► InstanceBar（实例条）/ FileTabBody（激活实例）
+   treeSource   ──► FileTree / FilePreview（搜索、展开态）
+        │
+        ├─ openFileInstance(path)  → 去重键命中则聚焦，否则追加并 LRU 淘汰
+        ├─ closeInstance / moveInstance / setActiveType / closeType
+        └─ commitTabs() → tabsSource.set + writePersisted(wsId, {tabs})
+```
+
+文件树：挂载/展开变化 → 对未加载（或上次失败）的目录发 `list`；对展开目录各开一条
+`changes`（增量增删，断流有界重连，上限 10 次）；手动刷新走 ref 持有的
+AbortController，卸载时取消。
+
+### 3.1 可折叠界面与分屏尺寸（2026-12 优化批次）
+
+- **标题行**：`WorkspaceHeader` 只渲染一行——标题 + 路径 + **设置按钮** +
+  **页签行折叠按钮** + 收起第四栏按钮；会话统计（`region.sessions` / `region.running`）已移除。
+  CSS 为 `flex-wrap:nowrap` + 各段 `min-width:0` 省略号，**任何宽度都不换行**。
+- **一级页签行**：折叠开关**在标题行里**（不在页签行内）。折叠 =
+  `WorkspaceBarRoot` 直接不渲染 `TypeBar`（整行消失，约 30px 全部还给内容区），
+  **不是**缩成 chip 的矮条——这是"收起没腾出空间"被投诉的根因。状态存
+  `tabs.typeBarCollapsed`。
+- **文件工具条**：`tabs.fileBarCollapsed` 持久化，整行（搜索/新建/布局/
+  刷新）作为一个整体收起。紧凑模式与排序已迁移到设置面板（§3.7）。
+  展开时收起按钮是行内最后一个图标；收起后只留一条 16px 高的
+  `.wsr-filebarHandle` 细条用于重新展开（不是工具条高度的横带，否则等于没让出空间）。
+- **两条搜索必须完全独立**（明确需求）：
+  - 「文件搜索栏」= `FileTabBody` 的工具条，受 `tabs.fileBarCollapsed` 控制；
+  - 「文件内查找」= `FindBar`，状态是**每个查看器自己的** `findOpen`。
+  两者**不共享按钮、不互相驱动**。`viewerExtras` 恒为 `{}`，查看器不再接收任何
+  工具条折叠相关 prop。历史坑：曾让查看器头行复用工具条折叠开关（`toggleFileBar`），
+  造成"收起搜索栏"和"文件内查找"互斥，已彻底移除。
+- **分屏拖拽**（四处修复叠加，缺一不可）：
+  1. `SplitPanes` 用**比例**做拖动基准，且 commit 时读 ref 中的最新 `tabs`，
+     不再用手势起始帧的 px；
+  2. **窗格宽度必须走 CSS 自定义属性** `--wsr-pane-basis`，由 `SplitPanes`
+     逐格设置，CSS 里写作 `flex:1 1 var(--wsr-pane-basis,0)`。
+     **不要**用内联 `style={{flexBasis}}`：类规则里的 `flex` 简写会覆盖内联
+     长写，所有窗格永远等宽（这就是"拖了没反应"的第一层根因）。
+  3. `dragPaneRatios` **必须原地替换**窗格对，长度恒定。
+     历史坑（导致"一拖就锁死、只能关掉分屏重开"）：曾用
+     `slice(0,index).concat([a,b], slice(index+2))` 拼结果——
+     `concat` 是**插入**不是替换，2 窗会变成 3 个元素；多出的幽灵列让后续每次
+     拖动都算错，布局彻底卡死。正确写法是 `merged[at] = ...` 逐位赋值。
+  4. **窗格对的索引约定**：分隔线 `index` 分隔的是 `index-1` 与 `index` 两个
+     窗格。因此
+     - `leftOfPair` = 窗格 `0..index-2` 之和（**不含** `index-1`）；
+     - 可动窗口 = `[leftOfPair+floor, leftOfPair+pairTotal-floor]`。
+     曾把 `before` 误算成"含 `index-1` 的累计和"，又把它和 `pairTotal`
+     混用，导致 `before` 与窗格对重叠、窗口上下界颠倒，拖动永久锁死。
+  5. `.wsr-code` 的 `min-width:max-content` 收回为 `max-width:100%`，避免内容
+     把轨道撑开。
+
+  验证方式（必须用真实引擎，不能只看代码）：用 Electron 起一个 Chromium，
+  注入 `pane.css` 真实规则 + 真实 `dragPaneRatios`，驱动
+  「向右拖 → 向左拖回 → 拖到下限 → 再拖回」，断言宽度跟随指针且
+  **数组长度不变**。已通过：follows pointer right / back left / clamps at floor /
+  recovers after floor / handle grabbable / length never changes。
+
+  `normalizeSizes` 仍用于持久化回放，`fitPaneRatios` 用于运行期（两者都只保证
+  长度为 N、和为正，不改变已给比例）。
+
+### 3.2 Markdown 文档内搜索
+
+- 复用 `FindBar`（与文本查看器同一个组件），但它坐在 `wsr-mdShell` 里、
+  **在滚动区之上**，不随文档滚动。
+- 高亮策略：渲染后的 HTML 没有可用的源偏移，所以在**已渲染 DOM** 上
+  用 `TreeWalker` 遍历文本节点，把命中包进 `<mark data-wsr-find>`；
+  每次新查询先 `clearMarks`（还原文本节点 + `normalize()`），因此
+  **不会累积标记，也不会破坏结构**。已验证：清空后 DOM 与原始 HTML 完全一致。
+- `mark.wsr-mdHit` 是普通命中，`mark.wsr-mdHitActive` 是当前命中（自动
+  `scrollIntoView`）；计数与上/下一个走 `findIndex`。
+- 生命周期：`dangerouslySetInnerHTML` 只在 `html` 变化时重写 DOM，搜索高亮
+  期间 `html` 不变，因此 React 不会把标记冲掉。
+- 快捷键 Ctrl/Cmd+F 在预览挂载时打开；**收起/展开与文件工具条无关**。
+- `.wsr-previewBody[data-md='true']` 关闭外层滚动，由 `markdownBody` 自己滚，
+  避免双滚动条。
+
+### 3.3 文件下载能力：已整体移除（维护决策）
+
+**决定**：工作区内文件**不再提供任何下载能力**。这是明确的产品要求，不是缺陷，
+后续维护者不要"顺手加回来"。
+
+已删除的入口（全部）：
+
+| 位置 | 原控件 |
+|---|---|
+| 文件工具栏 | 「打包下载」图标按钮 |
+| 图片查看器头行 | 「下载」按钮 |
+| 文件右键菜单 | 「打包下载」 |
+| 多选右键菜单 | 「压缩并下载（N 项）」 |
+| 多选批量条 | 「打包下载」 |
+
+连带清理：
+
+- 客户端 `downloadArchive()` 函数、`WsrDownloadIcon` 图标组件、
+  `file.download` / `file.download.empty` / `file.zipMany` 三组文案全部删除；
+- `HTML_IFRAME_SANDBOX` 去掉 `allow-downloads`（HTML 预览也不得触发下载）；
+- `file.preview.tooLarge` 文案不再提示"请用下载兜底"，改为"文件过大，无法预览。"。
+
+**保留但不再使用**：宿主侧 `/workspace-region/archive` 与 `/workspace-region/download`
+两个路由仍在 `index.js` 中（保留读取能力，便于将来政策变化时恢复 UI）。
+若将来恢复下载，只需重新挂载 UI 入口，无需改宿主。
+
+**不要**用「用系统程序打开」（`openWorkspacePath`）当作下载的替代品——
+那是另一个功能，语义不同。
+
+### 3.4 文件搜索框：完整路径打开为**页签**（不是系统程序）
+
+**历史教训**：第一版把完整路径交给 `remote.session.openWorkspacePath` ——
+结果是「输入一个 txt 路径，记事本弹出来」，验收不通过。
+**期望行为是像工作区文件一样打开一个页签**。因此改走统一资源路由：
+
+| 步骤 | 路由 | 说明 |
+|---|---|---|
+| 解析并登记 | `POST /workspace-region/res/open` | 返回 `{ token, absolutePath, name, mtimeMs, bytes, inWorkspace }` |
+| 分页读取 | `POST /workspace-region/res/read` | `{ token, offset, limit }`，页形状与 `workspaceFiles.read` 一致 |
+| 图片字节 | `GET /workspace-region/res/raw?token=` | `<img>` 只能 GET，用 token 取字节 |
+
+- `token` 是**每进程随机句柄**，只对应一个已解析的绝对路径；只能由 `open` 铸造，
+  且只授予该单个文件的读写能力。重启即失效（表存在内存里）。
+- **相对路径**仍然解析到 Session 工作区根，并保留原有的包含性检查（`..` 逃逸被拒）；
+  **绝对路径 / `~` / `./` / `../`** 按原样解析，因此工作区外的文件可以打开。
+- 打开后实例带 `external: true` + `token`，查看器/编辑器对两种来源完全统一：
+  `readFullText`、`useFileEditor` 内部按来源分派，保存仍带 mtime 冲突检测。
+- 路径写错/不完整 → 宿主返回 `not-found`，界面提示「无法打开该路径」，
+  **绝不伪装成工作区内搜索无结果**；目录则提示「请用文件树打开」。
+- 注意：不要退回 `openWorkspacePath`，那是「用系统程序打开」，语义不同（见 §3.3 末条）。
+
+### 3.5 分屏模型：拖页签创建，没有「分屏模式开关」
+
+核心不变量：**`tabs.panes.length` 就是窗格数量**（1 = 没有分屏），
+`tabs.paneCols.length` 恒等于它。没有 `paneCount`、没有 2×2 网格、没有切换按钮。
+
+- **窗格存的是实例 key 字符串**（不是对象）；`"tree"` 就是文件树那一格。
+  写成对象会让窗格静默渲染为空——`renderPane` 用 key 去 `instances` 里找行。
+- **创建**：把页签（或文件树里的文件）拖进内容区 → `dropIntoPane(tabs, index, key)`。
+  落在唯一窗格上时**才**拆成两个（原内容留在 0，新内容进 1）——这是分屏的
+  唯一创建方式；旧实现这里走 `assignPane` 只会覆盖 pane 0，表现成「拖动只切换页签」。
+  拖同一个页签落在自己那一格不拆。
+  落在已有分屏的某一格则替换该格；落在边界外继续增长
+  （`while (panes.length <= at) panes.push(null)`）。
+- **空内容区必须接受拖放**：用户浏览文件树时活动页签就是 `tree`，
+  此时内容区为空。任何 `active.kind === "tree" → return` 的守卫都会让拖动失效
+  （旧代码有这道守卫）。`onDragOver` 必须 `preventDefault()`，否则浏览器拒绝投放。
+  首次分屏宽度用 `evenRatios(count)` **自动均分**。
+- **关闭窗格**：`removePane` 移除该窗格并从数组去掉一格，剩余宽度重新归一；
+  关到只剩一个窗格时自动不再分屏（页签本身不关，仍在页签条里）。
+- **树与分屏不互斥**：有分屏就强制 `layout` 为 `side`，树始终在旁边（见 `wantTree`）。
+  树与内容之间的拖动方向：分隔条在两者之间，向右拖必须**加宽**树，
+  所以增量是 `clientX - startX`（旧代码写反了，导致「拖动方向和宽度变化相反」）。
+- **旧数据迁移**：`normalizeTabs` 把旧的 `layout: "split"` + `paneCount` 回放成
+  对应的列数，不会静默压平已保存的分屏。
+- **拖动算法**：分隔条 `index` 把 `index-1` 与 `index` 组成一对，这对的**总宽固定**，
+  指针只决定怎么在两者之间切分；因此把指针夹进这一对的窗口即可，
+  绝不能「先移动再修正下限」——那会把左邻窗格挤宽。
+
+### 3.6 工作区搜索：文件名 / 内容双模式，流式结果，无硬上限
+
+- **模式**：搜索配置存全局 `prefs.search.mode`（`name` | `content`），
+  输入框左侧的 `wsr-searchMode` 按钮切换并立即重跑当前查询。
+- **过滤**：`include` / `exclude`（每行一个 glob）、`caseSensitive`、`wholeWord`、
+  `regex`、`includeHidden`、`respectGitignore`，全部持久化。
+  `filterActive` 为真时漏斗按钮高亮。
+- **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`，
+  可保存 / 应用 / 删除；名字重复时覆盖，空名拒绝。
+- **结果不限条数**：内容搜索由宿主用打包的 ripgrep 流式输出 NDJSON
+  （`GET /workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`（120ms）
+  分批提交，结果是「逐渐列出」而不是一次大绘制；每个文件最多保留
+  `CONTENT_HUNKS_PER_FILE`（50）条命中用于展示，但计数是真实总数。
+- **宿主保护**：`--max-count` 每文件、`max` 总记录预算、`deadlineMs` 超时、
+  `stdio: ignore` 防 ripgrep 读 stdin 挂死、跳过 `.git` / `node_modules`。
+- 注意：搜索提交走 `commitSearch`，**绕过 `normalizeTabs`**——
+  后者会丢弃 `groups` 这类流式字段，导致每一帧都把结果清空。
+
+### 3.7 设置界面（标题行齿轮）
+
+设置按钮在第四栏标题行，与「功能页签行收起」按钮并列。打开后**替换工作台主体**，
+关闭即恢复，不会挤占已打开文件。可控制：
+
+| 设置 | 影响 |
+|---|---|
+| 功能页签显隐 | `prefs.hiddenTypes`；**只留一个时功能页签行自动收起**，且最后一个不可再隐藏 |
+| 紧凑模式 / 文件树排序 | 从文件工具栏**迁移**到设置 |
+| 打开即编辑（非 MD） | `prefs.autoEdit`，普通文本直接进编辑态 |
+| 自动保存 | `prefs.autoSave`，停止输入 800ms 后保存（默认开） |
+| Markdown 打开为预览 | `prefs.mdPreview`，关掉则 MD 直接进编辑态 |
+| Markdown 目录 | `prefs.mdToc` |
+| 长行折行 | `prefs.wrapLines`：开 = 视觉折行（逻辑仍是一行），关 = 底部横向滚动条 |
+
+### 3.8 编辑态跨页签保持
+
+`useFileEditor` 的重置 effect 依赖 **`[path, sessionId, key]`**，即只在该文件本身变化时
+重置。切到别的页签再回来**不会**把 markdown 打回预览模式。
+另外编辑器在 `phase !== "ready"` 时不渲染 textarea，避免自动保存把空文档写回磁盘。
+
+## 4. 扩展点（给后续批次）
+
+| 需求 | 接入点 |
+|---|---|
+| B2 查看器已完成 | `FileViewer` 分发；查看器逻辑在 `chunks/markdown.js` 与 `client.js` 的 viewer 组件 |
+| B2 lazy chunk | 查看器拆分为独立 chunk，经 `modules` 服务按需加载 |
+| B3 文件写 | 复用 `index.js` 的 webServer 路由模式（prefix + 围栏 + 路径包含检查），新增 `/workspace-region/fs/*` |
+| B3 可编辑编辑器 | 实例加 `dirty` 状态；关闭保护接 `closeInstance` 前确认 |
+| B4 Git | `git.status` 着色接 `treeSource.levels`；改动页接 `changes` 类型实例 |
+| B5 任务/终端 | 复用 `instances` 模型；终端实例去重键预留 |
+| 分栏（B6） | `WorkspaceBarRoot` body 层，实例拖拽落到分栏容器 |
+| 新持久化键 | 必须带 `dsh.workspace-region.v*` 前缀，按工作区隔离 |
+
+## 5. 构建与安装
+
+```bash
+# 安装（link junction；仓库即活源）
+plugin_manager install_bundle "F:\AI\dsh-plugins\forks\dsh-client-ui-layout-4col"
+plugin_manager install_bundle "F:\AI\dsh-plugins\plugins\dsh-workspace-extsidebar"
+```
+
+- 校验：`node --check <client.js>`（两个文件都是 CommonJS 风格、无 TS 编译）。
+- fork 侧改动 → **页面重启**（bootstrap 批模块）；插件侧 → HMR 即时。
+- 卸载/回滚：`plugin_manager` 禁用两个 bundle 即可恢复出厂三栏。
+
+## 6. 调试与取证（无浏览器控制时）
+
+- 运行期真相通道优先级：**localStorage 轨迹 > 槽位树 > 静态服务目录**。
+- 临时插桩写法：写 `localStorage["dsh.workspace-region.v1.diag"]`（插件）/
+  `dsh.4col.diag`（fork），用带 `new Error().stack` 的调用栈定位写入者。
+- 读法：影子复制 `%APPDATA%\@deepseek-ai\dsh-desktop\Local Storage\leveldb`，
+  **ASCII 解码**（NUL 不可见）；`.log/.ldb` 混合二进制，逐文件搜键。
+- 栈深要 ≥14 帧（immer store 分发器帧不是来源）。
+- **交付前必须摘除全部插桩**（写 localStorage 的调试代码不进产物）。
+
+### 6.1 整栏空白：先跑渲染冒烟，不要只做语法检查
+
+`node --check` 只能证明能解析。第四栏整片空白几乎都是**渲染期抛错**（React 卸载
+整棵子树，控制台只有一条错），已知三类：
+
+| 类别 | 例子 | 后果 |
+|---|---|---|
+| 时序死区（TDZ） | `split` 声明在 `toolbar` 之后，`toolbar` 里先读它 | 首帧即抛，整栏空白 |
+| 未声明标识符 | `treeHidden` / `sideWarn` / `splitWarn` / `textLines` 被读却从未声明 | 同上 |
+| 自检误判 | `checkIntegrity` 用 `entry.locale`，运行时实为 `entry.options.locale` | 约 5 秒后置 `broken`，`return null` |
+
+`verify/render-smoke.mjs` 用桩化 loader + 最小 React 运行时，把真实组件树按 32 种
+状态走一遍（各功能页签、单窗/2 窗/3 窗、树并排、折叠行、搜索各态、设置面板、
+外置绝对路径、图片/文本/Markdown），并对 `checkIntegrity` 的 5 种条目形状断言。
+此外还断言：行内新增只有 1 个且落在右键点击的目录、blur 取消、右键菜单已挂载、
+关闭分屏后回到全宽文件树、树全宽时仍可拖页签创建分屏。
+
+**改动 `WorkspaceBarRoot` / `FileTabBody` 后必须跑它。** 两个坑要记住：
+
+1. 根组件的 `canShow` 必须为真 —— 否则 `WorkspaceBarRoot` 按设计 `return null`，
+   所有场景「空过」全绿（本脚本第一版就踩过，掩盖了真实崩溃）。
+2. 每个场景要显式重置**模块级** store（`tabs` 的折叠位、`prefs.hiddenTypes`），
+   否则上一场景的状态泄漏，断言会因为错误的原因失败。
+3. `useEffect` 桩**不要立刻执行清理函数**：那会把异步读取的 `alive` 置假，
+   文件永远停在 loading，`ready` 分支从不执行 —— `textLines` 就是这样漏掉的。
+4. 场景要在 `await` 一次微任务之后再渲染一遍，否则假文件服务的结果还没落地。
+
+**新加/改动查看器或分支后，用变异测试验证护栏有效**：把目标标识符改名，
+跑一遍必须变红（本次四类历史缺陷：22 / 22 / 23 / 1 条失败）。
+
+
+### 6.2 诊断通道（无控制台也能定位）
+
+插件把最近一次状态写进 `localStorage["dsh.workspace-region.diag.v1"]`，**内容变化才写**
+（每次渲染只做一次字符串比较）。字段：
+
+| 字段 | 含义 |
+|---|---|
+| `rev` | 客户端版本；与 `package.json` 同步。refresh 后仍是旧值 = 浏览器缓存 |
+| `boot` / `bootAt` | 客户端半身是否执行过 `apply()` |
+| `gate` | `broken` / `forkPresent` / `shown` / `canShow` / `conceded` / `phase` / `columnWidth` / `preference` / `carrier` |
+| `errors` | 最近 8 条渲染或未捕获异常（边界 + `error` / `unhandledrejection` 共同收集） |
+
+读取方式（Electron 跑着也能读，用 `FileShare.ReadWrite` 绕过锁）：
+
+```powershell
+$ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
+# 逐文件按 ASCII 解码，搜 workspace-region.diag
+```
+
+**空栏的判读顺序**：无 `boot` → 客户端没加载；`rev` 旧 → 缓存；`gate` 里某项为假 →
+闸门；`errors` 非空 → 渲染抛错（此时栏内会显示错误提示，不再是黑块）。
+
+`WorkspaceBarRoot` 不再静默 `return null`：闸门关闭时渲染 `RegionStatus` 说明原因，
+渲染抛错由 `RegionBoundary` 接住并显示错误文本。**任何"空白且无提示"都是回归。**
+
+## 7. 常见错误速查
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| 第四栏整片空白（无报错弹窗） | 渲染期抛错：TDZ / 未声明标识符 / 自检误判 | 先跑 `verify/render-smoke.mjs`；`node --check` 通过不代表能渲染 |
+| 拖页签进内容区只切换页签、不分屏 | ① 空内容区被 `active.kind==="tree"` 守卫挡住 ② 落单窗格走了 `assignPane` 只替换 | 用 `dropIntoPane`；`onDragOver` 必须 `preventDefault()`；删掉树守卫 |
+| 分屏窗格全空 | `tabs.panes` 存了对象而非 key 字符串 | 窗格元素必须是实例 key（树是 `"tree"`） |
+| 栏内提示「四栏布局 fork 未加载」 | `forkPresent` 是模块级标志，只在座位回调里置真；模块热重载后回调不再触发 → 永远为假 | 渲染**不得**依赖它（组件能渲染就证明座位在）；绑定期用 `forkLayoutPresent(ctx)` 探测 `layout.openWorkspacebar` |
+| `React error #310` 出现在 `useSource` | 热替换后组件钩子数量变了（HMR 典型症状），不是逻辑错 | 完整重启 DSH 后复测；确认客户端版本号已更新 |
+| 开关无响应、footer 行消失、设置开关「活动但无效」 | 自检误报 `broken` | 拥有权断言放第二趟（`checkIntegrity(ctx,{assertOwnership:true})`） |
+| 重开第四栏宽度重置 | 落求解值/开栏用内存旧值覆盖 store | 落 `preference`；开栏仅 `openWorkspacebar(true)` |
+| 拖一下列宽被钳到最小 | 手柄/模板用偏好求解 + 卡死 pointer capture | 全用 `cols.*`；`hasPointerCapture` 守卫 |
+| 分屏一拖就把右侧 1-2 格压到最小且拖不回来 | 拖动基准是起始 px + 每帧重新归一化 + `normalizeSizes` 把 0 补成 1 + 宽窗格 `min-width:max-content` 撑开轨道 | 见 §3.1：比例基准、只动 index/index+1、两端下限、`flex-basis` 百分比 |
+| 文件树空白 | 载体会话缺失或目录未加载 | 看 `file.noCarrier` / `file.loading`；根目录必须 `"."` |
+| 点一次「新建」出现大量待命名行 | `creatorRow` 在 `rows.flatMap` 里对根目标每一行都插入一次 | 根目录只在树顶渲染一次，子目录只在目标目录行后渲染一次 |
+| 无法取消新增、空待命名行常驻 | `blur` 走提交路径，空名在 `submitCreate` 里提前 return | `blur` / 外部 mousedown 取消，Enter 才提交 |
+| 关闭分屏后文件树仍只占左侧 | 布局菜单只改 `layout`，没有清空 `panes`；分屏又强制 `side` | 「关闭分屏」清空 panes、回 `stacked` 并激活树；缩到单窗格同样回 `stacked` |
+| 文件树右键没有菜单 | `menuItems` / `onMenuSelect` 已定义，但渲染里漏了 `WsrMenu` | 挂载 `menu` 的 `WsrMenu`；底部批量条改为右键菜单 |
+| 搜索旧结果盖新结果 | 请求无序 | `requestId` 校验 + AbortController |
+| 切工作区后旧目录出现 | 慢请求串区 | 落地前比对 `region.workspaceId` |
+| 空文件显示一行空行号 | 用 `text.split` 判空 | 用 host 的 `page.lines === 0` |
+| 实例激活丢失 | `active` 悬空 key | `normalizeTabs` 对账 instances 与 active |

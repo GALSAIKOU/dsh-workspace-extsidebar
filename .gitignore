@@ -1,0 +1,17 @@
+# 构建产物与临时文件
+dist/
+tmp/
+*.zip
+
+# 依赖与缓存（本仓无 npm 依赖，防御性忽略）
+node_modules/
+.pnpm-store/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# 本地凭证与机器状态
+*.local.json

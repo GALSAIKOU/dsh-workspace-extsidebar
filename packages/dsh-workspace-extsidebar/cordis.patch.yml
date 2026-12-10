@@ -1,0 +1,5 @@
+# Workspace Sidebar Region: contribute this package's client module as a
+# loader entry. The row is additive — it declares no patch of any shipped row.
+- insert:
+    - id: workspace-extsidebar
+      name: dsh-workspace-extsidebar

@@ -1,0 +1,12 @@
+# Four-column layout fork: retire the shipped three-column layout row and
+# contribute this package's client module in its place. The id-targeted update
+# keeps the row's tree position; `disabled: true` disposes its fiber and keeps
+# the core package's client factory out of the module table, so the `layout`
+# service and the `root` slot occupant have exactly one provider. The inserted
+# row enters the boot graph through this package's `dsh.client` declaration.
+- id: ui-layout
+  disabled: true
+
+- insert:
+    - id: ui-layout-4col
+      name: dsh-client-ui-layout-4col

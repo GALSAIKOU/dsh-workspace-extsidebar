@@ -1,0 +1,39 @@
+{
+  "name": "dsh-client-ui-layout-4col",
+  "version": "0.2.2-rc.5.4col.1",
+  "private": false,
+  "type": "module",
+  "description": "Shell plugin fork: four-column AppFrame — adds the workspace-bound fourth grid track, its root slot, store actions, and drag handle; everything else mirrors @deepseek-ai/dsh-client-ui-layout 0.2.2-rc.5",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-shortcuts"
+      ],
+      "immediately": true,
+      "platform": "web"
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "LICENSE"
+  ]
+}

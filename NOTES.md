@@ -1,0 +1,18 @@
+# 会话笔记 / 待办
+
+> 任务正文在 `notes/*.md`；本文件只做索引与未完成待办。与 MEMORY.md 的分工见 AGENTS.md。
+
+## 任务线索引
+
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；当前焦点=真机 UI 验收签收
+
+## 待办
+
+- [ ] 真机 UI 按 `tests/ACCEPTANCE.md` 逐项走一遍并归档截图（U1–U5 / F1–F13 / G1–G4 / T1–T5 / R1–R5）
+- [ ] 确认 GitHub 远程与推送（本仓目前仅本地 git，无 remote）
+- [ ] 视需要为 ZCode 会话设置定时任务：DSH 升级后提醒重跑验收
+
+## 备注
+
+- 上游离线包原件与 SHA256 清单存 `tmp/`（不入库）；`docs/MANIFEST.original.json` 为建仓存档。
+- 宿主 DSH 升级后三类检查必须全过：`run-all.ps1 -WithInstallTempProfile` + ACCEPTANCE.md 真机表 + fork 重基线评估。

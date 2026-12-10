@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ui-layout-4col",
+    "description": "Four-column AppFrame: navigation, conversation, session sidebar, and a workspace-bound region column."
+  }
+}

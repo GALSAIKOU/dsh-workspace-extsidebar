@@ -1,0 +1,136 @@
+/* Lazy chunk: the workspace sidebar's self-drawn markdown renderer.
+ * Registered on the plugin-owned global registry (NOT window.__ModuleLoader__):
+ *   window.__wsrChunks__.markdown = { renderMarkdown, markdownToc }
+ * Served by the plugin host half at /workspace-region/bundle/markdown.js and
+ * injected on first markdown open (see client.js loadMarkdownRenderer). */
+(function () {
+  var registry = (typeof window !== "undefined" && window.__wsrChunks__) || {};
+  if (typeof window !== "undefined") window.__wsrChunks__ = registry;
+
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function escapeAttr(value) {
+    return escapeHtml(value).replace(/'/g, "&#39;");
+  }
+
+  function splitRow(line) {
+    return line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map(function (cell) { return cell.trim(); });
+  }
+
+  function stripFrontMatter(text) {
+    return String(text || "").replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  }
+
+  function markdownInline(source) {
+    return escapeHtml(source)
+      .replace(/`([^`]+)`/g, function (_m, code) { return "<code>" + code + "</code>"; })
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img alt="$1" src="$2">')
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  }
+
+  function renderMarkdown(text) {
+    var lines = stripFrontMatter(text).replace(/\r\n/g, "\n").split("\n");
+    var out = [];
+    var headings = 0;
+    var index = 0;
+    while (index < lines.length) {
+      var line = lines[index];
+      if (line.trim() === "") { index += 1; continue; }
+      var fence = /^```(\w*)\s*$/.exec(line.trim());
+      if (fence !== null) {
+        var language = (fence[1] || "").toLowerCase();
+        var buffer = [];
+        index += 1;
+        while (index < lines.length && !/^```\s*$/.test(lines[index].trim())) { buffer.push(lines[index]); index += 1; }
+        index += 1;
+        var source = buffer.join("\n");
+        if (language === "mermaid") {
+          out.push('<div class="wsr-mermaid" data-mermaid="' + escapeAttr(source) + '"><pre class="wsr-mermaidCode">' + escapeHtml(source) + "</pre></div>");
+        } else {
+          out.push('<pre class="wsr-codeBlock"' + (language === "" ? "" : ' data-lang="' + escapeAttr(language) + '"') + "><code>" + escapeHtml(source) + "</code></pre>");
+        }
+        continue;
+      }
+      var heading = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (heading !== null) {
+        var level = heading[1].length;
+        var id = "md-" + String(headings);
+        headings += 1;
+        out.push("<h" + level + ' id="' + id + '">' + markdownInline(heading[2]) + "</h" + level + ">");
+        index += 1;
+        continue;
+      }
+      if (/^\s*(?:-{3,}|\*{3,})\s*$/.test(line)) { out.push("<hr>"); index += 1; continue; }
+      if (/^\s*>\s?/.test(line)) {
+        var quote = [];
+        while (index < lines.length && /^\s*>\s?/.test(lines[index])) { quote.push(lines[index].replace(/^\s*>\s?/, "")); index += 1; }
+        out.push("<blockquote>" + markdownInline(quote.join(" ")) + "</blockquote>");
+        continue;
+      }
+      if (/\|.*\|/.test(line) && index + 1 < lines.length && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[index + 1])) {
+        var header = splitRow(line);
+        index += 2;
+        var rows = [];
+        while (index < lines.length && /\|.*\|/.test(lines[index])) { rows.push(splitRow(lines[index])); index += 1; }
+        out.push(
+          "<table><thead><tr>" +
+            header.map(function (cell) { return "<th>" + markdownInline(cell) + "</th>"; }).join("") +
+            "</tr></thead><tbody>" +
+            rows.map(function (row) { return "<tr>" + row.map(function (cell) { return "<td>" + markdownInline(cell) + "</td>"; }).join("") + "</tr>"; }).join("") +
+            "</tbody></table>",
+        );
+        continue;
+      }
+      if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
+        var ordered = /^\s*\d+\./.test(line);
+        var tag = ordered ? "ol" : "ul";
+        var items = [];
+        while (index < lines.length && /^\s*(?:[-*+]|\d+\.)\s+/.test(lines[index])) { items.push(lines[index].replace(/^\s*(?:[-*+]|\d+\.)\s+/, "")); index += 1; }
+        out.push("<" + tag + ">" + items.map(function (item) { return "<li>" + markdownInline(item) + "</li>"; }).join("") + "</" + tag + ">");
+        continue;
+      }
+      var paragraph = [line];
+      index += 1;
+      while (
+        index < lines.length &&
+        lines[index].trim() !== "" &&
+        !/^(#{1,6})\s/.test(lines[index]) &&
+        !/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[index]) &&
+        !/^\s*>/.test(lines[index]) &&
+        !/^```/.test(lines[index].trim()) &&
+        !/\|.*\|/.test(lines[index])
+      ) {
+        paragraph.push(lines[index]);
+        index += 1;
+      }
+      out.push("<p>" + markdownInline(paragraph.join(" ")) + "</p>");
+    }
+    return out.join("\n");
+  }
+
+  function markdownToc(text) {
+    var out = [];
+    var stripped = stripFrontMatter(text).split("\n");
+    for (var i = 0; i < stripped.length; i += 1) {
+      var heading = /^(#{1,6})\s+(.*)$/.exec(stripped[i]);
+      if (heading === null) continue;
+      out.push({ id: "md-" + String(out.length), level: heading[1].length, label: heading[2].replace(/[*_`]/g, "").trim() });
+    }
+    return out;
+  }
+
+  registry.markdown = { renderMarkdown: renderMarkdown, markdownToc: markdownToc };
+})();

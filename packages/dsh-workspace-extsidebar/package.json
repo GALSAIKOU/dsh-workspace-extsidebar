@@ -1,0 +1,39 @@
+{
+    "name":  "dsh-workspace-extsidebar",
+    "version": "0.7.7",
+    "private":  false,
+    "type":  "module",
+    "description":  "Adds the workspace-bound fourth layout region: an independent right-most column that is the current workspace\u0027s workbench (files / changes / Git / tasks / terminals) with a two-level tab model, per-workspace persistence, and read-only file viewers (markdown + TOC + Mermaid, sandboxed HTML, JSONL cards, paged text) over the host workspaceFiles service; requires the dsh-client-ui-layout-4col fork and never touches the session-bound right sidebar.",
+    "main":  "index.js",
+    "exports":  {
+                    ".":  "./index.js",
+                    "./client":  "./client.js",
+                    "./locale/*.json":  "./locale/*.json",
+                    "./icon":  "./icon.svg",
+                    "./package.json":  "./package.json"
+                },
+    "dsh":  {
+                "bundle":  {
+                               "patch":  "./cordis.patch.yml"
+                           },
+                "client":  {
+                               "inject":  [
+                                              "dsh-client-ui-layout-4col"
+                                          ],
+                               "immediately":  true,
+                               "platform":  "web"
+                           }
+            },
+    "license":  "MIT",
+    "files":  [
+                  "index.js",
+                  "client.js",
+                  "cordis.patch.yml",
+                  "locale/*.json",
+                  "chunks/*.js",
+                  "icon.svg",
+                  "README.md",
+                  "docs/DETAIL.md",
+                  "LICENSE"
+              ]
+}
