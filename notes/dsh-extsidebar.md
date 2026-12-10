@@ -128,3 +128,39 @@
 - `build-offline.ps1 -Zip`：40 个文件，SHA256 回验全绿，zip 3.06 MB；解压后按
   `SHA256SUMS.txt` 复验 40/0。主插件 bundle 14 个文件（含 `verify/render-smoke.mjs`），
   fork 14 个文件；产物内无 `DESIGN.md` / `DEVELOPMENT.md` / `USAGE.md` / `ROADMAP-*`。
+
+### 0.9.0 真机复验（2026-12-10 晚）
+
+Profile 是 junction，重启即加载 0.9.0。窄窗（1280×822 CSS）第四栏按设计让位；
+放大到 3600×2000 后第四栏出现，最右侧为「文件 / 改动 / Git / 任务 / 终端」。
+
+过程中发现并修复 4 个真实缺陷：
+
+1. **内容搜索启动即失败**：真实 DSH 适配器的请求对象没有 `.on`，日志报
+   `req.on is not a function`（10:12）。改为监听响应 `close`；`host-smoke` 的假
+   req 同步去掉 `.on`，按真实适配器形状建模。
+2. **React #310**：第四栏从收起/让位展开时钩子数量变化（11:19）。`useSource(prefs)`
+   原本在早退之后，移到顶部无条件区；渲染冒烟增加「收起 → 展开」root hook 顺序
+   检查（旧代码 13→14 可复现，新代码通过），并让桩的 `useEffect` /
+   `useSyncExternalStore` 等推进 hook 计数。
+3. **`diag.rev` 永远显示旧版本**：`diagWrite` 里旧快照的 `rev`/`at` 覆盖了新值。
+   调整展开顺序后实测 `rev=0.9.0`；这也让「rev 旧 = 缓存」的诊断恢复可信。
+4. **预览页 Ctrl+F 不可达**：预览没有可聚焦元素，快捷键处理拿不到 pane。给
+   `.wsr-filecontentPane` / `.wsr-pane` 加 `tabIndex: 0` 后，预览点击即可聚焦。
+
+实测（临时 `--remote-debugging-port` + CDP，验后已按正常参数重启）：
+
+- 内容搜索 `plugin` → `state=done`；`host-smoke` 新增单文件 2500 命中用例，全量返回。
+- 搜索框输入工作区文件的绝对路径 → 打开为独立页签并激活，同路径去重。
+- 预览与编辑区 `Ctrl+F` 均打开查找条（1/5）；`Ctrl+Shift+F` 聚焦文件树搜索框。
+- 自动保存：临时文件编辑后状态「已自动保存 19:30:14」，磁盘内容同步；测试后删除
+  文件并关闭页签。
+- 折叠 → 重开第四栏：`diag.errors` 为空，插件日志尺寸保持 7441 字节（无新错误）。
+- 证据：`tmp/evidence/{wide-0.9.0,verify-find,verify-search,restored-normal}.png`。
+  窗口恢复为 (950,428,1942×1243)，DSH 正常重启。
+
+未验：SVN（本机无 `svn` CLI，当前工作区不是 SVN 工作副本）；其余 ACCEPTANCE
+项仍按 `NOTES.md` 待办。
+
+复验后全量门禁重跑：`run-all.ps1 -WithInstallTempProfile` 6 步全过；离线包重建
+40 文件、SHA256 回验全绿。

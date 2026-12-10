@@ -1654,12 +1654,18 @@ async function handleContentSearch(req, res, ctx, url) {
       /* already gone */
     }
   }
-  req.on('close', () => {
+  // The DSH web-server adapter hands routes a request that is async-iterable
+  // for the body but is NOT an EventEmitter (`req.on` is undefined). Watch the
+  // response instead, which is a ServerResponse in both the real host and the
+  // smoke harness; keep the request hook for adapters that do provide it.
+  const onClose = () => {
     if (!finished) {
       finished = true
       stop()
     }
-  })
+  }
+  if (typeof res.on === 'function') res.on('close', onClose)
+  if (typeof req.on === 'function') req.on('close', onClose)
   let pending = ''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {

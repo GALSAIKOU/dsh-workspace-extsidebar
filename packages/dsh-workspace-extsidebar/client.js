@@ -7520,6 +7520,10 @@ window.__ModuleLoader__.load({
           {
             className: "wsr-pane",
             "data-pane-index": index,
+            // Focusable so the column's Ctrl+F handler sees a target inside a
+            // file pane. Without it, a preview (no inputs) leaves <body>
+            // focused and the find shortcut is unreachable in the common case.
+            tabIndex: 0,
             "data-focus": index === tabs.activePane || undefined,
             "data-drop": typeof dropTarget === "number" && dropTarget === index ? "true" : undefined,
             style: style,
@@ -7583,6 +7587,9 @@ window.__ModuleLoader__.load({
               {
                 className: "wsr-filecontentPane",
                 "data-pane-index": 0,
+                // Same reason as .wsr-pane: the preview must be able to hold
+                // focus so Ctrl+F reaches the column handler.
+                tabIndex: 0,
                 "data-drop": dropTarget === 0 ? "true" : undefined,
                 onDragOver: (event) => {
                   event.preventDefault();
@@ -8179,7 +8186,7 @@ window.__ModuleLoader__.load({
      * survives a reload: `localStorage["dsh.workspace-region.diag.v1"]`.
      */
     const DIAG_KEY = "dsh.workspace-region.diag.v1";
-    const DIAG_REV = "0.7.7";
+    const DIAG_REV = "0.9.0";
     let diagLast = "";
 
     function diagWrite(patch) {
@@ -8204,7 +8211,10 @@ window.__ModuleLoader__.load({
               typeof patch.componentStack === "string" ? patch.componentStack.slice(0, 900) : undefined,
           });
         }
-        const next = { rev: DIAG_REV, at: Date.now(), ...current, ...patch };
+        // `rev` and `at` describe THIS build/write, so they go last: the previous
+  // snapshot's values used to override them, which made "rev old = cached
+  // bundle" diagnostics lie forever after the first boot.
+  const next = { ...current, ...patch, rev: DIAG_REV, at: Date.now() };
         if (errors.length > 0) next.errors = errors.slice(-8);
         const serialized = JSON.stringify(next);
         if (serialized === diagLast) return;
@@ -8485,6 +8495,10 @@ window.__ModuleLoader__.load({
       // while open and never becomes a tab of its own.
       const [settingsOpen, setSettingsOpen] = useState(false);
       const dirtyMap = useSource(null, editorDirtySource, (value) => value);
+      // Shortcut prefs are read by the keydown handler below; subscribe here,
+      // above the closed/conceded early returns, so opening the column cannot
+      // change the hook count (React #310).
+      const prefs = useSource(null, prefsSource, (value) => value);
       const carrier = carrierSessionId(region);
       // Load the Git status when the workspace (or carrier) changes while shown.
       useEffect(() => {
@@ -8704,7 +8718,6 @@ window.__ModuleLoader__.load({
                   commitTabs: commit,
                 })
               : h(PlaceholderBody, { t: t });
-      const prefs = useSource(null, prefsSource, (value) => value);
       /**
        * The column's two configurable shortcuts. They are matched HERE, not in
        * the host shortcut registry, because Ctrl+F/Ctrl+Shift+F already belong

@@ -8,9 +8,9 @@
 
 ## 待办
 
-- [ ] 退出 DSH 后运行 `.\tools\install.ps1` 安装 0.9.0，真机复验：内容搜索完整性/高亮、完整路径开页签、SVN 改动、自动保存状态、两处快捷键、启动日志
-- [ ] 真机 UI 剩余项补签（首轮已验 U1/U2/U3/F1/F4/G1/T1 与宿主路由，证据 tmp/evidence/）：U4/U5、F2/F3/F5–F13、G2–G4、T2–T5、R1–R5
-- [ ] 确认 GitHub 远程与推送（本仓目前仅本地 git，无 remote）
+- [x] 0.9.0 真机复验（2026-12-10 晚）：内容搜索/高亮、完整路径开页签、自动保存、两处快捷键、折叠重开与启动日志 —— 均通过；过程中修复 4 个真实缺陷（内容搜索 `req.on`、React #310、`diag.rev`、预览 Ctrl+F）。**SVN 未验**：本机无 `svn` CLI，现有工作区不是 SVN 工作副本
+- [ ] 真机 UI 剩余项补签（已验 U1/U2/U3/F1/F4/G1/T1/T2、内容搜索、路径开页签、文件内查找、自动保存、快捷键；证据 tmp/evidence/）：U4/U5、F2/F3/F5–F13、G2–G4、T3–T5、R1–R5
+- [x] 确认 GitHub 远程与推送：`origin` 已配置（公开仓库），main 与 v0.7.7–v0.8.1 已推送
 - [ ] 按 `docs/RELEASE.md` 发 0.9.0：CHANGELOG 定版 → tag `v0.9.0` → 干净 worktree 构建离线包 → GitHub Release 附 zip（不发布 npm）
 - [ ] 视需要为 ZCode 会话设置定时任务：DSH 升级后提醒重跑验收
 

@@ -102,13 +102,13 @@ function call(routePath, method, url, body) {
       return;
     }
     const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
+    // The real DSH adapter's request is async-iterable for the body but has no
+    // EventEmitter methods; the response is a ServerResponse. Model exactly
+    // that so a `req.on` regression fails here instead of in the app.
     const req = {
       method,
       url,
       headers: {},
-      on() {
-        return this;
-      },
       async *[Symbol.asyncIterator]() {
         for (const chunk of chunks) yield chunk;
       },
@@ -119,6 +119,9 @@ function call(routePath, method, url, body) {
       writableEnded: false,
       destroyed: false,
       chunks: [],
+      on() {
+        return this;
+      },
       writeHead(code, headers) {
         this.statusCode = code;
         this.headers = headers || {};
@@ -241,6 +244,38 @@ if (existsSync(rgPath)) {
     if (!Array.isArray(matches[0].ranges) || matches[0].ranges.length !== 1) {
       throw new Error("the match lost its submatch ranges");
     }
+  });
+
+  // The 0.9 search contract is "run to completion": the old `--max-count=2000`
+  // silently cut every file at 2000 hits. A 2500-line fixture must yield all
+  // 2500 records, not a truncated batch.
+  const bulkLines = 2500;
+  writeFileSync(
+    path.join(plain, "bulk.txt"),
+    Array.from({ length: bulkLines }, (_, index) => `bulkneedle ${index}`).join("\n") + "\n",
+  );
+  const bulk = await call(
+    "/workspace-region/res",
+    "GET",
+    "/workspace-region/res/content?sessionId=s1&q=bulkneedle&gitignore=1",
+  );
+  check("content search is not capped at 2000 hits per file", () => {
+    const frames = bulk.text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const failure = frames.find((frame) => frame.type === "error");
+    if (failure) throw new Error(JSON.stringify(failure));
+    if (!frames.some((frame) => frame.type === "done")) throw new Error(`no done frame: ${bulk.text}`);
+    const matches = frames.filter((frame) => frame.type === "match");
+    if (matches.length !== bulkLines) throw new Error(`expected ${bulkLines} matches, got ${matches.length}`);
   });
 } else {
   console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);

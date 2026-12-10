@@ -70,6 +70,10 @@ const React = {
     return [hookStore.get(key), (action) => hookStore.set(key, reducer(hookStore.get(key), action))];
   },
   useEffect(fn) {
+    // Count the hook even though the effect runs inline: hook arity/order is
+    // what React #310 is about, and a conditional effect is just as illegal
+    // as a conditional useState.
+    hookIndex += 1;
     // Deliberately do NOT run the cleanup: running it immediately marked
     // async loaders as unmounted, so every viewer stayed at "loading" and
     // its READY branch was never executed (that gap hid a real crash).
@@ -80,13 +84,18 @@ const React = {
     }
   },
   useLayoutEffect(fn) {
+    hookIndex += 1;
     try { fn(); } catch (_ignored) {}
   },
-  useInsertionEffect() {},
+  useInsertionEffect() {
+    hookIndex += 1;
+  },
   useMemo(fn) {
+    hookIndex += 1;
     return fn();
   },
   useCallback(fn) {
+    hookIndex += 1;
     return fn;
   },
   useRef(value) {
@@ -95,6 +104,7 @@ const React = {
     return hookStore.get(key);
   },
   useSyncExternalStore(_subscribe, getSnapshot) {
+    hookIndex += 1;
     return getSnapshot();
   },
   useId() {
@@ -104,6 +114,7 @@ const React = {
     return { _context: true, defaultValue, Provider: "Provider", Consumer: "Consumer" };
   },
   useContext(context) {
+    hookIndex += 1;
     return context && "defaultValue" in context ? context.defaultValue : undefined;
   },
   forwardRef(fn) {
@@ -244,6 +255,8 @@ if (typeof rootComponent !== "function") {
 
 let rendered = [];
 let failures = [];
+/** Hooks called directly by each component instance in the current render. */
+let hookCounts = new Map();
 
 function walk(element, depth, treePath) {
   if (element === null || element === undefined || typeof element === "boolean") return;
@@ -271,7 +284,11 @@ function walk(element, depth, treePath) {
     hookIndex = 0;
     rendered.push(name);
     try {
-      walk(type(element.props || {}), depth + 1, hookPath);
+      const output = type(element.props || {});
+      // Record the count before descending: the child walk resets hookIndex,
+      // so this is the only point where the parent's hook arity is known.
+      hookCounts.set(hookPath, hookIndex);
+      walk(output, depth + 1, hookPath);
     } catch (error) {
       failures.push({ name, path: hookPath, error });
       throw error;
@@ -311,6 +328,7 @@ let allowEmptyRender = false;
 
 function render() {
   rendered = [];
+  hookCounts = new Map();
   hookIndex = 0;
   hookPath = "root";
   walk({ type: rootComponent, props: ROOT_PROPS }, 0, "root");
@@ -646,6 +664,32 @@ for (const entry of scenarios) {
 /* ------------------------------------------------------------------ *
  * Focused regression checks for the 0.9 work                       *
  * ------------------------------------------------------------------ */
+
+// React #310: the column used to subscribe to shortcut prefs *after* the
+// closed/conceded early returns, so opening it changed WorkspaceBarRoot's hook
+// count. Render closed, open, and compare the root's hook arity.
+let hookOrderOk = false;
+try {
+  base({ shown: false });
+  allowEmptyRender = true;
+  render();
+  const closedCounts = new Map(hookCounts);
+  allowEmptyRender = false;
+  internals.regionSource.set({ ...internals.regionSource.getSnapshot(), shown: true });
+  render();
+  await flushAsync();
+  render();
+  const rootPath = [...hookCounts.keys()].find((path) => path.endsWith(">WorkspaceBarRoot"));
+  if (rootPath === undefined) throw new Error("WorkspaceBarRoot was not rendered after opening");
+  const before = closedCounts.get(rootPath);
+  if (before === undefined) throw new Error("closed render never reached WorkspaceBarRoot");
+  const after = hookCounts.get(rootPath);
+  if (before !== after) throw new Error(`hook count changed across open/closed: ${before} -> ${after}`);
+  hookOrderOk = true;
+  console.log("PASS  opening the column keeps the root hook order stable");
+} catch (error) {
+  console.log(`FAIL  open/closed hook order :: ${error && error.message}`);
+}
 
 let shortcutOk = false;
 try {
@@ -1124,12 +1168,13 @@ const total =
   (creatorOk ? 1 : 0) +
   (menuOk ? 1 : 0) +
   (closeOk ? 1 : 0) +
+  (hookOrderOk ? 1 : 0) +
   (shortcutOk ? 1 : 0) +
   (highlightOk ? 1 : 0) +
   (contentStreamOk ? 1 : 0) +
   (contentRunOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0);
-const expected = scenarios.length + 13;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 14;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
