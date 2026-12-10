@@ -159,7 +159,12 @@ if (-not (Test-Path -LiteralPath $manifestPath)) {
 }
 
 $running = @(Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue)
-if ($running.Count -gt 0 -and -not $Force) {
+# 运行中守卫只对「正在运行的那个 DSH 自己用的 home」生效；装到临时 home（测试用）不受影响。
+$defaultHome = Join-Path $env:USERPROFILE '.dsh'
+$targetPath = [System.IO.Path]::GetFullPath($DshHome).TrimEnd([char]92)
+$defaultPath = [System.IO.Path]::GetFullPath($defaultHome).TrimEnd([char]92)
+$isLiveHome = $targetPath -ieq $defaultPath
+if ($running.Count -gt 0 -and -not $Force -and $isLiveHome) {
   throw "DSH Desktop 正在运行（PID: $($running.Id -join ', ')）。请先完全退出 DSH，或加 -Force 强制继续。"
 }
 

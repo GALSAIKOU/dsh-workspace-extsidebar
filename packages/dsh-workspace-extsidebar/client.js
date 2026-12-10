@@ -61,11 +61,11 @@ window.__ModuleLoader__.load({
     const SEARCH_BATCH = 200;
 
     const zh = {
-      "footer.label": "工作区侧边栏",
-      "footer.aria": "切换工作区侧边栏（第四栏）",
+      "footer.label": "工作区扩展侧边栏",
+      "footer.aria": "切换工作区扩展侧边栏（第四栏）",
       "footer.concededTitle": "第四栏已打开，但窗口过窄暂时让位；点击可将其收起",
       "setting.status.conceded": "已展开，但窗口宽度不足，第四栏暂时让位给会话侧边栏",
-      "setting.title": "工作区侧边栏（第四栏）",
+      "setting.title": "工作区扩展侧边栏（第四栏）",
       "setting.description":
         "在会话区域右侧显示独立的第四栏：绑定当前工作区的工作台（文件 / 改动 / Git / 任务 / 终端），宽度按工作区记忆。需要四栏布局 fork（dsh-client-ui-layout-4col）。",
       "setting.hintFork":
@@ -235,11 +235,11 @@ window.__ModuleLoader__.load({
       "terminal.empty": "终端页将在 B5 接入工作区各会话终端聚合。",
     };
     const en = {
-      "footer.label": "Workspace Sidebar",
-      "footer.aria": "Toggle the workspace sidebar (fourth region)",
+      "footer.label": "Workspace Ext Sidebar",
+      "footer.aria": "Toggle the workspace ext sidebar (fourth region)",
       "footer.concededTitle": "The fourth region is open but conceded for width; click to collapse it",
       "setting.status.conceded": "Expanded, but the frame is too narrow for both columns; the fourth region is conceded",
-      "setting.title": "Workspace sidebar (fourth region)",
+      "setting.title": "Workspace ext sidebar (fourth region)",
       "setting.description":
         "Show an independent fourth region to the right of the conversation area: the current workspace's workbench (files / changes / Git / tasks / terminals), with per-workspace width memory. Requires the four-column layout fork (dsh-client-ui-layout-4col).",
       "setting.hintFork":
