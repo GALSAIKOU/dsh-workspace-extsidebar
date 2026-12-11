@@ -8428,6 +8428,30 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * The retry budget stops after two attempts, so an error captured while
+       * the column was conceded (zero-width track) would stay latched after
+       * the width returned — the column kept showing the old failure even
+       * though its gate was healthy again. `canShow` is the seat's own gate,
+       * so a flip means the layout gave/took the column back: start over.
+       */
+      componentDidUpdate(prevProps) {
+        if (this.state === null || this.state === undefined) return;
+        if (!this.state.error) {
+          // A draw that got through proves the hook chain is sane again, so
+          // give the NEXT error a fresh retry budget. Without this the two
+          // attempts were spent once per column lifetime, not per episode.
+          if (this.state.attempt !== 0) this.setState({ attempt: 0 });
+          return;
+        }
+        if (prevProps === null || prevProps === undefined || prevProps.canShow === this.props.canShow) return;
+        if (this.retryTimer !== null) {
+          clearTimeout(this.retryTimer);
+          this.retryTimer = null;
+        }
+        this.setState({ error: null, attempt: 0 });
+      }
+
       componentWillUnmount() {
         if (this.retryTimer !== null) {
           clearTimeout(this.retryTimer);

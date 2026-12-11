@@ -164,3 +164,47 @@ Profile 是 junction，重启即加载 0.9.0。窄窗（1280×822 CSS）第四�
 
 复验后全量门禁重跑：`run-all.ps1 -WithInstallTempProfile` 6 步全过；离线包重建
 40 文件、SHA256 回验全绿。
+
+### React #300：宽度让位后恢复仍显示渲染失败（2026-12-11）
+
+用户反馈：左右宽度不足时第四栏按设计让位；收起第三栏（会话右侧栏）后第四栏
+应恢复，却显示「第四栏渲染失败，已停用本次绘制」+ `Minified React error #300`，
+状态行 `canShow=true`、`rev=0.7.7`。
+
+根因分两层：
+
+1. **#300（已由 34d40d5 修复，现场是旧页面）**：0.7.7 的 `WorkspaceBarRoot`
+   把 `useSource(prefs)` 放在 `canShow` 早退之后，让位时钩子数 14→13 → #300。
+   本机 `DeepSeek Harness` 进程启动于 2026-12-10 19:31:28，而修复提交在 19:33，
+   页面从未重新加载，所以状态行仍报 `rev=0.7.7`（磁盘上的 junction 已指向
+   0.9.0）。完全重启 DSH / 刷新页面即可加载修复后的客户端。
+2. **错误边界锁死（本次修复）**：`RegionBoundary` 两次重试（350ms/700ms）耗尽后
+   不再尝试；如果错误发生在让位期间，之后宽度恢复也不会清掉错误，状态行反而
+   显示 `canShow=true` 的旧报错。现在 `componentDidUpdate` 在 `canShow` 翻转时
+   清除已锁存错误并重置重试预算；成功绘制后也恢复预算，避免一次瞬时错误消耗
+   掉整栏生命周期的重试次数。
+
+回归覆盖（`verify/render-smoke.mjs`，现 32 场景 + 16 项专项）：
+
+- `concession`：同一组件实例 `canShow=false → true`，断言 `WorkspaceBarRoot`
+  钩子数不变（把旧顺序还原为临时副本时 13→14 稳定复现 FAIL）。
+- `boundary`：已锁存错误 + `canShow` 翻转必须清错、重置 attempt；成功绘制
+  恢复重试预算（去掉 `componentDidUpdate` 的临时副本稳定 FAIL）。
+
+验证：`node --check`；`run-all.ps1` 全量 5 步通过（静态 47/0、PII 51 文件 0 命中、
+渲染 32/32 + concession/boundary、宿主半冒烟、组合 6/0）。
+
+**真机复验（2026-12-11，已完成）**：按用户授权直接退出并重启 DSH。以
+`--remote-debugging-port=9222` 启动后用 CDP 读取，窗口 1942×1243（CSS 1280×822）：
+
+- 初始复现现场：`rev=0.9.0`，`shown=true canShow=false conceded=true`；列宽
+  280/424/576/0，`[data-wsr-status]` 存在但 0 宽不可见，`diag.errors=[]`。
+- 点击「收起右侧边栏」：`canShow=true conceded=false`，列宽 280/400/0/600，
+  第四栏正文 `[data-workspace-region]` 出现、状态块消失，`diag.errors=[]`。
+- 再打开 / 再收起第三栏各一次：均正常让位与恢复，无 #300、无新错误。
+- 证据：`tmp/evidence/react300-verify.txt`、`react300-after-restart.png`、
+  `react300-normal-restart.png`。收尾已去掉调试端口并按原参数重启（9222 无监听，
+  窗口 PID 35072，第四栏保持显示）。
+
+规范同步：用户明确授权 agent 自行退出 / 重启 DSH 客户端，已写入 `AGENTS.md` §6
+（重启前记录参数与窗口矩形；临时调试参数收尾必须去掉；安装 / 卸载期间仍停手）。

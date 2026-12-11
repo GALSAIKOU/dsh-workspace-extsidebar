@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -326,12 +326,17 @@ const ROOT_PROPS = {
 /** A scenario may deliberately render nothing (e.g. `broken` returns null). */
 let allowEmptyRender = false;
 
-function render() {
+function renderWithProps(rootProps) {
   rendered = [];
   hookCounts = new Map();
   hookIndex = 0;
   hookPath = "root";
-  walk({ type: rootComponent, props: ROOT_PROPS }, 0, "root");
+  walk({ type: rootComponent, props: rootProps }, 0, "root");
+  return rendered;
+}
+
+function render() {
+  renderWithProps(ROOT_PROPS);
   if (!allowEmptyRender && rendered.length < 4) throw new Error(`the column rendered only ${rendered.length} component(s); the body is missing`);
   return rendered;
 }
@@ -689,6 +694,56 @@ try {
   console.log("PASS  opening the column keeps the root hook order stable");
 } catch (error) {
   console.log(`FAIL  open/closed hook order :: ${error && error.message}`);
+}
+
+// The width gate is the other way the root's render set can change: the seat
+// flips `canShow` when the right column wins the solve. A conceded render must
+// call exactly the same hooks as a shown one. The 0.7.7 build subscribed to
+// shortcut prefs below that early return, so the concession threw React #300;
+// this check is the guard against that regression.
+let concessionHookOk = false;
+try {
+  base();
+  const findRoot = () => [...hookCounts.keys()].find((path) => path.endsWith(">WorkspaceBarRoot"));
+  renderWithProps({ ...ROOT_PROPS, canShow: false });
+  const rootPath = findRoot();
+  if (rootPath === undefined) throw new Error("conceded render never reached WorkspaceBarRoot");
+  const conceded = hookCounts.get(rootPath);
+  renderWithProps({ ...ROOT_PROPS, canShow: true });
+  const shownPath = findRoot();
+  if (shownPath === undefined) throw new Error("shown render never reached WorkspaceBarRoot");
+  const shown = hookCounts.get(shownPath);
+  if (conceded !== shown) throw new Error(`hook count changed across concession: ${conceded} -> ${shown}`);
+  concessionHookOk = true;
+  console.log("PASS  conceding and re-showing keeps the root hook order stable");
+} catch (error) {
+  console.log(`FAIL  concession hook order :: ${error && error.message}`);
+}
+
+// A latched render error must clear when the gate opens again. Retries stop
+// after two attempts, so without this reset the column keeps showing the old
+// failure (with canShow=true in its summary) long after the width returned.
+let boundaryRecoverOk = false;
+try {
+  const boundary = Object.create(internals.RegionBoundary.prototype);
+  boundary.props = { canShow: true };
+  boundary.state = { error: new Error("render failed"), attempt: 2 };
+  boundary.retryTimer = null;
+  boundary.setState = (next) => {
+    boundary.state = { ...boundary.state, ...(typeof next === "function" ? next(boundary.state) : next) };
+  };
+  boundary.componentDidUpdate({ canShow: false });
+  if (boundary.state.error !== null) throw new Error("the latched error survived a canShow flip");
+  if (boundary.state.attempt !== 0) throw new Error("the retry budget was not reset");
+  // A later, unrelated failure deserves its own retries: a successful draw
+  // must restore the budget instead of leaving the column one-error-deep.
+  boundary.state = { error: null, attempt: 2 };
+  boundary.componentDidUpdate({ canShow: true });
+  if (boundary.state.attempt !== 0) throw new Error("a successful draw did not restore the retry budget");
+  boundaryRecoverOk = true;
+  console.log("PASS  re-opening the width gate clears a latched render error");
+} catch (error) {
+  console.log(`FAIL  boundary recovery :: ${error && error.message}`);
 }
 
 let shortcutOk = false;
@@ -1169,12 +1224,14 @@ const total =
   (menuOk ? 1 : 0) +
   (closeOk ? 1 : 0) +
   (hookOrderOk ? 1 : 0) +
+  (concessionHookOk ? 1 : 0) +
+  (boundaryRecoverOk ? 1 : 0) +
   (shortcutOk ? 1 : 0) +
   (highlightOk ? 1 : 0) +
   (contentStreamOk ? 1 : 0) +
   (contentRunOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0);
-const expected = scenarios.length + 14;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 16;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
