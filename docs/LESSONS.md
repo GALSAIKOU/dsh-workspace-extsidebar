@@ -105,6 +105,33 @@ fiber / 重启 DSH 再验。复验必须留证（截图 / 录屏 / CDP 断言输
 - 本机可能只装其中一个工具（当前 TortoiseGit 已装、TortoiseSVN 未装）；SVN 路径
   只能靠 host-smoke / render-smoke 覆盖，真机汇报要写明未签收项。
 
+## GitHub 推送：DNS 落到不可用边缘 IP（2026-12-11）
+
+**症状**：`git push origin main` 报 `Failed to connect to github.com port 443`
+或 `RPC failed; curl 28 ... Connection was reset`。`ping github.com` 通（RTT ~57ms），
+但 `Test-NetConnection github.com -Port 443` 为 `False`；`nslookup github.com`
+显示解析到 `20.247.166.64`。同机用 `curl --resolve github.com:443:<其他官方 IP>`
+访问 200，说明不是仓库、凭证或 GitHub 整体故障。
+
+**原因**：本机 DNS 返回的 GitHub 边缘 IP 的 443 不可达。Git 默认走系统 DNS，
+所以每次都连到同一个坏地址。
+
+**处理**：单次推送时把 `github.com` 固定到可用边缘 IP，并显式指定 schannel：
+
+```powershell
+git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113.3 push origin main
+```
+
+- `http.curloptResolve` 需要 Git 2.44+（本机 2.53.0.windows.1）。
+- 本机全局 `http.sslBackend=openssl` 时，`http.curloptResolve` 会报
+  `Unsupported SSL backend 'openssl'`；加 `-c http.sslBackend=schannel` 即可。
+- 验证 IP：
+  `curl -sS -I --max-time 8 --resolve github.com:443:140.82.113.3 https://github.com`。
+- 可尝试的官方边缘 IP：`140.82.112.3` / `140.82.113.3` / `140.82.114.3` /
+  `140.82.116.3`、`20.205.243.166`；不要写死到仓库配置或 hosts（会随网络变化）。
+- 推送成功后用 `git status -sb` 确认 `main...origin/main` 且无 ahead/behind；
+  不要以 `Everything up-to-date` 作为成功依据（失败时也可能打印）。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入

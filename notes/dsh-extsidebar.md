@@ -303,3 +303,20 @@ Host 白名单同步。真机从「改动 → 添加…」验证会直接执行 
 已用 `git reset -- AGENTS.md` 把 `E:\work\dsh-plugin` 恢复到验证前的未跟踪状态。
 另验证了子菜单链式翻转：文件行 → `TortoiseGit ▸`（左）→ `改动 ▸`（继续左），
 三级菜单互不覆盖；证据 `tmp/evidence/tortoise-tree-menu-chained.png`。
+
+#### 推送补记（2026-12-11）
+
+提交 `b2f63c6` 后首次 `git push origin main` 失败：HTTPS 443 连接超时/重置，
+SSH 22 可达但现有 key 未被 GitHub 接受；`ping github.com` 正常而
+`Test-NetConnection github.com -Port 443` 为 False。`nslookup github.com`
+解析到 `20.247.166.64`，用 `curl --resolve github.com:443:140.82.113.3` 访问 200，
+确认是 DNS 返回的边缘 IP 不可用，不是仓库/凭证问题。
+
+工作解：单次推送固定到可用官方边缘 IP，并显式用 schannel：
+
+```
+git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113.3 push origin main
+```
+
+结果 `3a4838b..b2f63c6 main -> main`，`git status -sb` 显示与 `origin/main` 同步。
+细节与可替换 IP 列表已写入 `docs/LESSONS.md`「GitHub 推送：DNS 落到不可用边缘 IP」。

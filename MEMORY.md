@@ -7,6 +7,8 @@
 - DSH Desktop 安装目录：`E:\work\dsh\`（`DeepSeek Harness.exe`；`resources\runtime\primary-runtime\runtime.json` 写 `desktopVersion: 0.2.2-rc.5`）
 - DSH home：`%USERPROFILE%\.dsh`；使用中的 profile：`profiles\desktop`（另有 `profiles\web` 空壳）
 - DSH CLI：`E:\work\dsh\resources\runtime\cli\bin\dsh.cmd`（`--version` / `--profile <p> --dump-config`）
+- GitHub 推送：本机 DNS 可能把 `github.com` 解析到 `20.247.166.64`（443 不通）；单次推送用
+  `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113.3 push origin main`，详见 `docs/LESSONS.md`
 - 运行时自带 Node 24.21.0；系统 Node `C:\Program Files\nodejs\node.exe` v24.14.0
 - DSH Desktop 进程名：`DeepSeek Harness`（安装脚本据此判断是否运行中）
 - 本机 profile 已登记插件：`@linxin666/dsh-remote-web-ui`、`dsh-better-sidebar`、`dsh-ctrl-enter-submit`、`dsh-our-free-model`；本仓新增 `dsh-client-ui-layout-4col` 与 `dsh-workspace-extsidebar`
