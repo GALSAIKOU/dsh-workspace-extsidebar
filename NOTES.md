@@ -4,10 +4,11 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
+- [x] 2026-12-11 布局入口单开关 + 搜索自动开树：删除布局菜单（关闭分屏/并排两项），改为一个带按下态（主题蓝）的开关，关闭时保留当前页签；文件页签下开启露出树、树页签下开启露出空白内容区；树关闭时用户搜索出结果自动切并排（无命中/完整路径/列宽 <520px 不触发）。顺带修复搜索计数读旧 `treeSource.search*` 导致从不显示。真机 CDP 复验 PASS，证据 `tmp/evidence/layout-switch-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 TortoiseSVN / TortoiseGit 右键指令树：Host 新增 `/workspace-region/vcs/{tools,launch}`（注册表 + Program Files 探测、命令白名单、工作区包含性检查）；文件树 / 文件页签右键出现 `TortoiseSVN ▸` / `TortoiseGit ▸` 递归子菜单；设置页可逐条隐藏指令。真机验证 TortoiseGit 提交/日志对话框（TortoiseSVN 本机未装，Host/渲染测试覆盖）
 - [x] 2026-12-11 拖页签创建分屏修复：未分屏时 `panes` 为 `[null]` 导致拖入只替换内容；现以 `active.file` 为保留窗格拆分，并支持左侧 30% 落点把新窗格放左。真机复验又发现 `resolveDrop` 的 `startsWith("file:")` 守卫误杀所有 `file:` 页签 key，已改为只拒绝 `file://` URI。`render-smoke` 增 3b/3c/3d 回归（3d 用真实 key），真机右/左落点与恢复取证见 `tmp/evidence/drag-split-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 #300 报告定位：现场页面启动于 2026-12-10 19:31（早于 #310 修复提交），状态行 `rev=0.7.7`；钩子顺序已由 34d40d5 修复。本次另修 `RegionBoundary` 错误锁死（`canShow` 翻转时清错并重置重试预算），渲染冒烟新增 concession / boundary 两项回归

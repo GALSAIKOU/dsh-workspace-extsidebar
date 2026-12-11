@@ -180,9 +180,9 @@ window.__ModuleLoader__.load({
       "file.side.off": "并排布局：树与文件同屏（需要 ≥520px）。",
       "file.side.warn": "窗口宽度不足：并排需要 ≥520px，已临时切回单栏。",
       "file.side.back": "关闭并排",
-      "file.layout": "布局",
-      "file.layout.stacked": "关闭分屏",
-      "file.layout.side": "树 + 内容（≥520px）",
+      "file.layout.toggle": "切换文件树侧栏",
+      "file.layout.toggleOn": "并排：显示文件树与内容（≥520px）",
+      "file.layout.toggleOff": "关闭并排：只显示当前页签",
       "file.preview.tooLarge": "文件过大，无法预览。",
       "file.openNew": "在新页签中打开",
       "tab.duplicate": "再开一个相同页签",
@@ -449,9 +449,9 @@ window.__ModuleLoader__.load({
       "file.side.off": "Side-by-side: tree and file together (needs >=520px).",
       "file.side.warn": "The column is under 520px: side-by-side is unavailable, so the page fell back to one pane.",
       "file.side.back": "Close side-by-side",
-      "file.layout": "Layout",
-      "file.layout.stacked": "Close split",
-      "file.layout.side": "Tree + content (>=520px)",
+      "file.layout.toggle": "Toggle the file tree pane",
+      "file.layout.toggleOn": "Side by side: show the tree and the content (>=520px)",
+      "file.layout.toggleOff": "Close side-by-side: show only the active tab",
       "file.preview.tooLarge": "This file is too large to preview.",
       "file.openNew": "Open in new tab",
       "tab.duplicate": "Open another tab for this file",
@@ -1645,6 +1645,27 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * Close the tree + content side-by-side view from the toolbar switch.
+     *
+     * This is NOT `closeSplit`: that one hands the full width back to the tree,
+     * which is right for a "close the split" command but wrong for a switch
+     * whose other face is "show the tree beside the content". Flipping it off
+     * must keep what the user is looking at, so the active tab keeps the full
+     * body — a file stays visible when the tree closes, and an active tree tab
+     * (the other face of the same switch) owns the full width.
+     */
+    function closeSideLayout(tabs) {
+      return {
+        ...tabs,
+        layout: "stacked",
+        panes: [],
+        paneCols: [],
+        paneRowSizes: [],
+        activePane: 0,
+      };
+    }
+
     /** Remove one pane (its tab stays open elsewhere): recalculate the rest. */
     function removePane(tabs, index) {
       if (index < 0 || index >= tabs.panes.length) return tabs;
@@ -2117,7 +2138,7 @@ window.__ModuleLoader__.load({
         if (shown) reportToLayout(ctx, true, width);
         else reportToLayout(ctx, false, null);
         tabsSource.set(persisted ? persisted.tabs : normalizeTabs(null));
-        treeSource.set({ ...treeValue(), levels: {}, expanded: [], searchQuery: "", searchMatches: null, searchState: "idle", searchError: undefined, selected: {} });
+        treeSource.set({ ...treeValue(), levels: {}, expanded: [], selected: {} });
         regionSource.set({
           ...region,
           workspaceId: nextWorkspaceId,
@@ -6805,6 +6826,9 @@ window.__ModuleLoader__.load({
       // persisted query, so a reload resumes the same search.
       const [query, setQuery] = useState(tabs.search.query);
       const searchRequestRef = useRef(0);
+      // Armed by the user typing/Enter: the first result of that search may
+      // re-open the tree pane when the results would otherwise be invisible.
+      const searchArmedRef = useRef(false);
       const searchInputRef = useRef(null);
       // A shortcut press expands the toolbar (if folded) and focuses the
       // search input after the commit has painted.
@@ -6830,7 +6854,6 @@ window.__ModuleLoader__.load({
       // Side-by-side tree width (null = use the persisted value) and the sort menu.
       const [dragWidth, setDragWidth] = useState(null);
       const resizeRef = useRef(null);
-      const [layoutMenu, setLayoutMenu] = useState(null); // { x, y }
       // Search UI: the advanced filter popover, the saved-setup menu, a manual
       // re-run counter (Enter), and a local name prompt for saving a setup.
       const [filterOpen, setFilterOpen] = useState(false);
@@ -7329,29 +7352,6 @@ window.__ModuleLoader__.load({
         }
       };
 
-      // The layout menu no longer offers a "split mode": a split is created by
-      // dragging a tab into the content area, so the only layout choice left is
-      // whether the tree sits beside the content or replaces it. "关闭分屏"
-      // really closes the split (panes + forced side layout) and returns the
-      // tree to full width.
-      const layoutItems = [
-        { id: "layout:stacked", label: localized(t, "file.layout.stacked", "关闭分屏", "Close split") },
-        { id: "layout:side", label: localized(t, "file.layout.side", "并排：树 + 内容（≥520px）", "Side by side: tree + content (>=520px)") },
-      ];
-      const onLayoutSelect = (id) => {
-        setLayoutMenu(null);
-        if (id === "layout:stacked") {
-          const current = tabsSource.getSnapshot();
-          // Nothing to close: keep the current view untouched.
-          if (paneCountOf(current) < 2 && current.layout !== "side") return;
-          const withTree = current.instances.some((row) => row.key === TREE_INSTANCE_KEY)
-            ? current
-            : openTreeInstance(current);
-          props.commitTabs(closeSplit(withTree));
-          return;
-        }
-        if (id === "layout:side") props.setLayout("side");
-      };
       // Multi-selection actions live in the row context menu (the menu's
       // `bulk:*` branch) instead of a bottom action strip. The only bottom bar
       // left is the destructive confirmation for a batch delete.
@@ -7573,6 +7573,46 @@ window.__ModuleLoader__.load({
         searchPrefs.exclude,
       ]);
 
+      // Search results render INSIDE the tree pane. With a file open in the
+      // stacked layout that pane is closed, so a query typed into the toolbar
+      // looked like it did nothing even though the tree had the results
+      // (reported). The first result of a user-started search therefore brings
+      // the tree back beside the content. Only a workspace search that yields
+      // results can trigger it: a full-path query opens a tab and returns no
+      // matches, and a query with no hits leaves the layout alone.
+      useEffect(() => {
+        if (!searchArmedRef.current) return;
+        // A render caused by typing still carries the PREVIOUS run's results;
+        // wait for the committed run to belong to what the input shows now.
+        if (search.query.trim() !== query.trim()) return;
+        const matches = Array.isArray(search.matches) ? search.matches : [];
+        const hits =
+          search.mode === "content"
+            ? Math.max(matches.length, typeof search.totalHits === "number" ? search.totalHits : 0)
+            : matches.length;
+        if (hits === 0) return;
+        const current = tabsSource.getSnapshot();
+        if (current.activeType !== "file") return;
+        const row = current.instances.find((item) => item.key === current.active.file);
+        // The tree tab itself shows the results: nothing to re-open there.
+        if (row === undefined || row === null || row.kind === "tree") {
+          searchArmedRef.current = false;
+          return;
+        }
+        if (current.layout === "side" || paneCountOf(current) >= 2) {
+          // Already visible; the next user query must arm a fresh open.
+          searchArmedRef.current = false;
+          return;
+        }
+        // Too narrow for side-by-side: keep the state as-is instead of
+        // switching to a layout that would immediately fall back (and show
+        // its warning bar for a search the user cannot see).
+        if (typeof props.columnWidth === "number" && props.columnWidth < SIDE_MIN_COLUMN) return;
+        searchArmedRef.current = false;
+        props.setLayout("side");
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [search, query, tabs.active.file, tabs.activeType, tabs.layout, tabs.panes.length, props.columnWidth]);
+
       // The toolbar row's OWN fold button (shown as the last item of the row
       // while expanded; re-shown in the content area by `collapsedBar`).
       const barToggle = h(
@@ -7659,12 +7699,19 @@ window.__ModuleLoader__.load({
           value: query,
           placeholder: placeholder,
           "aria-label": placeholder,
-          onChange: (event) => setQuery(event.target.value),
+          onChange: (event) => {
+            // A search the user starts may need the tree pane back (see the
+            // auto-open effect): arm it here, at the only place the query is
+            // edited by hand.
+            searchArmedRef.current = true;
+            setQuery(event.target.value);
+          },
           onKeyDown: (event) => {
             if (event.key === "Enter" && query.trim() !== "") {
               // Enter retries immediately (no debounce), which is what makes
               // back-to-back searches feel responsive.
               event.preventDefault();
+              searchArmedRef.current = true;
               searchRequestRef.current += 1;
               setSearchEpoch((value) => value + 1);
             }
@@ -7846,6 +7893,12 @@ window.__ModuleLoader__.load({
       // is a temporal-dead-zone error that crashed the whole column render.
       const paneCount = paneCountOf(tabs);
       const split = paneCount >= 2;
+      // The toolbar switch is ON whenever the tree shares the body with the
+      // content: a plain side-by-side choice or a content split (which always
+      // renders beside the tree). It is one switch, not a menu: ON under a
+      // file tab reveals the tree, ON under the tree tab reveals the empty
+      // content pane where the next picked file opens.
+      const sideOn = tabs.layout !== "stacked" || split;
       const toolbar = h(
         "div",
         { className: "wsr-filebar" },
@@ -7879,14 +7932,23 @@ window.__ModuleLoader__.load({
           {
             type: "button",
             className: "wsr-iconBtn",
-            "data-pressed": tabs.layout !== "stacked" || split || undefined,
-            "aria-label": localized(t, "file.layout", "布局", "Layout"),
-            title: split
-              ? localized(t, "file.layout.splitNote", "分屏由拖拽页签到内容区创建；关闭窗格即关闭对应分屏", "A split comes from dropping a tab in the content area; closing a pane removes it")
-              : localized(t, "file.layout", "布局", "Layout"),
-            onClick: (event) => {
-              const rect = event.currentTarget.getBoundingClientRect ? event.currentTarget.getBoundingClientRect() : null;
-              setLayoutMenu(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 80, y: 120 });
+            "data-pressed": sideOn || undefined,
+            "aria-pressed": sideOn,
+            "aria-label": localized(t, "file.layout.toggle", "切换文件树侧栏", "Toggle the file tree pane"),
+            title: sideOn
+              ? localized(t, "file.layout.toggleOff", "关闭并排：只显示当前页签", "Close side-by-side: show only the active tab")
+              : localized(t, "file.layout.toggleOn", "并排：显示文件树与内容（≥520px）", "Side by side: show the tree and the content (>=520px)"),
+            onClick: () => {
+              const current = tabsSource.getSnapshot();
+              // The two faces of one switch: ON = tree beside content, OFF =
+              // the active tab owns the whole body. With a split open, OFF also
+              // closes it (the switch is the only layout control left) while
+              // keeping the tab the user is looking at.
+              if (paneCountOf(current) >= 2 || current.layout === "side") {
+                props.commitTabs(closeSideLayout(current));
+                return;
+              }
+              props.setLayout("side");
             },
           },
           h(WsrSideIcon, { size: 13 }),
@@ -7950,15 +8012,23 @@ window.__ModuleLoader__.load({
         ? h("div", { className: notice.kind === "error" ? "wsr-notice wsr-noticeError" : "wsr-notice" }, notice.text)
         : null;
       const searchMeta =
-        tree.searchQuery.trim() !== "" && tree.searchState === "done"
+        // The live query and results live on `tabs.search` (the tree source
+        // only owns expansion/listings); reading the tree here was a leftover
+        // from the old model and silently kept this count at 0.
+        search.query.trim() !== "" && search.state === "done"
           ? h(
               "div",
               { className: "wsr-searchMeta" },
               formatTemplate(
                 localized(t, "file.search.count", "{count} 个匹配", "{count} match(es)"),
-                tree.searchMatches === null ? 0 : tree.searchMatches.length,
+                // Content search counts HITS (a file can have many); the name
+                // search counts matching files. A reloaded content search
+                // keeps the file-level `matches`, so take whichever survived.
+                search.mode === "content"
+                  ? Math.max(search.totalHits || 0, search.matches === null ? 0 : search.matches.length)
+                  : search.matches === null ? 0 : search.matches.length,
               ),
-              tree.truncated === true
+              search.truncated === true
                 ? h(
                     "span",
                     { className: "wsr-searchWarn" },
@@ -8533,14 +8603,6 @@ window.__ModuleLoader__.load({
               ),
             )
           : null,
-        h(WsrMenu, {
-          open: layoutMenu !== null,
-          x: layoutMenu === null ? 0 : layoutMenu.x,
-          y: layoutMenu === null ? 0 : layoutMenu.y,
-          items: layoutItems,
-          onClose: () => setLayoutMenu(null),
-          onSelect: onLayoutSelect,
-        }),
       );
     }
 

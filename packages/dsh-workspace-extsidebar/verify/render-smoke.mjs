@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, closeSideLayout, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -526,10 +526,6 @@ function resetState(regionOverrides, tabsOverrides) {
     ...internals.treeSource.getSnapshot(),
     levels: {},
     expanded: [],
-    searchQuery: "",
-    searchMatches: null,
-    searchState: "idle",
-    searchError: undefined,
     selected: {},
   });
   internals.regionSource.set({
@@ -1461,6 +1457,105 @@ try {
   console.log(`FAIL  close split :: ${error && error.message}`);
 }
 
+// The toolbar layout control is ONE switch, not a menu: its pressed face is
+// the state itself, flipping it opens or closes the tree pane, and closing it
+// keeps the active file (it hides the tree; it does not change tabs). A search
+// that yields results while the tree pane is closed re-opens that pane, since
+// the results live there and a dead-looking query was the reported symptom.
+let layoutSwitchOk = false;
+try {
+  base(undefined, {
+    instances: [file("a.md")],
+    active: activeFile("a.md"),
+    layout: "stacked",
+    panes: [null],
+  });
+  render();
+  const layoutButton = () =>
+    collectActions().find((action) => action.props && action.props["aria-label"] === "切换文件树侧栏");
+  const unpressed = layoutButton();
+  if (!unpressed) throw new Error("the layout switch button was not found");
+  if (unpressed.props["aria-pressed"] !== false) throw new Error("the switch started pressed with the tree closed");
+  lastCommit = null;
+  unpressed.onClick({});
+  if (lastCommit === null || lastCommit.layout !== "side") {
+    throw new Error("the switch did not open the tree beside the content");
+  }
+  internals.tabsSource.set(lastCommit);
+  render();
+  const pressed = layoutButton();
+  if (!pressed || pressed.props["aria-pressed"] !== true) throw new Error("the switch did not show its pressed face");
+  lastCommit = null;
+  pressed.onClick({});
+  if (lastCommit === null || lastCommit.layout !== "stacked") {
+    throw new Error("the switch did not close the side-by-side view");
+  }
+  if (lastCommit.active.file !== "f:a.md") {
+    throw new Error(`closing the tree changed the active tab to ${lastCommit.active.file}`);
+  }
+  if (Array.isArray(lastCommit.panes) && lastCommit.panes.length >= 2) {
+    throw new Error("the switch left a split open");
+  }
+
+  // A user-started search whose results arrive must re-open the hidden tree.
+  base(undefined, {
+    instances: [file("a.md")],
+    active: activeFile("a.md"),
+    layout: "stacked",
+    panes: [null],
+  });
+  render();
+  const searchInput = walkActions().find(
+    (action) => action.props && action.props.className === "wsr-filebarInput",
+  );
+  if (!searchInput) throw new Error("the search input was not found");
+  searchInput.props.onChange({ target: { value: "needle" } });
+  const beforeSearch = internals.tabsSource.getSnapshot();
+  internals.tabsSource.set({
+    ...beforeSearch,
+    search: {
+      ...beforeSearch.search,
+      query: "needle",
+      mode: "name",
+      matches: [{ path: "a.md", name: "a.md" }],
+      groups: [],
+      state: "done",
+      running: false,
+    },
+  });
+  lastCommit = null;
+  render();
+  if (lastCommit === null || lastCommit.layout !== "side") {
+    throw new Error("search results did not re-open the hidden tree pane");
+  }
+  // A query without hits must not change the layout.
+  base(undefined, {
+    instances: [file("a.md")],
+    active: activeFile("a.md"),
+    layout: "stacked",
+    panes: [null],
+  });
+  render();
+  const emptyInput = walkActions().find(
+    (action) => action.props && action.props.className === "wsr-filebarInput",
+  );
+  emptyInput.props.onChange({ target: { value: "nothing-matches" } });
+  const noHits = internals.tabsSource.getSnapshot();
+  internals.tabsSource.set({
+    ...noHits,
+    search: { ...noHits.search, query: "nothing-matches", mode: "name", matches: [], groups: [], state: "done", running: false },
+  });
+  lastCommit = null;
+  render();
+  if (lastCommit !== null && lastCommit.layout !== "stacked") {
+    throw new Error("an empty search result changed the layout");
+  }
+  layoutSwitchOk = true;
+  console.log("PASS  the layout switch is one button and search results re-open the tree");
+} catch (error) {
+  console.log(`FAIL  layout switch :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -1470,6 +1565,7 @@ const total =
   (creatorOk ? 1 : 0) +
   (menuOk ? 1 : 0) +
   (closeOk ? 1 : 0) +
+  (layoutSwitchOk ? 1 : 0) +
   (hookOrderOk ? 1 : 0) +
   (concessionHookOk ? 1 : 0) +
   (boundaryRecoverOk ? 1 : 0) +
@@ -1481,6 +1577,6 @@ const total =
   (autoSaveOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
   (tortoiseTabOk ? 1 : 0);
-const expected = scenarios.length + 18;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 19;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

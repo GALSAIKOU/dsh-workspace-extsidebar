@@ -445,7 +445,8 @@ plugin_manager install_bundle "F:\AI\dsh-plugins\plugins\dsh-workspace-extsideba
 状态走一遍（各功能页签、单窗/2 窗/3 窗、树并排、折叠行、搜索各态、设置面板、
 外置绝对路径、图片/文本/Markdown），并对 `checkIntegrity` 的 5 种条目形状断言。
 此外还断言：行内新增只有 1 个且落在右键点击的目录、blur 取消、右键菜单已挂载、
-关闭分屏后回到全宽文件树、树全宽时仍可拖页签创建分屏。
+关闭分屏后回到全宽文件树、树全宽时仍可拖页签创建分屏、布局开关是单按钮且按下态
+正确、搜索出结果会自动重新打开树侧栏。
 
 **改动 `WorkspaceBarRoot` / `FileTabBody` 后必须跑它。** 两个坑要记住：
 
@@ -502,7 +503,7 @@ $ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
 | 文件树空白 | 载体会话缺失或目录未加载 | 看 `file.noCarrier` / `file.loading`；根目录必须 `"."` |
 | 点一次「新建」出现大量待命名行 | `creatorRow` 在 `rows.flatMap` 里对根目标每一行都插入一次 | 根目录只在树顶渲染一次，子目录只在目标目录行后渲染一次 |
 | 无法取消新增、空待命名行常驻 | `blur` 走提交路径，空名在 `submitCreate` 里提前 return | `blur` / 外部 mousedown 取消，Enter 才提交 |
-| 关闭分屏后文件树仍只占左侧 | 布局菜单只改 `layout`，没有清空 `panes`；分屏又强制 `side` | 「关闭分屏」清空 panes、回 `stacked` 并激活树；缩到单窗格同样回 `stacked` |
+| 布局开关关闭后文件树仍只占左侧 | 只改 `layout`，没有清空 `panes`；分屏又强制 `side` | 开关关闭时清空 panes 并回 `stacked`，当前页签占满整栏；缩到单窗格同样回 `stacked` |
 | 文件树右键没有菜单 | `menuItems` / `onMenuSelect` 已定义，但渲染里漏了 `WsrMenu` | 挂载 `menu` 的 `WsrMenu`；底部批量条改为右键菜单 |
 | 搜索旧结果盖新结果 | 请求无序 | `requestId` 校验 + AbortController |
 | 切工作区后旧目录出现 | 慢请求串区 | 落地前比对 `region.workspaceId` |

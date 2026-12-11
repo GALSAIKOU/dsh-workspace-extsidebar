@@ -381,3 +381,49 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 - 证据：`tmp/evidence/find-refactor-{code-preview,code-edit,md-edit,restored}.png`。
 - 收尾：临时文件删除，页签/树清理并确认 `tabs.instances=[tree,file:AGENTS.md]`，
   按原参数重启，窗口恢复 950,428 1942×1243，9222 无监听。
+
+##### 布局单开关 + 搜索自动开树（2026-12-11）
+
+需求（真机反馈）：
+
+1. 打开文件但树侧栏关闭时，在文件工具栏发起的搜索有结果却看不见（结果画在树里），
+   看起来像「没反应」；希望出结果后自动打开树侧栏。
+2. 布局入口原先弹菜单（「关闭分屏 / 并排：树 + 内容」），本质是同一个开关的两面，
+   应合并为一个带按下态的开关按钮：文件页签下打开 = 左侧出现树；文件树页签下打开 =
+   右侧空白内容区出现，选中的文件在其中打开。
+
+实现（`client.js`）：
+
+- 删除 `layoutMenu` 状态、`layoutItems`、`onLayoutSelect` 与菜单挂载；工具栏只留一个
+  `aria-pressed` 按钮（`file.layout.toggle`），按下态复用既有
+  `.wsr-iconBtn[data-pressed='true']` 的主题蓝（颜色 + 选中效果）。
+- 新增 `closeSideLayout(tabs)`：关闭并排时清空 `panes`/`paneCols`/`paneRowSizes`、
+  回 `stacked`，**保留当前激活页签**（不像 `closeSplit` 强制切回文件树页签）。
+  分屏存在时关闭开关一并收起分屏；树页签激活时关闭开关自然回到全宽文件树。
+- 新增搜索自动开树 effect：仅当（a）用户手动改过搜索框或按 Enter（`searchArmedRef`）、
+  （b）提交的查询与输入框一致、（c）结果非空、（d）当前是文件内容页签且树已关闭、
+  （e）列宽 ≥520px 时，才 `setLayout("side")`；无命中、完整路径开页签、树页签激活
+  或已并排时不改布局。避免旧结果/持久化结果在启动时误触发。
+- 顺带修复：搜索计数（`.wsr-searchMeta`）读的是 `treeSource.search*`（搜索状态迁移到
+  `tabs.search` 后的残留），导致计数从不显示；改为读 `tabs.search`，内容搜索显示
+  `totalHits`（重载后退化为文件数），文件名搜索显示 `matches.length`。同时清掉
+  `rebind` 里写进 `treeSource` 的 4 个死字段与冒烟 fixture 的同名字段。
+
+验证：
+
+- `node --check client.js`；`render-smoke.mjs` 32/32 + 新增 `layout-switch` 断言
+  （单按钮、按下态、开/关布局、关闭不切页签、搜索有结果自动开树、无结果不动布局）。
+- `check-static.ps1` 47/47；`check-pii.ps1` 12/12。
+- 真机（临时 `--remote-debugging-port=9222`，窗口 1295×829，工作区 dsh-plugin）：
+  - 起始 `layout=side`、文件 `AGENTS.md` 激活；点开关 → `stacked` + 树隐藏 +
+    active 仍 `file:AGENTS.md`，DOM 只有一个开关、0 个 `.wsr-menu`；
+  - 再点 → `side` + 树宽 200 + `aria-pressed=true`，active 不变；
+  - 切到文件树页签 → 右侧 `wsr-filecontentEmpty` 出现；点 `AGENTS.md` 行 →
+    文件在内容区打开（`active=AGENTS.md`）；
+  - 再关闭 → `stacked`、树隐藏、active 仍是刚打开的文件；
+  - 树关闭状态下输入 `AGENTS`（文件名模式）→ 自动回 `side`，计数 `1 个匹配`、
+    1 行结果、active 不变；
+  - 证据 `tmp/evidence/layout-switch-{off,on,tree-tab,search-auto-open,restored}.png`
+    与 `layout-switch-verify.txt`（PASS）、`layout-switch-backup.json`。
+  - 复验脚本 `tmp/verify-layout-switch.mjs` 收尾把 tabs/prefs 原文写回并重载；
+    按原参数（无调试端口）重启，窗口恢复 633,285 1295×829，9222 无监听。
