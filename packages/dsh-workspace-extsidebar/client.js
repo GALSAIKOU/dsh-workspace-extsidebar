@@ -5650,6 +5650,86 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // The cap keeps a one-letter query in a huge file from building an
+    // unbounded index; the UI only ever shows "n/N".
+    const FIND_TEXT_LIMIT = 500;
+
+    function findTextMatches(text, query) {
+      if (query === "" || text === "") return [];
+      const hay = text.toLowerCase();
+      const needle = query.toLowerCase();
+      const out = [];
+      let from = 0;
+      for (;;) {
+        const at = hay.indexOf(needle, from);
+        if (at === -1) break;
+        out.push(at);
+        from = at + needle.length;
+        if (out.length >= FIND_TEXT_LIMIT) break;
+      }
+      return out;
+    }
+
+    /**
+     * String-backed in-file finder shared by the editor (mutable draft) and the
+     * read-only code preview. Both search a string; only "reveal" differs —
+     * selecting the range in a textarea vs scrolling the code pane. Markdown is
+     * deliberately separate: its rendered DOM has no source offsets to map.
+     */
+    function useTextFinder(options) {
+      const enabled = options.enabled !== false;
+      const paneIndex = options.paneIndex;
+      const [findOpen, setFindOpen] = useState(false);
+      const [findQuery, setFindQuery] = useState("");
+      const [findIndex, setFindIndex] = useState(0);
+      const matches = useMemo(
+        () => findTextMatches(options.subject, findQuery),
+        [options.subject, findQuery],
+      );
+      // The reveal step closes over the current document (draft / preview
+      // text); keep the latest one so navigation never targets stale text.
+      const revealRef = useRef(null);
+      revealRef.current = typeof options.onReveal === "function" ? options.onReveal : null;
+      const gotoMatch = (index) => {
+        if (matches.length === 0) return;
+        const next = ((index % matches.length) + matches.length) % matches.length;
+        setFindIndex(next);
+        if (revealRef.current !== null) revealRef.current(matches[next], findQuery);
+      };
+      // The column's configurable shortcut is delivered as a pane-scoped
+      // window event, so a split's other viewer stays closed.
+      useEffect(() => {
+        if (!enabled) return undefined;
+        const onFind = (event) => {
+          const detail = event && event.detail;
+          if (!detail || detail.paneIndex !== paneIndex) return;
+          setFindOpen(true);
+          detail.handled = true;
+        };
+        window.addEventListener("wsr:find-in-file", onFind);
+        return () => window.removeEventListener("wsr:find-in-file", onFind);
+      }, [enabled, paneIndex]);
+      return {
+        open: findOpen,
+        query: findQuery,
+        count: matches.length,
+        index: matches.length === 0 ? -1 : findIndex,
+        openBar: () => setFindOpen(true),
+        toggleBar: () => setFindOpen((value) => !value),
+        closeBar: () => {
+          setFindOpen(false);
+          setFindQuery("");
+          setFindIndex(0);
+        },
+        changeQuery: (value) => {
+          setFindQuery(value);
+          setFindIndex(0);
+        },
+        next: () => gotoMatch(findIndex + 1),
+        prev: () => gotoMatch(findIndex - 1),
+      };
+    }
+
     /**
      * The shared source editor: a synced line-number gutter, the textarea and an
      * in-file find bar (feedback #4/#5/#10). The textarea's height is bounded by
@@ -5660,51 +5740,22 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const gutterRef = useRef(null);
       const areaRef = useRef(null);
-      const [findOpen, setFindOpen] = useState(false);
-      const [findQuery, setFindQuery] = useState("");
-      const [findIndex, setFindIndex] = useState(0);
-      // The configurable in-file shortcut reaches the editor through the same
-      // pane-scoped event used by the preview finders.
-      useEffect(() => {
-        const onFind = (event) => {
-          const detail = event && event.detail;
-          if (!detail || detail.paneIndex !== props.paneIndex) return;
-          setFindOpen(true);
-          detail.handled = true;
-        };
-        window.addEventListener("wsr:find-in-file", onFind);
-        return () => window.removeEventListener("wsr:find-in-file", onFind);
-      }, [props.paneIndex]);
       const draft = props.draft;
       const lineCount = draft.length === 0 ? 0 : draft.split("\n").length;
-      const matches = useMemo(() => {
-        if (findQuery === "") return [];
-        const hay = draft.toLowerCase();
-        const needle = findQuery.toLowerCase();
-        const out = [];
-        let from = 0;
-        for (;;) {
-          const at = hay.indexOf(needle, from);
-          if (at === -1) break;
-          out.push(at);
-          from = at + needle.length;
-          if (out.length >= 500) break;
-        }
-        return out;
-      }, [draft, findQuery]);
-      const gotoMatch = (index) => {
-        if (matches.length === 0) return;
-        const next = ((index % matches.length) + matches.length) % matches.length;
-        setFindIndex(next);
-        const at = matches[next];
-        const area = areaRef.current;
-        if (area !== null) {
+      // Same string finder as the read-only code preview; only the reveal step
+      // differs: an editor moves the caret/selection, a preview only scrolls.
+      const find = useTextFinder({
+        subject: draft,
+        paneIndex: props.paneIndex,
+        onReveal: (at, needle) => {
+          const area = areaRef.current;
+          if (area === null) return;
           area.focus();
-          area.setSelectionRange(at, at + findQuery.length);
+          area.setSelectionRange(at, at + needle.length);
           const line = draft.slice(0, at).split("\n").length;
           area.scrollTop = Math.max(0, (line - 1) * 18 - area.clientHeight / 2);
-        }
-      };
+        },
+      });
       const syncScroll = () => {
         if (gutterRef.current !== null && areaRef.current !== null) {
           gutterRef.current.scrollTop = areaRef.current.scrollTop;
@@ -5721,6 +5772,22 @@ window.__ModuleLoader__.load({
               h("button", { type: "button", className: "wsr-inlineBtn", onClick: props.onReload }, localized(t, "file.conflict.reload", "重新载入磁盘内容", "Reload from disk")),
               h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: props.onKeepEditing }, localized(t, "file.conflict.keep", "继续编辑", "Keep editing")),
             )
+          : null,
+        // One placement rule for all three finders: the bar is a fixed strip
+        // ABOVE the scrolling content. It used to sit below the textarea here,
+        // so the same Ctrl+F looked like a different control depending on
+        // whether the file was in preview or edit.
+        find.open
+          ? h(FindBar, {
+              t: t,
+              value: find.query,
+              onChange: find.changeQuery,
+              count: find.count,
+              index: find.index,
+              onNext: find.next,
+              onPrev: find.prev,
+              onClose: find.closeBar,
+            })
           : null,
         h(
           "div",
@@ -5749,30 +5816,11 @@ window.__ModuleLoader__.load({
                 if (typeof props.onSave === "function") void props.onSave();
               } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
                 event.preventDefault();
-                setFindOpen(true);
+                find.openBar();
               }
             },
           }),
         ),
-        findOpen
-          ? h(FindBar, {
-              t: t,
-              value: findQuery,
-              onChange: (value) => {
-                setFindQuery(value);
-                setFindIndex(0);
-              },
-              count: matches.length,
-              index: matches.length === 0 ? -1 : findIndex,
-              onNext: () => gotoMatch(findIndex + 1),
-              onPrev: () => gotoMatch(findIndex - 1),
-              onClose: () => {
-                setFindOpen(false);
-                setFindQuery("");
-                setFindIndex(0);
-              },
-            })
-          : null,
         props.saveError ? h("div", { className: "wsr-notice wsr-noticeError" }, props.saveError) : null,
       );
     }
@@ -5885,64 +5933,30 @@ window.__ModuleLoader__.load({
       // In-file find (feedback #10): preview mode searches the current page and
       // scrolls the code pane; edit mode is handled inside SourceEditor.
       const codeRef = useRef(null);
-      const [findOpen, setFindOpen] = useState(false);
-      const [findQuery, setFindQuery] = useState("");
-      const [findIndex, setFindIndex] = useState(0);
-      // The column's configurable "find in file" shortcut is delivered as a
-      // window event carrying the focused pane, so only this viewer opens.
-      useEffect(() => {
-        const onFind = (event) => {
-          const detail = event && event.detail;
-          if (!detail || detail.paneIndex !== props.paneIndex) return;
-          if (editing) return;
-          setFindOpen(true);
-          detail.handled = true;
-        };
-        window.addEventListener("wsr:find-in-file", onFind);
-        return () => window.removeEventListener("wsr:find-in-file", onFind);
-      }, [editing, props.paneIndex]);
       const previewSubject = state.status === "ready" ? state.text : "";
-      const previewMatches = useMemo(() => {
-        if (findQuery === "" || previewSubject === "") return [];
-        const hay = previewSubject.toLowerCase();
-        const needle = findQuery.toLowerCase();
-        const out = [];
-        let from = 0;
-        for (;;) {
-          const at = hay.indexOf(needle, from);
-          if (at === -1) break;
-          out.push(at);
-          from = at + needle.length;
-          if (out.length >= 500) break;
-        }
-        return out;
-      }, [previewSubject, findQuery]);
-      const gotoPreviewMatch = (index) => {
-        if (previewMatches.length === 0) return;
-        const next = ((index % previewMatches.length) + previewMatches.length) % previewMatches.length;
-        setFindIndex(next);
-        const at = previewMatches[next];
-        const line = previewSubject.slice(0, at).split("\n").length;
-        const box = codeRef.current;
-        if (box !== null) box.scrollTop = Math.max(0, (line - 1) * 18 - box.clientHeight / 2);
-      };
-      const findBar = !editing && findOpen
+      // Preview mode uses the same string finder as the editor; it only scrolls
+      // the code pane instead of moving a selection. Disabled while the editor
+      // is mounted — the editor owns its own finder.
+      const find = useTextFinder({
+        subject: previewSubject,
+        enabled: !editing,
+        paneIndex: props.paneIndex,
+        onReveal: (at) => {
+          const line = previewSubject.slice(0, at).split("\n").length;
+          const box = codeRef.current;
+          if (box !== null) box.scrollTop = Math.max(0, (line - 1) * 18 - box.clientHeight / 2);
+        },
+      });
+      const findBar = !editing && find.open
         ? h(FindBar, {
             t: t,
-            value: findQuery,
-            onChange: (value) => {
-              setFindQuery(value);
-              setFindIndex(0);
-            },
-            count: previewMatches.length,
-            index: previewMatches.length === 0 ? -1 : findIndex,
-            onNext: () => gotoPreviewMatch(findIndex + 1),
-            onPrev: () => gotoPreviewMatch(findIndex - 1),
-            onClose: () => {
-              setFindOpen(false);
-              setFindQuery("");
-              setFindIndex(0);
-            },
+            value: find.query,
+            onChange: find.changeQuery,
+            count: find.count,
+            index: find.index,
+            onNext: find.next,
+            onPrev: find.prev,
+            onClose: find.closeBar,
           })
         : null;
 
@@ -5956,10 +5970,10 @@ window.__ModuleLoader__.load({
               {
                 type: "button",
                 className: "wsr-iconBtn",
-                "data-pressed": findOpen || undefined,
+                "data-pressed": find.open || undefined,
                 "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
                 title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
-                onClick: () => setFindOpen((value) => !value),
+                onClick: find.toggleBar,
               },
               h(WsrSearchIcon, { size: 13 }),
             ),
@@ -6133,7 +6147,7 @@ window.__ModuleLoader__.load({
         markSeq.current += 1;
         setFindCount(hits);
         setFindIndex(0);
-      }, [html, findQuery]);
+      }, [html, findQuery, editor.editing]);
 
       // Highlight the current hit and scroll it into view.
       useEffect(() => {
@@ -6172,7 +6186,10 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener("wsr:find-in-file", onFind);
       }, [editor.editing, props.paneIndex]);
 
-      const findBar = findOpen
+      // Preview-only: edit mode has its own finder inside SourceEditor, and
+      // leaving this one mounted would stack a second (stale) bar above the
+      // editor after Find → Edit.
+      const findBar = !editor.editing && findOpen
         ? h(FindBar, {
             t: t,
             value: findQuery,

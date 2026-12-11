@@ -211,7 +211,10 @@ AbortController，卸载时取消。
   `.wsr-filebarHandle` 细条用于重新展开（不是工具条高度的横带，否则等于没让出空间）。
 - **两条搜索必须完全独立**（明确需求）：
   - 「文件搜索栏」= `FileTabBody` 的工具条，受 `tabs.fileBarCollapsed` 控制；
-  - 「文件内查找」= `FindBar`，状态是**每个查看器自己的** `findOpen`。
+  - 「文件内查找」= `FindBar`，查找状态由查看器自己持有：编辑器与代码预览共用
+    `useTextFinder`（字符串匹配 + 计数/导航，差异只在 reveal：编辑器选中文本、
+    预览滚动代码区）；Markdown 用独立的 DOM 查找器（§3.2）。三处渲染的是同一个
+    `FindBar` 组件。
   两者**不共享按钮、不互相驱动**。`viewerExtras` 恒为 `{}`，查看器不再接收任何
   工具条折叠相关 prop。历史坑：曾让查看器头行复用工具条折叠开关（`toggleFileBar`），
   造成"收起搜索栏"和"文件内查找"互斥，已彻底移除。

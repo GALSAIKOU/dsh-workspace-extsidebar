@@ -13,6 +13,8 @@
 - [x] 2026-12-11 #300 报告定位：现场页面启动于 2026-12-10 19:31（早于 #310 修复提交），状态行 `rev=0.7.7`；钩子顺序已由 34d40d5 修复。本次另修 `RegionBoundary` 错误锁死（`canShow` 翻转时清错并重置重试预算），渲染冒烟新增 concession / boundary 两项回归
 - [x] 2026-12-11 真机复验 #300 让位恢复（已授权直接重启 DSH）：调试端口实例中 `rev=0.9.0`，让位（280/424/576/0）→ 收起第三栏 → 第四栏 600 宽正文出现，两次翻转 `diag.errors=[]`；收尾去掉调试端口、按原参数重启。证据 `tmp/evidence/react300-*`。规范已写入 `AGENTS.md` §6
 - [x] 0.9.0 真机复验（2026-12-10 晚）：内容搜索/高亮、完整路径开页签、自动保存、两处快捷键、折叠重开与启动日志 —— 均通过；过程中修复 4 个真实缺陷（内容搜索 `req.on`、React #310、`diag.rev`、预览 Ctrl+F）。**SVN 未验**：本机无 `svn` CLI，现有工作区不是 SVN 工作副本
+- [x] 2026-12-11 文件内查找栏位置统一：编辑态原先在文本框下方，现与代码预览 / Markdown 预览一致固定在内容区顶部；Markdown `Find → Edit` 不再残留第二条文档查找栏。真机断言四条路径（代码预览/编辑、Markdown 预览/编辑）并留证 `tmp/evidence/findbar-*`（见 `notes/dsh-extsidebar.md`）
+- [x] 2026-12-11 查找内核去重：抽 `useTextFinder` 供编辑器与代码预览共用（匹配 / 计数 / 导航 / 快捷键订阅，reveal 由调用方注入），Markdown 保留 DOM 查找器；工具栏切换与关闭语义保持不变。真机复验预览/编辑选中与滚动、Markdown 两条路径，证据 `tmp/evidence/find-refactor-*`
 - [ ] 真机 UI 剩余项补签（已验 U1/U2/U3/F1/F4/G1/T1/T2、内容搜索、路径开页签、文件内查找、自动保存、快捷键；证据 tmp/evidence/）：U4/U5、F2/F3/F5–F13、G2–G4、T3–T5、R1–R5
 - [x] 确认 GitHub 远程与推送：`origin` 已配置（公开仓库），main 与 v0.7.7–v0.8.1 已推送
 - [ ] 按 `docs/RELEASE.md` 发 0.9.0：CHANGELOG 定版 → tag `v0.9.0` → 干净 worktree 构建离线包 → GitHub Release 附 zip（不发布 npm）

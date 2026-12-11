@@ -320,3 +320,64 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 
 结果 `3a4838b..b2f63c6 main -> main`，`git status -sb` 显示与 `origin/main` 同步。
 细节与可替换 IP 列表已写入 `docs/LESSONS.md`「GitHub 推送：DNS 落到不可用边缘 IP」。
+
+#### 文件内查找栏位置统一（2026-12-11）
+
+用户反馈：同一文件的文件内查找栏「一会儿在顶部、一会儿在底部」。根因是三处
+`FindBar` 各自布局，没有统一位置：
+
+- 代码/文本预览：`.wsr-codePane` 的首个子节点 → 顶部；
+- Markdown 预览：`.wsr-mdShell` 的首个子节点 → 顶部；
+- 编辑态 `SourceEditor`：原先放在 `.wsr-editorBody` **之后** → 文本框下方。
+
+修复（`packages/dsh-workspace-extsidebar/client.js`）：
+
+- `SourceEditor` 的查找栏移到 `.wsr-editorBody` 之前，三处统一为内容区顶部的
+  固定条；
+- Markdown 的文档查找栏只在预览态渲染（`!editor.editing`）；进入编辑后由
+  `SourceEditor` 自己的查找栏接管，`Find → Edit` 不再残留第二条旧查找条。
+  加亮 effect 依赖补上 `editor.editing`，从编辑返回预览时会重新标亮。
+
+验证：
+
+- `node --check client.js`；`render-smoke.mjs` 32/32 场景及全部交互检查通过。
+- 真机（临时 `--remote-debugging-port=9222`，窗口最大化 2560×1392 CSS）：
+  - 纯文本预览查找：1 条，`[wsr-findBar, wsr-code]`，1/3；
+  - 纯文本编辑 `Ctrl+F`：1 条，`[wsr-findBar, wsr-editorBody]`，bar top=232 /
+    body top=267，1/3；
+  - Markdown 预览查找：1 条，`[wsr-findBar, wsr-markdown]`，1/11；
+  - Markdown `Find → Edit`：0 条；再 `Ctrl+F` 后 1 条，bar top=232 /
+    body top=267，1/11。
+  - 证据：`tmp/evidence/findbar-code-preview-top.png`、
+    `findbar-code-edit-top.png`、`findbar-md-preview-top.png`、
+    `findbar-md-edit-top.png`、`findbar-restored-normal.png`。
+- 临时文件 `E:\work\dsh-plugin\findbar-check.txt` 已删除；页签与文件树已清理，
+  并确认 `tabs.instances` 落盘后按原参数（无调试端口）重启，窗口恢复
+  950,428 1942×1243，9222 无监听。
+
+##### 查找内核去重（同日，用户确认推进）
+
+位置统一后继续收掉编辑器与代码预览重复的字符串查找逻辑：
+
+- 新增 `findTextMatches(text, query)`（大小写不敏感 `indexOf`，上限
+  `FIND_TEXT_LIMIT=500`）与 `useTextFinder({subject, enabled, paneIndex, onReveal})`：
+  共享 `findOpen` / `findQuery` / `findIndex`、快捷键事件订阅、计数与
+  next/prev/close；`onReveal` 由调用方实现（编辑器 `setSelectionRange` + 滚动，
+  预览只滚动）。
+- `SourceEditor` 与文件代码预览接入该 hook；Markdown 的 DOM 查找器保持独立
+  （渲染后的 DOM 没有源偏移可映射），只共用 `FindBar`。
+- 语义保持：工具栏切换仍是"隐藏/显示但保留 query"，`FindBar` 的 × 才清空；
+  编辑器命中后焦点回到 textarea（与原实现一致）。
+
+真机复验（临时调试端口，窗口 1280×822 CSS）：
+
+- 代码预览：`target` 1/2，Enter → 2/2 且 `scrollTop` 0→547（到最大滚动）；
+  两处命中都在文件末尾，受 max scroll 限制停在 547，符合预期；
+- 代码编辑：Ctrl+F 输入 `target` 1/2，Enter → 2/2，焦点回 textarea，
+  选中内容 `"target"`（selection `[1498,1504]`）；点「下一个」→ 1/2，
+  选中 `[1345,1351]`，草稿与磁盘文件均未被按键测试改动；
+- 工具栏查找按钮关→开，query `target` 与计数 1/2 保持；
+- Markdown 预览 1/11、Find → Edit 0 条、再 Ctrl+F 1/11，与重构前一致。
+- 证据：`tmp/evidence/find-refactor-{code-preview,code-edit,md-edit,restored}.png`。
+- 收尾：临时文件删除，页签/树清理并确认 `tabs.instances=[tree,file:AGENTS.md]`，
+  按原参数重启，窗口恢复 950,428 1942×1243，9222 无监听。
