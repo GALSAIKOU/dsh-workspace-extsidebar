@@ -4,10 +4,11 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
+- [x] 2026-12-11 文件树显隐与内容分屏解耦：`withPanes` / 归一化不再把分屏强制成 `side`，`showSide` 只看树开关；工具栏开关只切树、保留窗格；搜索自动开树但不清分屏。render-smoke 33/33（新增「树隐藏时的分屏」），真机 CDP 验证拖拽后 `layout=stacked`、树保持隐藏且 2 窗格，开关两次仍 2 窗格，证据 `tmp/evidence/tree-split-decouple-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 Tortoise 子目录独立仓库识别：新增 `/workspace-region/vcs/repo`，从右键目标向上找最近 `.git`/`.svn`（工作区根/外层 checkout 回退）；树行与文件页签按目标仓库类型显示/置灰工具入口，根不是仓库也能识别子目录仓库。host-smoke 嵌套 git/SVN、render-smoke `tortoise-nested`、真机嵌套 SVN 页签均通过，证据 `tmp/evidence/tortoise-nested-*`
 - [x] 2026-12-11 布局入口单开关 + 搜索自动开树：删除布局菜单（关闭分屏/并排两项），改为一个带按下态（主题蓝）的开关，关闭时保留当前页签；文件页签下开启露出树、树页签下开启露出空白内容区；树关闭时用户搜索出结果自动切并排（无命中/完整路径/列宽 <520px 不触发）。顺带修复搜索计数读旧 `treeSource.search*` 导致从不显示。真机 CDP 复验 PASS，证据 `tmp/evidence/layout-switch-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 TortoiseSVN / TortoiseGit 右键指令树：Host 新增 `/workspace-region/vcs/{tools,launch}`（注册表 + Program Files 探测、命令白名单、工作区包含性检查）；文件树 / 文件页签右键出现 `TortoiseSVN ▸` / `TortoiseGit ▸` 递归子菜单；设置页可逐条隐藏指令。真机验证 TortoiseGit 提交/日志对话框（TortoiseSVN 本机未装，Host/渲染测试覆盖）

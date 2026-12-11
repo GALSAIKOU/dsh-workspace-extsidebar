@@ -356,9 +356,11 @@ AbortController，卸载时取消。
   首次分屏宽度用 `evenRatios(count)` **自动均分**。
 - **关闭窗格**：`removePane` 移除该窗格并从数组去掉一格，剩余宽度重新归一；
   关到只剩一个窗格时自动不再分屏（页签本身不关，仍在页签条里）。
-- **树与分屏不互斥**：有分屏就强制 `layout` 为 `side`，树始终在旁边（见 `wantTree`）。
-  树与内容之间的拖动方向：分隔条在两者之间，向右拖必须**加宽**树，
-  所以增量是 `clientX - startX`（旧代码写反了，导致「拖动方向和宽度变化相反」）。
+- **树与分屏相互独立**：`tabs.layout` 只表示文件树侧栏显隐（`side` 显示 / `stacked`
+  隐藏），`tabs.panes.length` 只表示内容窗格数。创建、增长、收缩、关闭分屏都不得
+  改写 `layout`；反过来，树开关也不得清空 / 收拢 `panes`。分屏与树同屏时树在左侧，
+  树隐藏时分屏占满整栏。树与内容之间的拖动方向：分隔条在两者之间，向右拖必须
+  **加宽**树，所以增量是 `clientX - startX`（旧代码写反了，导致「拖动方向和宽度变化相反」）。
 - **旧数据迁移**：`normalizeTabs` 把旧的 `layout: "split"` + `paneCount` 回放成
   对应的列数，不会静默压平已保存的分屏。
 - **拖动算法**：分隔条 `index` 把 `index-1` 与 `index` 组成一对，这对的**总宽固定**，
@@ -450,12 +452,12 @@ plugin_manager install_bundle "F:\AI\dsh-plugins\plugins\dsh-workspace-extsideba
 | 未声明标识符 | `treeHidden` / `sideWarn` / `splitWarn` / `textLines` 被读却从未声明 | 同上 |
 | 自检误判 | `checkIntegrity` 用 `entry.locale`，运行时实为 `entry.options.locale` | 约 5 秒后置 `broken`，`return null` |
 
-`verify/render-smoke.mjs` 用桩化 loader + 最小 React 运行时，把真实组件树按 32 种
-状态走一遍（各功能页签、单窗/2 窗/3 窗、树并排、折叠行、搜索各态、设置面板、
-外置绝对路径、图片/文本/Markdown），并对 `checkIntegrity` 的 5 种条目形状断言。
+`verify/render-smoke.mjs` 用桩化 loader + 最小 React 运行时，把真实组件树按 33 种
+状态走一遍（各功能页签、单窗/2 窗/3 窗、树并排、树隐藏的分屏、折叠行、搜索各态、
+设置面板、外置绝对路径、图片/文本/Markdown），并对 `checkIntegrity` 的 5 种条目形状断言。
 此外还断言：行内新增只有 1 个且落在右键点击的目录、blur 取消、右键菜单已挂载、
-关闭分屏后回到全宽文件树、树全宽时仍可拖页签创建分屏、布局开关是单按钮且按下态
-正确、搜索出结果会自动重新打开树侧栏。
+拖页签创建分屏不改树侧栏、树全宽时仍可拖页签创建分屏、布局开关只切树显隐且不收起
+分屏、搜索出结果会自动重新打开树侧栏而保留现有分屏。
 
 **改动 `WorkspaceBarRoot` / `FileTabBody` 后必须跑它。** 两个坑要记住：
 
@@ -512,7 +514,7 @@ $ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
 | 文件树空白 | 载体会话缺失或目录未加载 | 看 `file.noCarrier` / `file.loading`；根目录必须 `"."` |
 | 点一次「新建」出现大量待命名行 | `creatorRow` 在 `rows.flatMap` 里对根目标每一行都插入一次 | 根目录只在树顶渲染一次，子目录只在目标目录行后渲染一次 |
 | 无法取消新增、空待命名行常驻 | `blur` 走提交路径，空名在 `submitCreate` 里提前 return | `blur` / 外部 mousedown 取消，Enter 才提交 |
-| 布局开关关闭后文件树仍只占左侧 | 只改 `layout`，没有清空 `panes`；分屏又强制 `side` | 开关关闭时清空 panes 并回 `stacked`，当前页签占满整栏；缩到单窗格同样回 `stacked` |
+| 布局开关关闭后文件树仍只占左侧 | 树开关与内容分屏被绑在同一个 `layout` 上：分屏强制 `side`，开关关闭又清空 panes | 两者彻底解耦：`withPanes` 不碰 `layout`，开关只切换 `layout`、保留 panes；树隐藏时分屏占满整栏 |
 | 文件树右键没有菜单 | `menuItems` / `onMenuSelect` 已定义，但渲染里漏了 `WsrMenu` | 挂载 `menu` 的 `WsrMenu`；底部批量条改为右键菜单 |
 | 搜索旧结果盖新结果 | 请求无序 | `requestId` 校验 + AbortController |
 | 切工作区后旧目录出现 | 慢请求串区 | 落地前比对 `region.workspaceId` |

@@ -459,3 +459,42 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
   证据 `tmp/evidence/tortoise-nested-svn.png`、`tortoise-nested-tab.json`。
 - 清理：删除 `__nested_probe__`、关闭临时页签、刷新树；工作区恢复为原状态
   （仅 `?? AGENTS.md`）。收尾按原参数（无调试端口）重启 DSH。
+
+#### 文件树显隐与内容分屏解耦（2026-12-11）
+
+问题：拖拽文件页签创建分屏时会自动打开文件树，违背「树显隐独立」的预期。
+
+根因（四处同一耦合）：
+
+- `withPanes()` 在 `panes.length >= 2` 时强制写 `layout: "side"`（`client.js`）；
+- `normalizeTabs()` 读盘时把「有分屏的 stacked」再强制成 `side`；
+- 渲染层 `showSide = sideAllowed && (layout === "side" || split)`，`showTree` 随之必真；
+- 工具栏开关的按下态包含 `split`，关闭时调用 `closeSideLayout()` 清空 panes。
+
+修复：
+
+- `tabs.layout` 只表示文件树侧栏显隐，`tabs.panes` 只表示内容窗格；`withPanes` 不再
+  改写 `layout`，归一化不再把分屏强转为 `side`（旧 `layout:"split"` 仍迁移为 `side`）。
+- `showSide` 只看 `layout === "side"`；树隐藏时分屏占满整栏。
+- 工具栏开关只切 `layout`，保留 panes；删除 `closeSideLayout` / 已无调用方的
+  `closeSplit`。分屏仍用窗格自己的关闭按钮收拢。
+- 搜索自动开树的条件从「树已开或已有分屏」改为「树已开」，已有分屏时只开树、
+  不收起窗格；开关/告警文案改为纯树侧栏语义。
+- `render-smoke` 新增「树隐藏时的分屏」场景；drop 断言改为「拖拽后 layout 不变」；
+  close-split 用例改为「窗格增删不改树状态」；layout-switch 增加「分屏存在时开关
+  保留 panes」与「搜索开树保留分屏」断言（33/33 场景 + 20 项交互检查）。
+
+验证：
+
+- `node --check`（client / render-smoke）；`check-static.ps1` 47 项通过；
+  `check-pii.ps1` 12 项通过；`render-smoke.mjs` 33/33 全绿。
+- 真机（临时 `--remote-debugging-port=9222`，工作区 `E:\work\dsh-plugin`）：
+  会话右键「再开一个相同页签」得到两个页签 → 关闭树开关（`stacked`/树隐藏）→
+  合成 HTML5 drag 把非活动页签拖进内容区；结果 `panes=["file:AGENTS.md#2",
+  "file:AGENTS.md"]`、`layout` 仍为 `stacked`、树保持隐藏、渲染 2 窗格；
+  再开树 → `layout=side`、树 200px、仍 2 窗格；再关树 → `stacked`、仍 2 窗格；
+  `diag.errors` 无新错误。证据 `tmp/evidence/tree-split-decouple-*.png` 与
+  `tree-split-decouple-verify.txt`（PASS）、备份 `tree-split-decouple-backup.json`。
+- 收尾把 tabs/prefs 原文写回并重载（恢复 `layout=side`、单窗格、原页签）；关闭调试
+  实例后按原参数重启，窗口恢复 950,428 1942×1243（虚拟坐标 633,285 1295×829），
+  9222 无监听。

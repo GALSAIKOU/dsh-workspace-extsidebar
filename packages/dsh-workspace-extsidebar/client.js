@@ -178,11 +178,11 @@ window.__ModuleLoader__.load({
       "file.side.toggle": "并排布局",
       "file.side.on": "并排布局已开启（需要 ≥520px）。",
       "file.side.off": "并排布局：树与文件同屏（需要 ≥520px）。",
-      "file.side.warn": "窗口宽度不足：并排需要 ≥520px，已临时切回单栏。",
-      "file.side.back": "关闭并排",
+      "file.side.warn": "窗口宽度不足：文件树侧栏需要 ≥520px，已临时收起。",
+      "file.side.back": "收起文件树",
       "file.layout.toggle": "切换文件树侧栏",
-      "file.layout.toggleOn": "并排：显示文件树与内容（≥520px）",
-      "file.layout.toggleOff": "关闭并排：只显示当前页签",
+      "file.layout.toggleOn": "显示文件树侧栏（≥520px）",
+      "file.layout.toggleOff": "隐藏文件树侧栏",
       "file.preview.tooLarge": "文件过大，无法预览。",
       "file.openNew": "在新页签中打开",
       "tab.duplicate": "再开一个相同页签",
@@ -447,11 +447,11 @@ window.__ModuleLoader__.load({
       "file.side.toggle": "Side-by-side layout",
       "file.side.on": "Side-by-side on (needs a >=520px column).",
       "file.side.off": "Side-by-side: tree and file together (needs >=520px).",
-      "file.side.warn": "The column is under 520px: side-by-side is unavailable, so the page fell back to one pane.",
-      "file.side.back": "Close side-by-side",
+      "file.side.warn": "The column is under 520px: the file tree pane needs >=520px, so it is hidden.",
+      "file.side.back": "Hide tree",
       "file.layout.toggle": "Toggle the file tree pane",
-      "file.layout.toggleOn": "Side by side: show the tree and the content (>=520px)",
-      "file.layout.toggleOff": "Close side-by-side: show only the active tab",
+      "file.layout.toggleOn": "Show the file tree pane (>=520px)",
+      "file.layout.toggleOff": "Hide the file tree pane",
       "file.preview.tooLarge": "This file is too large to preview.",
       "file.openNew": "Open in new tab",
       "tab.duplicate": "Open another tab for this file",
@@ -1166,7 +1166,10 @@ window.__ModuleLoader__.load({
         if (same.length > 0) active[activeType] = same[same.length - 1].key;
       }
       const view = value.view === "content" ? "content" : "browse";
-      const storedLayout = value.layout === "side" || value.layout === "split" ? value.layout : "stacked";
+      // The legacy "split" layout meant the old split mode, which always drew
+      // the tree beside the panes; it migrates to the tree-pane choice "side".
+      const legacySplitLayout = value.layout === "split";
+      const storedLayout = value.layout === "side" || legacySplitLayout ? "side" : "stacked";
       const layoutTreeWidth =
         typeof value.layoutTreeWidth === "number" && Number.isFinite(value.layoutTreeWidth)
           ? Math.min(320, Math.max(160, Math.round(value.layoutTreeWidth)))
@@ -1186,7 +1189,7 @@ window.__ModuleLoader__.load({
       // columns and any other count becomes that many columns.
       const legacyCount = [2, 3, 4].includes(value.paneCount) ? value.paneCount : 1;
       const storedPanes = Array.isArray(value.panes) ? value.panes : [];
-      const wanted = Math.max(storedPanes.length, storedLayout === "split" ? legacyCount : 0, 1);
+      const wanted = Math.max(storedPanes.length, legacySplitLayout ? legacyCount : 0, 1);
       const panes = Array.from({ length: wanted }, (_, index) => {
         const key = storedPanes[index];
         // A pane naming a tab that no longer exists (LRU-evicted, hand-edited)
@@ -1201,9 +1204,9 @@ window.__ModuleLoader__.load({
         typeof value.activePane === "number" && value.activePane >= 0 && value.activePane < panes.length
           ? Math.floor(value.activePane)
           : 0;
-      // A split implies side-by-side: both are needed to see the tree next to
-      // the panes.
-      const layout = storedLayout === "stacked" && panes.length > 1 ? "side" : storedLayout;
+      // Tree-pane visibility and content panes are independent: a split no
+      // longer forces the tree open (and hiding the tree must not close it).
+      const layout = storedLayout;
       const typeBarCollapsed = value.typeBarCollapsed === true;
       const fileBarCollapsed = value.fileBarCollapsed === true;
       const storedSearch = value.search !== null && typeof value.search === "object" ? value.search : {};
@@ -1593,7 +1596,6 @@ window.__ModuleLoader__.load({
      * or shrinks, which is what "recalculate on close" means.
      */
     function withPanes(tabs, panes, activePane) {
-      const wasSplit = Array.isArray(tabs.panes) && tabs.panes.length >= 2;
       const next = panes.length >= 2 ? panes.slice() : panes.slice(0, 1);
       const count = Math.max(1, next.length);
       const sameCount = count === tabs.panes.length && count > 1;
@@ -1617,52 +1619,10 @@ window.__ModuleLoader__.load({
         ...tabs,
         panes: next,
         paneCols: cols,
-        // A split always renders side-by-side (tree + panes). Closing the last
-        // split pane returns to the stacked layout instead of leaving the tree
-        // stranded in a one-pane "side" column.
-        layout: count >= 2 ? "side" : wasSplit ? "stacked" : tabs.layout,
+        // Content panes and the tree pane are INDEPENDENT: a split never
+        // touches `layout`, and collapsing to one pane never changes the tree
+        // either. Dragging a tab only decides what the content area shows.
         activePane: Math.max(0, resolvedActive),
-      };
-    }
-
-    /**
-     * Close the content split entirely: clear every pane, go back to the
-     * stacked layout, and bring the file tree to the front. This is what the
-     * layout menu's "关闭分屏" promises; only clearing `panes` was not enough
-     * because the forced `layout: "side"` from the split kept the tree pinned
-     * to the left instead of letting it own the content area.
-     */
-    function closeSplit(tabs) {
-      const hasTree = tabs.instances.some((row) => row.key === TREE_INSTANCE_KEY);
-      return {
-        ...tabs,
-        layout: "stacked",
-        panes: [],
-        paneCols: [],
-        paneRowSizes: [],
-        activePane: 0,
-        active: hasTree ? { ...tabs.active, file: TREE_INSTANCE_KEY } : tabs.active,
-      };
-    }
-
-    /**
-     * Close the tree + content side-by-side view from the toolbar switch.
-     *
-     * This is NOT `closeSplit`: that one hands the full width back to the tree,
-     * which is right for a "close the split" command but wrong for a switch
-     * whose other face is "show the tree beside the content". Flipping it off
-     * must keep what the user is looking at, so the active tab keeps the full
-     * body — a file stays visible when the tree closes, and an active tree tab
-     * (the other face of the same switch) owns the full width.
-     */
-    function closeSideLayout(tabs) {
-      return {
-        ...tabs,
-        layout: "stacked",
-        panes: [],
-        paneCols: [],
-        paneRowSizes: [],
-        activePane: 0,
       };
     }
 
@@ -1692,7 +1652,8 @@ window.__ModuleLoader__.load({
         ? tabs.instances.find((item) => item !== null && item !== undefined && item.key === key)
         : undefined;
       // The tree tab is the 文件 type's home, not a content viewer: a split
-      // never preserves it (the tree already renders beside the panes).
+      // only preserves file viewers, so the tree tab is never carried into a
+      // content pane.
       if (row === undefined || row === null || row.type !== "file" || row.kind === "tree") return null;
       return key;
     }
@@ -1768,7 +1729,7 @@ window.__ModuleLoader__.load({
       return { ...tabs, activePane: index };
     }
 
-    /** Open the side-by-side layout (tree next to content). */
+    /** Show/hide the file tree pane (independent of the content panes). */
     function setLayout(tabs, layout) {
       if (layout !== "stacked" && layout !== "side") return tabs;
       if (tabs.layout === layout) return tabs;
@@ -7670,13 +7631,15 @@ window.__ModuleLoader__.load({
         searchPrefs.exclude,
       ]);
 
-      // Search results render INSIDE the tree pane. With a file open in the
-      // stacked layout that pane is closed, so a query typed into the toolbar
-      // looked like it did nothing even though the tree had the results
-      // (reported). The first result of a user-started search therefore brings
-      // the tree back beside the content. Only a workspace search that yields
-      // results can trigger it: a full-path query opens a tab and returns no
-      // matches, and a query with no hits leaves the layout alone.
+      // Search results render INSIDE the tree pane. With the tree pane hidden
+      // that pane is closed, so a query typed into the toolbar looked like it
+      // did nothing even though the tree had the results (reported). The first
+      // result of a user-started search therefore brings the tree back beside
+      // the content. A content SPLIT is not a reason to skip this: the split
+      // and the tree pane are independent, and results are hidden whenever the
+      // tree is. Only a workspace search that yields results can trigger it: a
+      // full-path query opens a tab and returns no matches, and a query with
+      // no hits leaves the layout alone.
       useEffect(() => {
         if (!searchArmedRef.current) return;
         // A render caused by typing still carries the PREVIOUS run's results;
@@ -7696,7 +7659,7 @@ window.__ModuleLoader__.load({
           searchArmedRef.current = false;
           return;
         }
-        if (current.layout === "side" || paneCountOf(current) >= 2) {
+        if (current.layout === "side") {
           // Already visible; the next user query must arm a fresh open.
           searchArmedRef.current = false;
           return;
@@ -7708,7 +7671,7 @@ window.__ModuleLoader__.load({
         searchArmedRef.current = false;
         props.setLayout("side");
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [search, query, tabs.active.file, tabs.activeType, tabs.layout, tabs.panes.length, props.columnWidth]);
+      }, [search, query, tabs.active.file, tabs.activeType, tabs.layout, props.columnWidth]);
 
       // The toolbar row's OWN fold button (shown as the last item of the row
       // while expanded; re-shown in the content area by `collapsedBar`).
@@ -7990,12 +7953,11 @@ window.__ModuleLoader__.load({
       // is a temporal-dead-zone error that crashed the whole column render.
       const paneCount = paneCountOf(tabs);
       const split = paneCount >= 2;
-      // The toolbar switch is ON whenever the tree shares the body with the
-      // content: a plain side-by-side choice or a content split (which always
-      // renders beside the tree). It is one switch, not a menu: ON under a
-      // file tab reveals the tree, ON under the tree tab reveals the empty
-      // content pane where the next picked file opens.
-      const sideOn = tabs.layout !== "stacked" || split;
+      // The toolbar switch owns the TREE PANE only. Its pressed state is the
+      // tree-pane choice itself (`layout`), never the content split: a split
+      // can be open with the tree hidden, and toggling the tree must not touch
+      // the panes.
+      const sideOn = tabs.layout === "side";
       const toolbar = h(
         "div",
         { className: "wsr-filebar" },
@@ -8033,19 +7995,13 @@ window.__ModuleLoader__.load({
             "aria-pressed": sideOn,
             "aria-label": localized(t, "file.layout.toggle", "切换文件树侧栏", "Toggle the file tree pane"),
             title: sideOn
-              ? localized(t, "file.layout.toggleOff", "关闭并排：只显示当前页签", "Close side-by-side: show only the active tab")
-              : localized(t, "file.layout.toggleOn", "并排：显示文件树与内容（≥520px）", "Side by side: show the tree and the content (>=520px)"),
+              ? localized(t, "file.layout.toggleOff", "隐藏文件树侧栏", "Hide the file tree pane")
+              : localized(t, "file.layout.toggleOn", "显示文件树侧栏（≥520px）", "Show the file tree pane (>=520px)"),
             onClick: () => {
               const current = tabsSource.getSnapshot();
-              // The two faces of one switch: ON = tree beside content, OFF =
-              // the active tab owns the whole body. With a split open, OFF also
-              // closes it (the switch is the only layout control left) while
-              // keeping the tab the user is looking at.
-              if (paneCountOf(current) >= 2 || current.layout === "side") {
-                props.commitTabs(closeSideLayout(current));
-                return;
-              }
-              props.setLayout("side");
+              // One switch, one concern: flip the tree pane and leave the
+              // content panes exactly as they are (a split stays a split).
+              props.setLayout(current.layout === "side" ? "stacked" : "side");
             },
           },
           h(WsrSideIcon, { size: 13 }),
@@ -8145,28 +8101,26 @@ window.__ModuleLoader__.load({
       }
       // The active FILE tab decides the body: a `tree` instance shows the tree,
       // a `file` instance shows its viewer (feedback #1/#2). With
-      // tabs.layout === "side" and a >=520px column both panes draw together.
+      // tabs.layout === "side" and a >=520px column the tree draws beside the
+      // content. Content panes are orthogonal: a split may be open while the
+      // tree pane is hidden.
       // --- layout ---------------------------------------------------------
-      // A split exists exactly when there are 2+ panes; the tree is never
-      // mutually exclusive with it, so a split ALWAYS renders next to the tree
-      // (falling back to content-only below SIDE_MIN_COLUMN).
       const showContent = active !== null && active.kind !== "tree";
       const sideAllowed =
         typeof props.columnWidth !== "number" || props.columnWidth >= SIDE_MIN_COLUMN;
-      // Side-by-side is a CHOICE (layout side) or a split. "Nothing open" does
-      // NOT mean side: in the stacked layout the tree must own the whole body
-      // instead of sitting in a fixed-width left column next to an empty pane
-      // (that was why closing the split left the tree stranded on the left).
-      const showSide = sideAllowed && (tabs.layout === "side" || split);
-      // The tree is visible in side-by-side, in a split, and whenever the
-      // active tab is the tree itself.
+      // Side-by-side is the TREE PANE choice (`layout` side) and nothing else.
+      // A content split is not included: dragging a tab must not reveal the
+      // tree, and hiding the tree must not close the panes (reported coupling).
+      const showSide = sideAllowed && tabs.layout === "side";
+      // The tree is visible in side-by-side and whenever the active tab is the
+      // tree itself (a tree tab always owns the full body in stacked layout).
       const showTree = showSide || !showContent;
       // The full-width tree has no empty side pane, so it doubles as the drop
       // target for tab drags: dropping there opens the tab (or splits around an
       // existing hidden pane) exactly like the old empty content area did.
       const treeDropActive = showTree && !showSide && !showContent;
-      // The user asked for side-by-side but the column cannot hold it, so
-      // the page fell back to stacked FOR THIS RENDER (the state is kept).
+      // The user asked for the tree pane but the column cannot hold it, so the
+      // tree is hidden FOR THIS RENDER (the state is kept).
       const sideWarn = tabs.layout === "side" && !sideAllowed;
       // The tree pane always stays mounted in the body; when the tree is not
       // wanted it is display:none via this flag (the previous code read an
@@ -8325,12 +8279,12 @@ window.__ModuleLoader__.load({
             h(
               "span",
               { className: "wsr-sideWarnText" },
-              localized(t, "file.side.warn", "窗口宽度不足：并排需要 ≥520px，已临时切回上下布局。", "The column is under 520px: side-by-side is unavailable, so the page fell back to stacked."),
+              localized(t, "file.side.warn", "窗口宽度不足：文件树侧栏需要 ≥520px，已临时收起。", "The column is under 520px: the file tree pane needs >=520px, so it is hidden."),
             ),
             h(
               "button",
               { type: "button", className: "wsr-inlineBtnGhost", onClick: () => props.setLayout("stacked") },
-              localized(t, "file.side.back", "切回上下布局", "Use stacked"),
+              localized(t, "file.side.back", "收起文件树", "Hide tree"),
             ),
           )
         : null;
@@ -8449,7 +8403,8 @@ window.__ModuleLoader__.load({
         const row = key === null ? null : tabs.instances.find((item) => item.key === key) ?? null;
         const closePane = () => {
           // Closing the LAST pane is closing the split: the tab stays open in
-          // the strip, and the layout returns to a single content pane.
+          // the strip and the body shows it alone. The tree pane keeps its own
+          // visibility state (this must not toggle it).
           if (tabs.panes.length <= 1) {
             props.commitTabs({ ...tabs, panes: tabs.panes.map(() => null) });
             return;

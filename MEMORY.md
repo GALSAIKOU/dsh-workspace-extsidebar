@@ -31,7 +31,7 @@
 ## 测试与验收
 
 - 一键：`.\tests\run-all.ps1`；加隔离安装：`-WithInstallTempProfile`
-- 渲染冒烟：`node packages\dsh-workspace-extsidebar\verify\render-smoke.mjs`（32 场景）
+- 渲染冒烟：`node packages\dsh-workspace-extsidebar\verify\render-smoke.mjs`（33 场景）
 - 组合校验：临时 DSH home + junction 指向真实 profile，跑 `--dump-config`，断言 `# == <bundle>` 与 loader 行
 - 真机 UI 清单：`tests/ACCEPTANCE.md`；取证 `.\tests\capture-screen.ps1`
 - `.ps1` 一律 UTF-8 BOM（PS 5.1 编码坑，`check-static.ps1` 有断言）

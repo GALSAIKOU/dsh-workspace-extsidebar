@@ -26,7 +26,7 @@
 | `插件根/chunks/markdown.js` | 自绘 markdown 渲染器（懒加载 chunk） | 首开 markdown 才注入；不要内联进 `client.js` |
 | `插件根/chunks/mermaid.min.js` | Mermaid 浏览器构建（第三方） | 不手改 |
 | `插件根/locale/{zh,en}.json` | 插件市场元数据（`meta.title` / `meta.description`） | **UI 词典不在这里**，在 `client.js` 顶部 `zh` / `en` 两个对象 |
-| `插件根/verify/render-smoke.mjs` | 32 场景渲染冒烟 | 门禁用；不改断言（除非确认为真实缺陷） |
+| `插件根/verify/render-smoke.mjs` | 33 场景渲染冒烟 | 门禁用；不改断言（除非确认为真实缺陷） |
 | `插件根/docs/*.md` | DEVELOPMENT / DETAIL / USAGE / ROADMAP / 文件页交互设计 | 改行为前先读对应章节；设计定稿在顶层 `插件根/DESIGN.md` |
 | `forks/dsh-client-ui-layout-4col/lib/client.js` | 四栏布局：第四轨道 + `workspacebar` 座位 + 第三个拖柄 | 与上游差异保持**只增不改**；宿主升级需重基线 |
 | `forks/dsh-client-ui-layout-4col/lib/index.js` | fork 的 Host 半（空 `apply`） | 与上游一致，通常不动 |

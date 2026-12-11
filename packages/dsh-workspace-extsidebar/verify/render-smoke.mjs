@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, closeSplit, closeSideLayout, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -619,6 +619,17 @@ scenario("file tab open, very long lines", () =>
 scenario("split 2 panes", () =>
   base(undefined, {
     layout: "side",
+    instances: [file("a.md"), file("b.md")],
+    panes: [pane("a.md"), pane("b.md")],
+    paneCols: [0.5, 0.5],
+    active: activeFile("a.md"),
+  }));
+// The tree pane and the content split are independent: a split with the tree
+// hidden must render both panes across the full body (the coupling that made
+// dragging a tab reveal the tree is exactly what this state guards).
+scenario("split with the tree pane hidden", () =>
+  base(undefined, {
+    layout: "stacked",
     instances: [file("a.md"), file("b.md")],
     panes: [pane("a.md"), pane("b.md")],
     paneCols: [0.5, 0.5],
@@ -1114,6 +1125,11 @@ try {
   if (lastCommit.panes[0] !== "file:b.txt" || lastCommit.panes[1] !== "file:a.txt") {
     throw new Error(`unsplit left drop order: ${JSON.stringify(lastCommit.panes)}`);
   }
+  // The drop created CONTENT panes only: the tree pane's own switch must not
+  // flip (dragging a tab revealing the tree was the reported coupling).
+  if (lastCommit.layout !== "stacked") {
+    throw new Error(`a content drop changed the tree pane layout=${lastCommit.layout}`);
+  }
 
   // 4. On a real split, dropping replaces the target pane and keeps the widths.
   const real = { ...emptyTabs, panes: paneOf(["f:a.md", "f:b.md"]), paneCols: [0.3, 0.7], activePane: 0 };
@@ -1168,7 +1184,9 @@ try {
   if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
     throw new Error(`drop committed ${JSON.stringify(lastCommit.panes)} (expected 2 panes)`);
   }
-  if (lastCommit.layout !== "side") throw new Error(`drop committed layout=${lastCommit.layout}`);
+  if (lastCommit.layout !== "stacked") {
+    throw new Error(`a content drop changed the tree pane layout=${lastCommit.layout}`);
+  }
 
   dropOk = true;
   console.log("PASS  drag/drop creates and replaces panes correctly");
@@ -1490,42 +1508,38 @@ try {
   console.log(`FAIL  Tortoise nested repo :: ${error && error.message}`);
 }
 
-// Closing the split must clear the panes, restore the stacked layout, and put
-// the file tree back in front; shrinking a split to one pane does the same to
-// the layout so it can never stay stranded in "side".
-let closeOk = false;
+// Pane bookkeeping must never touch the tree pane. Growing or shrinking a
+// split changes only `panes` / `paneCols`; the tree visibility is the user's
+// switch to operate (a split may legitimately live with the tree hidden).
+let paneLayoutOk = false;
 try {
-  const tabs = internals.tabsSource.getSnapshot();
   const treeRow = { key: "tree", type: "file", kind: "tree", path: "", name: "Files", cursorLine: 1, unread: false };
   const splitTabs = {
-    ...tabs,
-    instances: [treeRow, file("a.md")],
-    panes: ["f:a.md"],
-    paneCols: [1],
+    ...internals.tabsSource.getSnapshot(),
+    instances: [treeRow, file("a.md"), file("b.md")],
     layout: "side",
+    panes: ["f:a.md", "f:b.md"],
+    paneCols: [0.5, 0.5],
     active: { file: "f:a.md", changes: null, git: null, tasks: null, terminal: null },
   };
-  const closed = internals.closeSplit(splitTabs);
-  if (closed.layout !== "stacked") throw new Error(`closeSplit layout=${closed.layout}`);
-  if (Array.isArray(closed.panes) && closed.panes.length >= 2) throw new Error("closeSplit left a split pane list");
-  if (closed.active.file !== "tree") throw new Error("closeSplit did not bring the tree to the front");
-  const shrunk = internals.withPanes(
-    { ...splitTabs, panes: ["f:a.md", "f:b.md"], paneCols: [0.5, 0.5] },
-    ["f:a.md"],
-    0,
-  );
-  if (shrunk.layout !== "stacked") throw new Error(`shrinking the split kept layout=${shrunk.layout}`);
-  closeOk = true;
-  console.log("PASS  closing the split returns to the full-width tree");
+  const shrunk = internals.withPanes(splitTabs, ["f:a.md"], 0);
+  if (shrunk.layout !== "side") throw new Error(`shrinking the split changed the tree layout=${shrunk.layout}`);
+  if (shrunk.panes.length !== 1) throw new Error("shrinking did not leave one pane");
+  const hidden = { ...splitTabs, layout: "stacked" };
+  const grown = internals.withPanes(hidden, ["f:a.md", "f:b.md", "tree"], 2);
+  if (grown.layout !== "stacked") throw new Error(`growing the split changed the hidden tree layout=${grown.layout}`);
+  if (grown.panes.length !== 3) throw new Error("growing did not add a pane");
+  paneLayoutOk = true;
+  console.log("PASS  pane count changes leave the tree pane alone");
 } catch (error) {
-  console.log(`FAIL  close split :: ${error && error.message}`);
+  console.log(`FAIL  pane layout :: ${error && error.message}`);
 }
 
-// The toolbar layout control is ONE switch, not a menu: its pressed face is
-// the state itself, flipping it opens or closes the tree pane, and closing it
-// keeps the active file (it hides the tree; it does not change tabs). A search
-// that yields results while the tree pane is closed re-opens that pane, since
-// the results live there and a dead-looking query was the reported symptom.
+// The toolbar layout control is ONE switch for the TREE PANE, not a menu and
+// not a split control: its pressed face is the tree's own `layout` state, and
+// toggling it must leave the content panes untouched. A search that yields
+// results while the tree pane is closed re-opens that pane (the results live
+// there), even when a content split is already open.
 let layoutSwitchOk = false;
 try {
   base(undefined, {
@@ -1543,7 +1557,7 @@ try {
   lastCommit = null;
   unpressed.onClick({});
   if (lastCommit === null || lastCommit.layout !== "side") {
-    throw new Error("the switch did not open the tree beside the content");
+    throw new Error("the switch did not open the tree pane");
   }
   internals.tabsSource.set(lastCommit);
   render();
@@ -1552,21 +1566,54 @@ try {
   lastCommit = null;
   pressed.onClick({});
   if (lastCommit === null || lastCommit.layout !== "stacked") {
-    throw new Error("the switch did not close the side-by-side view");
+    throw new Error("the switch did not close the tree pane");
   }
   if (lastCommit.active.file !== "f:a.md") {
     throw new Error(`closing the tree changed the active tab to ${lastCommit.active.file}`);
   }
-  if (Array.isArray(lastCommit.panes) && lastCommit.panes.length >= 2) {
-    throw new Error("the switch left a split open");
-  }
 
-  // A user-started search whose results arrive must re-open the hidden tree.
+  // A split that is open while the tree pane is hidden: the switch stays
+  // unpressed (it tracks the tree only) and flipping it must keep BOTH panes.
   base(undefined, {
-    instances: [file("a.md")],
+    instances: [file("a.md"), file("b.md")],
     active: activeFile("a.md"),
     layout: "stacked",
-    panes: [null],
+    panes: [pane("a.md"), pane("b.md")],
+    paneCols: [0.5, 0.5],
+  });
+  render();
+  const splitHiddenSwitch = layoutButton();
+  if (!splitHiddenSwitch) throw new Error("the layout switch button was not found with a split open");
+  if (splitHiddenSwitch.props["aria-pressed"] !== false) {
+    throw new Error("the split alone pressed the tree switch");
+  }
+  lastCommit = null;
+  splitHiddenSwitch.onClick({});
+  if (lastCommit === null || lastCommit.layout !== "side") {
+    throw new Error("the switch did not reveal the tree next to the split");
+  }
+  if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
+    throw new Error("showing the tree closed the content split");
+  }
+  internals.tabsSource.set(lastCommit);
+  render();
+  lastCommit = null;
+  layoutButton().onClick({});
+  if (lastCommit === null || lastCommit.layout !== "stacked") {
+    throw new Error("the switch did not hide the tree again");
+  }
+  if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
+    throw new Error("hiding the tree closed the content split");
+  }
+
+  // A user-started search whose results arrive must re-open the hidden tree,
+  // even while a content split is open (tree and panes are independent).
+  base(undefined, {
+    instances: [file("a.md"), file("b.md")],
+    active: activeFile("a.md"),
+    layout: "stacked",
+    panes: [pane("a.md"), pane("b.md")],
+    paneCols: [0.5, 0.5],
   });
   render();
   const searchInput = walkActions().find(
@@ -1592,12 +1639,16 @@ try {
   if (lastCommit === null || lastCommit.layout !== "side") {
     throw new Error("search results did not re-open the hidden tree pane");
   }
-  // A query without hits must not change the layout.
+  if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
+    throw new Error("search re-opening the tree closed the content split");
+  }
+  // A query without hits must not change the tree pane or the split.
   base(undefined, {
-    instances: [file("a.md")],
+    instances: [file("a.md"), file("b.md")],
     active: activeFile("a.md"),
     layout: "stacked",
-    panes: [null],
+    panes: [pane("a.md"), pane("b.md")],
+    paneCols: [0.5, 0.5],
   });
   render();
   const emptyInput = walkActions().find(
@@ -1611,11 +1662,11 @@ try {
   });
   lastCommit = null;
   render();
-  if (lastCommit !== null && lastCommit.layout !== "stacked") {
+  if (lastCommit !== null && (lastCommit.layout !== "stacked" || lastCommit.panes.length !== 2)) {
     throw new Error("an empty search result changed the layout");
   }
   layoutSwitchOk = true;
-  console.log("PASS  the layout switch is one button and search results re-open the tree");
+  console.log("PASS  the tree switch is independent of the content split");
 } catch (error) {
   console.log(`FAIL  layout switch :: ${error && error.message}`);
 }
@@ -1628,7 +1679,7 @@ const total =
   (dropOk ? 1 : 0) +
   (creatorOk ? 1 : 0) +
   (menuOk ? 1 : 0) +
-  (closeOk ? 1 : 0) +
+  (paneLayoutOk ? 1 : 0) +
   (layoutSwitchOk ? 1 : 0) +
   (hookOrderOk ? 1 : 0) +
   (concessionHookOk ? 1 : 0) +
@@ -1643,5 +1694,5 @@ const total =
   (tortoiseTabOk ? 1 : 0) +
   (tortoiseNestedOk ? 1 : 0);
 const expected = scenarios.length + 20;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
