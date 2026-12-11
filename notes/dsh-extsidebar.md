@@ -208,3 +208,98 @@ Profile 是 junction，重启即加载 0.9.0。窄窗（1280×822 CSS）第四�
 
 规范同步：用户明确授权 agent 自行退出 / 重启 DSH 客户端，已写入 `AGENTS.md` §6
 （重启前记录参数与窗口矩形；临时调试参数收尾必须去掉；安装 / 卸载期间仍停手）。
+
+### 2026-12-11 拖页签创建分屏（左侧/右侧落点）修复
+
+用户报告：把未选中的文件页签拖到已打开页签内容区的右侧/左侧不触发分屏。
+
+根因（已用最小脚本复现，`tmp/repro-drop.mjs`）：未分屏时 `normalizeTabs` 把
+`panes` 归一成 `[null]`（一个空槽），内容区实际显示 `active.file`；`dropIntoPane`
+只读 `panes[0]`，看到 `null` 就当作「空内容区」，于是只提交 `[被拖页签]`，
+表现为「拖动只切换页签」。文档承诺的「原内容留在 0、新内容进 1」在自然状态下
+从未生效；渲染冒烟的旧用例手工构造了 `panes:["f:a.md"]`，因此没暴露。
+
+修复：
+
+- 新增 `displayedFileKey(tabs)`：以 `active.file` + 实例表（`kind !== "tree"`）
+  解析屏幕上显示的页签；`dropIntoPane` 在单窗格时优先用它作为保留窗格。
+- 路径拖拽（树行 → 内容区）会在 `resolveDrop` 中打开文件并把 `active` 切到被拖
+  文件；`handleDrop` 在解析前捕获 `options.visible`，避免把「自己」当成保留窗格。
+- 未分屏落点支持左右：左侧 30% → `[新, 原]`（activePane 0），中间/右侧 →
+  `[原, 新]`（activePane 1）。已分屏窗格内拖入仍按既有契约**替换**该格，
+  不做左右插入（`render-smoke` 的 replace 断言保持不变）。
+- `render-smoke.mjs` 的 drop 场景内新增 3b/3c/3d 三条回归断言（含真实内容区 onDrop 组件路径）：自然 `[null]` 状态
+  必须拆分、左侧落点顺序与焦点必须正确。
+
+验证：`node --check`；`render-smoke.mjs` 32/32 + drop ok；`tmp/repro-drop.mjs`
+自然状态与左侧落点均输出 SPLIT CREATED。未改已完成分屏的替换语义。
+
+#### 真机复验（2026-12-11，按新规范执行）
+
+按用户新规范重启 DSH（`--remote-debugging-port=9222`）后在真实页面用 CDP
+合成 HTML5 drag 事件驱动同一套 React 处理器。复验中抓到了**第二处根因**：
+
+- `resolveDrop` 的 OS 文件拖拽守卫写成 `raw.startsWith("file:")`，而内部
+  文件页签 key 就是 `file:<path>`，于是**所有文件页签**拖拽都被静默拒绝；
+  只有 `tree` 页签（key=`"tree"`）能拖。渲染冒烟 fixture 用 `f:` 前缀，
+  从未覆盖真实 key，所以门禁一直绿。
+- 修复为 `/^file:\/\//i`，只拒绝真正的 `file://` URI；3d 回归用例改用
+  真实 `file:` key。
+
+真机结果（窗口 1942×1243，工作区 dsh-plugin，自然 `panes:[null]`）：
+
+- 右侧落点：`[原 AGENTS.md, 新外部 AGENTS.md]`，activePane=1，DOM 2 窗格；
+- 左侧落点：`[新, 原]`，activePane=0，DOM 2 窗格；
+- 证据 `tmp/evidence/drag-split-{right,left,restored}.png` 与
+  `drag-split-verify.txt`、`drag-split-backup.json`；
+- 复验后把 tabs 备份写回并重载，页签恢复原状；关闭调试实例，按原参数
+  （无调试端口）重启，`--remote-debugging-port` 无监听。
+
+规范已同步：`AGENTS.md` §4/§6 与 `docs/LESSONS.md` 明确「每次改动后
+必须自行真机复验，门禁全绿不等于完成」。
+
+### TortoiseSVN / TortoiseGit 右键指令（2026-12-11）
+
+需求：文件树（文件 / 目录 / 根）与已打开文件页签的右键菜单，在工作区是 Git/SVN
+工作副本且本机安装了对应 Tortoise 客户端时，提供与资源管理器一致的 Tortoise
+指令树；两个工具主项固定，子菜单指令可配置显隐。
+
+实现：
+
+- Host 新增 `/workspace-region/vcs` 前缀：
+  - `GET /tools`：注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（含 WOW6432Node）
+    的 `ProcPath` / `Directory` → Program Files 回退；返回可用性与命令白名单。
+  - `POST /launch`：白名单 `/command` + 工作区包含性检查 + 存在性检查后，
+    detached spawn `TortoiseProc.exe` / `TortoiseGitProc.exe`
+    （`/path:<abs> /closeonend:0`）；不等待对话框返回。
+- Client：`vcsToolsSource` / `loadVcsTools()`；`TORTOISE_MENU` 数据树；
+  `tortoiseMenuEntries()` 按 `gitSource.status.vcs`、安装情况、`prefs.tortoise`
+  生成入口；`WsrMenu` 支持 `children` 递归子菜单（悬停/点击展开、右缘左翻、
+  链式同侧、叶菜单滚动）。
+- 设置新增「Tortoise 右键菜单」：总开关 + 两个工具的可折叠指令清单
+  （逐条勾选 / 全选 / 全不选）；持久化在 `prefs.v2.tortoise`。
+- 仅单选、工作区内路径；外部路径页签与多选批量不提供。
+
+验证：
+
+- `node --check`（client/index/host-smoke/render-smoke）。
+- `check-static.ps1` 47 项通过；`check-pii.ps1` 12 项通过。
+- `host-smoke.mjs`：vcs 工具探测、非法 tool/command、越界路径、缺失目标全部通过
+  （不真启动 GUI）。
+- `render-smoke.mjs`：32/32 场景 + 18 项交互检查；新增 tortoise-menu /
+  tortoise-tab（入口门控、二级/三级子菜单、指令隐藏）。
+- 真机（工作区 `E:\work\dsh-plugin`，窗口 1942×1243）：
+  - 文件行右键 → `TortoiseGit ▸` → 提交… → 打开 `AGENTS.md - 提交 - TortoiseGit`；
+  - 文件页签右键 → `TortoiseGit ▸` → 历史 → 显示日志 → 打开日志对话框；
+  - 设置里取消「比较差异」→ 子菜单立即消失；恢复后 `hidden.git=[]`；
+  - 证据：`tmp/evidence/tortoise-tree-menu.png`、`tortoise-tab-menu.png`、
+    `tortoise-commit-dialog.png`、`tortoise-log-dialog.png`、
+    `tortoise-settings.png`、`after-restart.png`。
+  - 本机未安装 TortoiseSVN：SVN 分支由 host-smoke/render-smoke 覆盖，未真机签收。
+  - 收尾已按原参数（无 `--remote-debugging-port`）重启 DSH。
+
+补充（同日）：按 Tortoise 菜单补齐 `add` / `resolve`（Git 的 resolve 之前只在 SVN 侧），
+Host 白名单同步。真机从「改动 → 添加…」验证会直接执行 `git add`（Tortoise 原生行为），
+已用 `git reset -- AGENTS.md` 把 `E:\work\dsh-plugin` 恢复到验证前的未跟踪状态。
+另验证了子菜单链式翻转：文件行 → `TortoiseGit ▸`（左）→ `改动 ▸`（继续左），
+三级菜单互不覆盖；证据 `tmp/evidence/tortoise-tree-menu-chained.png`。

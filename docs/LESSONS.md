@@ -80,9 +80,35 @@
   require 失败要返回惰性插件。错误写 `~/.dsh/logs/dsh-workspace-extsidebar.log`，
   客户端经 `/workspace-region/clientlog` 回传，别只依赖 DevTools。
 
+## 真机复验是每次改动的收尾项（2026-12-11 用户要求）
+
+门禁全绿不等于改完。**每次改动后都必须自行真机复验**，不必逐次询问——用户已授权
+agent 自行退出并重启 DSH。客户端半在运行中的第四栏实际操作改动路径；Host 半先重建
+fiber / 重启 DSH 再验。复验必须留证（截图 / 录屏 / CDP 断言输出，放 `tmp/evidence/`），
+并在汇报里写明验了哪条路径。只有本机没有 DSH 且无法启动时才允许跳过，并说明影响。
+
+典型反例：拖页签分屏的缺陷在 `render-smoke` 里一直绿——旧用例手工构造了
+`panes:["f:a.md"]`，绕过了真实的 `[null]` 状态；只有真机拖一次才会暴露。
+自动门禁不能替代真机操作。
+
+## 外部 GUI 集成（TortoiseSVN / TortoiseGit，2026-12-11）
+
+- 只启动**固定可执行文件**：Host 从注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`
+  （含 WOW6432Node）的 `ProcPath` / `Directory` 或 Program Files 约定路径探测；
+  不接受客户端传入的 exe 路径。
+- `/command` 必须在 Host 白名单内，`/path` 必须通过 `workspaceRootOf` +
+  `containedPath` 的包含性检查；子进程用参数数组启动，不经过 shell。
+- 不等待对话框返回：spawn 事件成功即响应，`detached + stdio:'ignore'`；
+  外部操作完成后的状态刷新靠窗口 focus 时重跑 `git status`。
+- 客户端按 Host 返回的 `commands` 过滤菜单：Host 白名单是唯一事实源，新增指令
+  先加 Host 再加客户端文案，避免两边目录漂移。
+- 本机可能只装其中一个工具（当前 TortoiseGit 已装、TortoiseSVN 未装）；SVN 路径
+  只能靠 host-smoke / render-smoke 覆盖，真机汇报要写明未签收项。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入
   自动门禁，但**不修改其断言**，除非确认为真实缺陷。
-- 真机 UI 的 Electron 窗口自动化不在本仓门禁内（宿主无稳定测试接口），以
-  `tests/ACCEPTANCE.md` 人工清单 + `tests/capture-screen.ps1` 取证代替。
+- 真机 UI 的 Electron 窗口自动化不在自动门禁内（宿主无稳定测试接口），但**每次改动的
+  真机复验是强制项**，以 `tests/ACCEPTANCE.md` 清单 + 手动 / CDP 操作 +
+  `tests/capture-screen.ps1` 取证代替。

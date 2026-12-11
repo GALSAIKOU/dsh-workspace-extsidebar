@@ -270,6 +270,91 @@ window.__ModuleLoader__.load({
       "git.notRepo": "该工作区不是 Git 仓库。",
       "changes.notRepo": "该工作区不是 Git / SVN 工作副本。",
       "changes.svn": "SVN 改动",
+      "tortoise.wrongVcs": "当前工作区不是 {tool} 工作副本",
+      "tortoise.noSession": "当前会话不可用。",
+      "tortoise.failed": "无法启动 {tool}：{message}",
+      "tortoise.svnName": "TortoiseSVN",
+      "tortoise.gitName": "TortoiseGit",
+      "tortoise.svn.update": "更新",
+      "tortoise.svn.commit": "提交…",
+      "tortoise.svn.history": "历史",
+      "tortoise.svn.log": "显示日志",
+      "tortoise.svn.repobrowser": "版本库浏览器",
+      "tortoise.svn.revisiongraph": "版本图",
+      "tortoise.svn.repostatus": "检查修改",
+      "tortoise.svn.blame": "追溯",
+      "tortoise.svn.changes": "改动",
+      "tortoise.svn.diff": "比较差异",
+      "tortoise.svn.prevdiff": "与前一版本比较",
+      "tortoise.svn.revert": "还原…",
+      "tortoise.svn.cleanup": "清理…",
+      "tortoise.svn.resolve": "解决冲突",
+      "tortoise.svn.add": "添加…",
+      "tortoise.svn.branch": "分支 / 合并",
+      "tortoise.svn.copy": "分支/标记…",
+      "tortoise.svn.switch": "切换…",
+      "tortoise.svn.merge": "合并…",
+      "tortoise.svn.mergeall": "合并全部…",
+      "tortoise.svn.relocate": "重定位…",
+      "tortoise.svn.patch": "补丁",
+      "tortoise.svn.createpatch": "创建补丁…",
+      "tortoise.svn.repo": "仓库",
+      "tortoise.svn.import": "导入…",
+      "tortoise.svn.export": "导出…",
+      "tortoise.svn.tools": "TortoiseSVN",
+      "tortoise.svn.settings": "设置",
+      "tortoise.svn.help": "帮助",
+      "tortoise.svn.about": "关于",
+      "tortoise.git.commit": "提交…",
+      "tortoise.git.sync": "同步…",
+      "tortoise.git.pull": "拉取…",
+      "tortoise.git.push": "推送…",
+      "tortoise.git.fetch": "获取…",
+      "tortoise.git.history": "历史",
+      "tortoise.git.log": "显示日志",
+      "tortoise.git.reflog": "显示引用日志",
+      "tortoise.git.refbrowse": "浏览引用",
+      "tortoise.git.revisiongraph": "版本图",
+      "tortoise.git.repobrowser": "版本库浏览器",
+      "tortoise.git.blame": "追溯",
+      "tortoise.git.changes": "改动",
+      "tortoise.git.diff": "比较差异",
+      "tortoise.git.prevdiff": "与前一版本比较",
+      "tortoise.git.repostatus": "检查修改",
+      "tortoise.git.revert": "还原…",
+      "tortoise.git.cleanup": "清理…",
+      "tortoise.git.resolve": "解决冲突",
+      "tortoise.git.add": "添加…",
+      "tortoise.git.branchGroup": "分支 / 合并",
+      "tortoise.git.switch": "切换/检出…",
+      "tortoise.git.merge": "合并…",
+      "tortoise.git.rebase": "变基…",
+      "tortoise.git.branch": "创建分支…",
+      "tortoise.git.tag": "创建标记…",
+      "tortoise.git.stash": "贮藏",
+      "tortoise.git.stashsave": "贮藏改动",
+      "tortoise.git.stashapply": "应用贮藏",
+      "tortoise.git.stashpop": "弹出贮藏",
+      "tortoise.git.stashlist": "贮藏列表",
+      "tortoise.git.patch": "补丁",
+      "tortoise.git.formatpatch": "创建补丁序列…",
+      "tortoise.git.importpatch": "应用补丁序列…",
+      "tortoise.git.submodule": "子模块",
+      "tortoise.git.subadd": "添加子模块…",
+      "tortoise.git.subupdate": "更新子模块…",
+      "tortoise.git.subsync": "同步子模块",
+      "tortoise.git.repo": "仓库",
+      "tortoise.git.export": "导出…",
+      "tortoise.git.tools": "TortoiseGit",
+      "tortoise.git.settings": "设置",
+      "tortoise.git.help": "帮助",
+      "tortoise.git.about": "关于",
+      "settings.groupTortoise": "Tortoise 右键菜单",
+      "settings.tortoiseHint": "工作区是 Git/SVN 仓库且本机安装了对应 Tortoise 时，文件树与文件页签的右键菜单出现工具子菜单。这里控制子菜单内的指令显隐；两个工具入口固定保留。",
+      "settings.tortoiseEnable": "启用 Tortoise 子菜单",
+      "settings.tortoise.notInstalled": "未检测到安装",
+      "settings.tortoise.all": "全选",
+      "settings.tortoise.none": "全不选",
       "git.svnUnsupported": "SVN 工作副本不支持提交图与历史；请在「变更」页查看差异。",
       "file.git.badge": "查看改动：{path}",
       "git.clean": "工作区没有改动。",
@@ -454,6 +539,91 @@ window.__ModuleLoader__.load({
       "git.notRepo": "This workspace is not a Git repository.",
       "changes.notRepo": "This workspace is not a Git or SVN working copy.",
       "changes.svn": "SVN changes",
+      "tortoise.wrongVcs": "This workspace is not a {tool} working copy",
+      "tortoise.noSession": "The current session is unavailable.",
+      "tortoise.failed": "Could not start {tool}: {message}",
+      "tortoise.svnName": "TortoiseSVN",
+      "tortoise.gitName": "TortoiseGit",
+      "tortoise.svn.update": "Update",
+      "tortoise.svn.commit": "Commit…",
+      "tortoise.svn.history": "History",
+      "tortoise.svn.log": "Show log",
+      "tortoise.svn.repobrowser": "Repo-browser",
+      "tortoise.svn.revisiongraph": "Revision graph",
+      "tortoise.svn.repostatus": "Check for modifications",
+      "tortoise.svn.blame": "Blame",
+      "tortoise.svn.changes": "Changes",
+      "tortoise.svn.diff": "Diff",
+      "tortoise.svn.prevdiff": "Diff with previous version",
+      "tortoise.svn.revert": "Revert…",
+      "tortoise.svn.cleanup": "Clean up…",
+      "tortoise.svn.resolve": "Resolve",
+      "tortoise.svn.add": "Add…",
+      "tortoise.svn.branch": "Branch / Merge",
+      "tortoise.svn.copy": "Branch/tag…",
+      "tortoise.svn.switch": "Switch…",
+      "tortoise.svn.merge": "Merge…",
+      "tortoise.svn.mergeall": "Merge all…",
+      "tortoise.svn.relocate": "Relocate…",
+      "tortoise.svn.patch": "Patch",
+      "tortoise.svn.createpatch": "Create patch…",
+      "tortoise.svn.repo": "Repository",
+      "tortoise.svn.import": "Import…",
+      "tortoise.svn.export": "Export…",
+      "tortoise.svn.tools": "TortoiseSVN",
+      "tortoise.svn.settings": "Settings",
+      "tortoise.svn.help": "Help",
+      "tortoise.svn.about": "About",
+      "tortoise.git.commit": "Commit…",
+      "tortoise.git.sync": "Sync…",
+      "tortoise.git.pull": "Pull…",
+      "tortoise.git.push": "Push…",
+      "tortoise.git.fetch": "Fetch…",
+      "tortoise.git.history": "History",
+      "tortoise.git.log": "Show log",
+      "tortoise.git.reflog": "Show Reflog",
+      "tortoise.git.refbrowse": "Browse References",
+      "tortoise.git.revisiongraph": "Revision graph",
+      "tortoise.git.repobrowser": "Repo-browser",
+      "tortoise.git.blame": "Blame",
+      "tortoise.git.changes": "Changes",
+      "tortoise.git.diff": "Diff",
+      "tortoise.git.prevdiff": "Diff with previous version",
+      "tortoise.git.repostatus": "Check for modifications",
+      "tortoise.git.revert": "Revert…",
+      "tortoise.git.cleanup": "Clean up…",
+      "tortoise.git.resolve": "Resolve",
+      "tortoise.git.add": "Add…",
+      "tortoise.git.branchGroup": "Branch / Merge",
+      "tortoise.git.switch": "Switch/Checkout…",
+      "tortoise.git.merge": "Merge…",
+      "tortoise.git.rebase": "Rebase…",
+      "tortoise.git.branch": "Create Branch…",
+      "tortoise.git.tag": "Create Tag…",
+      "tortoise.git.stash": "Stash",
+      "tortoise.git.stashsave": "Stash changes",
+      "tortoise.git.stashapply": "Stash Apply",
+      "tortoise.git.stashpop": "Stash Pop",
+      "tortoise.git.stashlist": "Stash List",
+      "tortoise.git.patch": "Patch",
+      "tortoise.git.formatpatch": "Create Patch Serial…",
+      "tortoise.git.importpatch": "Apply Patch Serial…",
+      "tortoise.git.submodule": "Submodule",
+      "tortoise.git.subadd": "Submodule Add…",
+      "tortoise.git.subupdate": "Submodule Update…",
+      "tortoise.git.subsync": "Submodule Sync",
+      "tortoise.git.repo": "Repository",
+      "tortoise.git.export": "Export…",
+      "tortoise.git.tools": "TortoiseGit",
+      "tortoise.git.settings": "Settings",
+      "tortoise.git.help": "Help",
+      "tortoise.git.about": "About",
+      "settings.groupTortoise": "Tortoise context menu",
+      "settings.tortoiseHint": "When the workspace is a Git/SVN working copy and the matching Tortoise client is installed, the file-tree and file-tab context menus gain its submenu. Choose which commands it contains; the two tool entries stay fixed.",
+      "settings.tortoiseEnable": "Enable Tortoise submenus",
+      "settings.tortoise.notInstalled": "Not installed",
+      "settings.tortoise.all": "All",
+      "settings.tortoise.none": "None",
       "git.svnUnsupported": "An SVN working copy has no commit graph or history here; open the Changes page for its diffs.",
       "file.git.badge": "View changes: {path}",
       "git.clean": "No changes in the working tree.",
@@ -595,6 +765,9 @@ window.__ModuleLoader__.load({
       search: { ...DEFAULT_SEARCH_PREFS },
       // Named search setups: { name, ...searchConfig }[] (see normalizePresets).
       searchPresets: [],
+      // TortoiseSVN/TortoiseGit context-menu integration. The two tool entries
+      // are fixed; `hidden` only filters commands inside their submenus.
+      tortoise: { enabled: true, hidden: { svn: [], git: [] } },
     };
 
     /** The display/parse name of one keyboard event. */
@@ -706,6 +879,30 @@ window.__ModuleLoader__.load({
       return out;
     }
 
+    /** One tool's hidden Tortoise command ids (order preserved, duplicates dropped). */
+    function normalizeHiddenCommands(raw) {
+      if (!Array.isArray(raw)) return [];
+      const out = [];
+      for (const entry of raw) {
+        if (typeof entry !== "string" || entry === "" || out.includes(entry)) continue;
+        out.push(entry);
+        if (out.length >= 256) break;
+      }
+      return out;
+    }
+
+    function normalizeTortoisePrefs(raw) {
+      const value = raw !== null && typeof raw === "object" ? raw : {};
+      const hidden = value.hidden !== null && typeof value.hidden === "object" ? value.hidden : {};
+      return {
+        enabled: value.enabled !== false,
+        hidden: {
+          svn: normalizeHiddenCommands(hidden.svn),
+          git: normalizeHiddenCommands(hidden.git),
+        },
+      };
+    }
+
     function normalizePrefs(raw) {
       const value = raw !== null && typeof raw === "object" ? raw : {};
       const hidden = Array.isArray(value.hiddenTypes)
@@ -737,6 +934,7 @@ window.__ModuleLoader__.load({
         })(),
         search: normalizeSearchPrefs(value.search),
         searchPresets: normalizePresets(value.searchPresets),
+        tortoise: normalizeTortoisePrefs(value.tortoise),
       };
     }
 
@@ -1457,6 +1655,28 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The file tab the content area is showing while the layout is NOT split.
+     *
+     * `panes` can legitimately be `[null]` in that state: normalization keeps
+     * one slot, but an unsplit layout displays `active.file`, not `panes[0]`.
+     * A drop that only read the pane slot therefore saw "empty pane" and
+     * replaced the content instead of splitting (the reported defect).
+     */
+    function displayedFileKey(tabs) {
+      if (tabs === null || tabs === undefined || typeof tabs !== "object") return null;
+      const active = tabs.active;
+      const key = active !== null && typeof active === "object" ? active.file : null;
+      if (typeof key !== "string" || key === "") return null;
+      const row = Array.isArray(tabs.instances)
+        ? tabs.instances.find((item) => item !== null && item !== undefined && item.key === key)
+        : undefined;
+      // The tree tab is the 文件 type's home, not a content viewer: a split
+      // never preserves it (the tree already renders beside the panes).
+      if (row === undefined || row === null || row.type !== "file" || row.kind === "tree") return null;
+      return key;
+    }
+
+    /**
      * Place a tab dropped INTO the content area.
      *
      * On the single visible pane a DIFFERENT tab SPLITS the area: the current
@@ -1465,13 +1685,34 @@ window.__ModuleLoader__.load({
      * drop could never create a split at all — `assignPane` on a one-entry list
      * just overwrote pane 0, so dragging a tab looked like it "only switched
      * tabs" (the reported defect).
+     *
+     * `options.visible` is the tab the caller saw on screen BEFORE a tree/path
+     * drag opened the dropped file (opening changes `active`), and
+     * `options.side === "left"` puts the new pane before the preserved one.
      */
-    function dropIntoPane(tabs, index, key) {
+    function dropIntoPane(tabs, index, key, options) {
       const current = Array.isArray(tabs.panes) ? tabs.panes : [];
       if (current.length <= 1) {
-        const occupant = current.length === 1 ? current[0] : null;
+        const slot = current.length === 1 ? current[0] : null;
+        // Prefer what the user SEES over an empty/stale single slot: in the
+        // unsplit layout the displayed tab lives in `active.file`. An explicit
+        // `visible: null` from the caller means "nothing was displayed"
+        // (e.g. the tree tab was active) and must NOT fall back to `active`,
+        // which a path drag has just switched to the dropped file.
+        const hasVisible =
+          options !== null &&
+          options !== undefined &&
+          typeof options === "object" &&
+          Object.prototype.hasOwnProperty.call(options, "visible");
+        const shown = hasVisible ? options.visible : displayedFileKey(tabs);
+        const occupant = shown !== null && shown !== undefined ? shown : slot;
         if (occupant === null || occupant === undefined || occupant === key) {
           return withPanes(tabs, [key], 0);
+        }
+        // Dropping on the LEFT edge puts the new pane first; the rest keeps
+        // the documented "current content left, dropped tab right" order.
+        if (options !== null && options !== undefined && options.side === "left") {
+          return withPanes(tabs, [key, occupant], 0);
         }
         return withPanes(tabs, [occupant, key], 1);
       }
@@ -2133,6 +2374,13 @@ window.__ModuleLoader__.load({
         ".wsr-setGroupHint{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary);margin:2px 0 4px}",
         ".wsr-setRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0;cursor:pointer}",
         ".wsr-setRow[data-disabled='true']{opacity:.5;cursor:default}",
+        ".wsr-setTortoise{margin:2px 0 6px;padding:2px 0 4px;border-top:.5px solid var(--dsw-alias-border-l1)}",
+        ".wsr-setToolBar{display:flex;align-items:center;gap:6px;padding:4px 0}",
+        ".wsr-setToolBar .wsr-setHint{flex:1}",
+        ".wsr-setLinkBtn{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-state-business-primary,#2563eb);font:inherit;font-size:11px;line-height:16px;padding:2px 4px;cursor:pointer}",
+        ".wsr-setLinkBtn:hover{text-decoration:underline}",
+        ".wsr-setDetails{margin:0}",
+        ".wsr-setSummary{cursor:pointer;user-select:none;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);padding:4px 0}",
         ".wsr-setText{display:flex;flex-direction:column;gap:2px;min-width:0}",
         ".wsr-setTitle{font-size:12px;line-height:16px}",
         ".wsr-setHint{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary)}",
@@ -2308,6 +2556,9 @@ window.__ModuleLoader__.load({
         ".wsr-menuRow{display:block;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;text-align:left;padding:6px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;box-sizing:border-box}",
         ".wsr-menuRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-menuRow:disabled{opacity:.5;cursor:default}",
+        ".wsr-menuParent{display:flex;align-items:center;justify-content:space-between;gap:8px}",
+        ".wsr-menuParent[aria-expanded='true']{background:var(--dsw-alias-interactive-bg-hover)}",
+        ".wsr-menuArrow{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-menuDanger{color:var(--dsw-alias-label-danger,#dc2626)}",
         ".wsr-menuSep{height:.5px;background:var(--dsw-alias-border-l2);margin:4px 0}",
         ".wsr-bottomBar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-top:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
@@ -3170,6 +3421,319 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * TortoiseSVN / TortoiseGit context menus                            *
+     *                                                                     *
+     * The native clients are optional and Windows-only; the host probes   *
+     * the registry once and exposes what it found. The tree below mirrors *
+     * the Tortoise Explorer submenu and only contains commands launchable *
+     * from a single path. `filesOnly` items are dropped for directories.  *
+     * Keep ids in sync with TORTOISE_TOOLS in index.js.                   *
+     * ------------------------------------------------------------------ */
+
+    const TORTOISE_MENU = {
+      svn: [
+        { id: "update", zh: "更新", en: "Update" },
+        { id: "commit", zh: "提交…", en: "Commit…" },
+        { id: "sep1", separator: true },
+        {
+          id: "history",
+          zh: "历史",
+          en: "History",
+          children: [
+            { id: "log", zh: "显示日志", en: "Show log" },
+            { id: "repobrowser", zh: "版本库浏览器", en: "Repo-browser" },
+            { id: "revisiongraph", zh: "版本图", en: "Revision graph" },
+            { id: "repostatus", zh: "检查修改", en: "Check for modifications" },
+            { id: "blame", zh: "追溯", en: "Blame", filesOnly: true },
+          ],
+        },
+        {
+          id: "changes",
+          zh: "改动",
+          en: "Changes",
+          children: [
+            { id: "diff", zh: "比较差异", en: "Diff" },
+            { id: "prevdiff", zh: "与前一版本比较", en: "Diff with previous version", filesOnly: true },
+            { id: "revert", zh: "还原…", en: "Revert…" },
+            { id: "cleanup", zh: "清理…", en: "Clean up…" },
+            { id: "resolve", zh: "解决冲突", en: "Resolve" },
+            { id: "add", zh: "添加…", en: "Add…" },
+          ],
+        },
+        {
+          id: "branch",
+          zh: "分支 / 合并",
+          en: "Branch / Merge",
+          children: [
+            { id: "copy", zh: "分支/标记…", en: "Branch/tag…" },
+            { id: "switch", zh: "切换…", en: "Switch…" },
+            { id: "merge", zh: "合并…", en: "Merge…" },
+            { id: "mergeall", zh: "合并全部…", en: "Merge all…" },
+            { id: "relocate", zh: "重定位…", en: "Relocate…" },
+          ],
+        },
+        {
+          id: "patch",
+          zh: "补丁",
+          en: "Patch",
+          children: [{ id: "createpatch", zh: "创建补丁…", en: "Create patch…" }],
+        },
+        {
+          id: "repo",
+          zh: "仓库",
+          en: "Repository",
+          children: [
+            { id: "import", zh: "导入…", en: "Import…" },
+            { id: "export", zh: "导出…", en: "Export…" },
+          ],
+        },
+        { id: "sep2", separator: true },
+        {
+          id: "tools",
+          zh: "TortoiseSVN",
+          en: "TortoiseSVN",
+          children: [
+            { id: "settings", zh: "设置", en: "Settings" },
+            { id: "help", zh: "帮助", en: "Help" },
+            { id: "about", zh: "关于", en: "About" },
+          ],
+        },
+      ],
+      git: [
+        { id: "commit", zh: "提交…", en: "Commit…" },
+        { id: "sync", zh: "同步…", en: "Sync…" },
+        { id: "pull", zh: "拉取…", en: "Pull…" },
+        { id: "push", zh: "推送…", en: "Push…" },
+        { id: "fetch", zh: "获取…", en: "Fetch…" },
+        { id: "sep1", separator: true },
+        {
+          id: "history",
+          zh: "历史",
+          en: "History",
+          children: [
+            { id: "log", zh: "显示日志", en: "Show log" },
+            { id: "reflog", zh: "显示引用日志", en: "Show Reflog" },
+            { id: "refbrowse", zh: "浏览引用", en: "Browse References" },
+            { id: "revisiongraph", zh: "版本图", en: "Revision graph" },
+            { id: "repobrowser", zh: "版本库浏览器", en: "Repo-browser" },
+            { id: "blame", zh: "追溯", en: "Blame", filesOnly: true },
+          ],
+        },
+        {
+          id: "changes",
+          zh: "改动",
+          en: "Changes",
+          children: [
+            { id: "diff", zh: "比较差异", en: "Diff" },
+            { id: "prevdiff", zh: "与前一版本比较", en: "Diff with previous version", filesOnly: true },
+            { id: "repostatus", zh: "检查修改", en: "Check for modifications" },
+            { id: "revert", zh: "还原…", en: "Revert…" },
+            { id: "cleanup", zh: "清理…", en: "Clean up…" },
+            { id: "resolve", zh: "解决冲突", en: "Resolve" },
+            { id: "add", zh: "添加…", en: "Add…" },
+          ],
+        },
+        {
+          id: "branchGroup",
+          zh: "分支 / 合并",
+          en: "Branch / Merge",
+          children: [
+            { id: "switch", zh: "切换/检出…", en: "Switch/Checkout…" },
+            { id: "merge", zh: "合并…", en: "Merge…" },
+            { id: "rebase", zh: "变基…", en: "Rebase…" },
+            { id: "branch", zh: "创建分支…", en: "Create Branch…" },
+            { id: "tag", zh: "创建标记…", en: "Create Tag…" },
+          ],
+        },
+        {
+          id: "stash",
+          zh: "贮藏",
+          en: "Stash",
+          children: [
+            { id: "stashsave", zh: "贮藏改动", en: "Stash changes" },
+            { id: "stashapply", zh: "应用贮藏", en: "Stash Apply" },
+            { id: "stashpop", zh: "弹出贮藏", en: "Stash Pop" },
+            { id: "stashlist", zh: "贮藏列表", en: "Stash List" },
+          ],
+        },
+        {
+          id: "patch",
+          zh: "补丁",
+          en: "Patch",
+          children: [
+            { id: "formatpatch", zh: "创建补丁序列…", en: "Create Patch Serial…" },
+            { id: "importpatch", zh: "应用补丁序列…", en: "Apply Patch Serial…", filesOnly: true },
+          ],
+        },
+        {
+          id: "submodule",
+          zh: "子模块",
+          en: "Submodule",
+          children: [
+            { id: "subadd", zh: "添加子模块…", en: "Submodule Add…" },
+            { id: "subupdate", zh: "更新子模块…", en: "Submodule Update…" },
+            { id: "subsync", zh: "同步子模块", en: "Submodule Sync" },
+          ],
+        },
+        {
+          id: "repo",
+          zh: "仓库",
+          en: "Repository",
+          children: [{ id: "export", zh: "导出…", en: "Export…" }],
+        },
+        { id: "sep2", separator: true },
+        {
+          id: "tools",
+          zh: "TortoiseGit",
+          en: "TortoiseGit",
+          children: [
+            { id: "settings", zh: "设置", en: "Settings" },
+            { id: "help", zh: "帮助", en: "Help" },
+            { id: "about", zh: "关于", en: "About" },
+          ],
+        },
+      ],
+    };
+
+    const vcsToolsSource = createSource({ loaded: false, svn: null, git: null });
+    let vcsToolsLoading = null;
+
+    /** Host-probed Tortoise availability + the command ids it accepts. */
+    function loadVcsTools() {
+      if (vcsToolsLoading !== null) return vcsToolsLoading;
+      vcsToolsLoading = fetch("/workspace-region/vcs/tools", { credentials: "same-origin" })
+        .then((response) => response.json())
+        .then((payload) => {
+          if (!payload || payload.ok !== true) throw new Error("vcs tools request failed");
+          const one = (raw) => ({
+            available: raw !== null && typeof raw === "object" && raw.available === true,
+            commands: raw !== null && typeof raw === "object" && Array.isArray(raw.commands) ? raw.commands : [],
+          });
+          vcsToolsSource.set({ loaded: true, svn: one(payload.svn), git: one(payload.git) });
+        })
+        .catch(() => {
+          vcsToolsLoading = null;
+          vcsToolsSource.set({ loaded: false, svn: null, git: null });
+        });
+      return vcsToolsLoading;
+    }
+
+    function trimTortoiseSeparators(nodes) {
+      const out = [];
+      for (const node of nodes) {
+        if (node.separator === true) {
+          if (out.length === 0 || out[out.length - 1].separator === true) continue;
+          out.push(node);
+          continue;
+        }
+        out.push(node);
+      }
+      while (out.length > 0 && out[out.length - 1].separator === true) out.pop();
+      return out;
+    }
+
+    /** Filter a catalog level by directory-ness, the host allowlist and user prefs. */
+    function filterTortoiseNodes(nodes, isDir, allowed, hidden) {
+      const out = [];
+      for (const node of nodes) {
+        if (node.separator === true) {
+          out.push(node);
+          continue;
+        }
+        if (Array.isArray(node.children)) {
+          const children = filterTortoiseNodes(node.children, isDir, allowed, hidden);
+          if (children.some((child) => child.separator !== true)) {
+            out.push({ ...node, children });
+          }
+          continue;
+        }
+        if (node.filesOnly === true && isDir) continue;
+        if (!allowed.has(node.id) || hidden.has(node.id)) continue;
+        out.push(node);
+      }
+      return trimTortoiseSeparators(out);
+    }
+
+    /** Turn filtered catalog nodes into WsrMenu items (localized, prefixed ids). */
+    function tortoiseMenuItems(nodes, tool, t) {
+      return nodes.map((node) => {
+        const id = `tortoise:${tool}:${node.id}`;
+        if (node.separator === true) return { id: id, separator: true };
+        const item = {
+          id: id,
+          label: localized(t, `tortoise.${tool}.${node.id}`, node.zh, node.en),
+        };
+        if (Array.isArray(node.children)) item.children = tortoiseMenuItems(node.children, tool, t);
+        return item;
+      });
+    }
+
+    /**
+     * The fixed Tortoise tool entries for one context menu. They exist for
+     * installed tools whenever the workspace is a VCS working copy; the entry
+     * whose VCS does not match the workspace is disabled instead of hidden.
+     */
+    function tortoiseMenuEntries(t, gitFeed, tools, tortoisePrefs, isDir) {
+      if (tortoisePrefs === null || tortoisePrefs === undefined || tortoisePrefs.enabled === false) return [];
+      if (tools === null || tools === undefined || tools.loaded !== true) return [];
+      const status = gitFeed === null || gitFeed === undefined ? null : gitFeed.status;
+      if (status === null || status === undefined) return [];
+      const vcs =
+        status.vcs === "svn" || status.isSvn === true
+          ? "svn"
+          : status.vcs === "git" || status.isRepo === true
+            ? "git"
+            : null;
+      if (vcs === null) return [];
+      const entries = [];
+      for (const tool of ["svn", "git"]) {
+        const capability = tools[tool];
+        if (capability === null || capability === undefined || capability.available !== true) continue;
+        const allowed = new Set(Array.isArray(capability.commands) ? capability.commands : []);
+        const hiddenRaw = tortoisePrefs.hidden && Array.isArray(tortoisePrefs.hidden[tool]) ? tortoisePrefs.hidden[tool] : [];
+        const nodes = filterTortoiseNodes(TORTOISE_MENU[tool], isDir === true, allowed, new Set(hiddenRaw));
+        const children = tortoiseMenuItems(nodes, tool, t);
+        if (children.length === 0) continue;
+        const matches = vcs === tool;
+        const toolName = tool === "svn" ? "TortoiseSVN" : "TortoiseGit";
+        entries.push({
+          id: `tortoise:${tool}`,
+          label: toolName,
+          children: children,
+          disabled: !matches,
+          title: matches
+            ? undefined
+            : formatTemplate(
+                localized(t, "tortoise.wrongVcs", "当前工作区不是 {tool} 工作副本", "This workspace is not a {tool} working copy"),
+                { tool: toolName },
+              ),
+        });
+      }
+      return entries;
+    }
+
+    /** POST one `/command` to the host's Tortoise launcher. */
+    async function launchTortoise(sessionId, tool, command, path) {
+      const response = await fetch("/workspace-region/vcs/launch", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ sessionId: sessionId, tool: tool, command: command, path: path }),
+      });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (_unavailable) {
+        throw new Error("server returned a non-JSON response");
+      }
+      if (!response.ok || payload.ok !== true) {
+        const message = payload && payload.error && payload.error.message ? payload.error.message : `request failed (${response.status})`;
+        throw new Error(message);
+      }
+      return payload;
+    }
+
+    /* ------------------------------------------------------------------ *
      * Components: header                                                    *
      * ------------------------------------------------------------------ */
 
@@ -3314,6 +3878,8 @@ window.__ModuleLoader__.load({
     function InstanceBar(props) {
       const tabs = useSource(null, tabsSource, (value) => value);
       const dirtyMap = useSource(null, editorDirtySource, (value) => value);
+      const gitFeed = useSource(null, gitSource, (value) => value);
+      const vcsTools = useSource(null, vcsToolsSource, (value) => value);
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const [dropdown, setDropdown] = useState(false);
       const [dragKey, setDragKey] = useState(null);
@@ -3384,6 +3950,17 @@ window.__ModuleLoader__.load({
           items.push({ id: "reveal", label: localized(t, "tab.reveal", "在文件管理器中显示", "Reveal in file manager") });
           items.push({ id: "view-changes", label: localized(t, "tab.viewChanges", "查看改动", "View changes") });
           items.push({ id: "split-open", label: localized(t, "tab.splitOpen", "并排显示此文件", "Split this file") });
+          // Same fixed tool entries as the tree menu. A tab outside the
+          // workspace has no containing path the host would accept.
+          const eligible =
+            row.type === "file" && row.kind !== "tree" && row.external !== true && typeof row.path === "string" && row.path !== "";
+          if (eligible) {
+            const tortoise = tortoiseMenuEntries(t, gitFeed, vcsTools, props.tortoise, false);
+            if (tortoise.length > 0) {
+              items.push({ id: "sepTortoise", separator: true });
+              for (const entry of tortoise) items.push(entry);
+            }
+          }
         }
         items.push({ id: "sep", separator: true });
         items.push({ id: "close", label: localized(t, "tab.close", "关闭", "Close") });
@@ -3391,6 +3968,30 @@ window.__ModuleLoader__.load({
         items.push({ id: "close-right", label: localized(t, "tab.closeRight", "关闭右侧", "Close to the right") });
         items.push({ id: "close-all", label: localized(t, "tab.closeAll", "关闭全部", "Close all") });
         return items;
+      };
+
+      const runTortoise = async (tool, command, path) => {
+        const sessionId = props.sessionId;
+        if (sessionId === null || sessionId === undefined) {
+          if (typeof props.notify === "function") {
+            props.notify("error", localized(t, "tortoise.noSession", "当前会话不可用。", "The current session is unavailable."));
+          }
+          return;
+        }
+        try {
+          await launchTortoise(sessionId, tool, command, path);
+          if (typeof props.onVcsChanged === "function") props.onVcsChanged();
+        } catch (error) {
+          if (typeof props.notify === "function") {
+            props.notify(
+              "error",
+              formatTemplate(
+                localized(t, "tortoise.failed", "无法启动 {tool}：{message}", "Could not start {tool}: {message}"),
+                { tool: tool === "svn" ? "TortoiseSVN" : "TortoiseGit", message: errorMessage(error) },
+              ),
+            );
+          }
+        }
       };
 
       const onTabMenuSelect = (id) => {
@@ -3405,6 +4006,11 @@ window.__ModuleLoader__.load({
         if (row === undefined) return;
         const path = row.path || "";
         const absolute = path === "" ? props.workspacePath : `${props.workspacePath}/${path}`;
+        if (id.startsWith("tortoise:")) {
+          const parts = id.split(":");
+          if (parts.length === 3) void runTortoise(parts[1], parts[2], path);
+          return;
+        }
         if (id === "duplicate") {
           if (typeof props.onDuplicate === "function") props.onDuplicate(key);
           return;
@@ -3634,11 +4240,19 @@ window.__ModuleLoader__.load({
      * The row/selection context menu. `position: fixed` + a high z-index draws
      * above the panel's overflow clip without a portal (ReactDOM is not a
      * dependency of this plugin). Dismissal: outside mousedown, Escape.
+     *
+     * An item may carry `children`; such a row opens a nested menu anchored to
+     * its right edge (flipped left when the viewport is narrow). Leaf items
+     * still call `onSelect(id)` and the owning component closes the whole tree.
      */
     function WsrMenu(props) {
       const open = props.open === true;
+      const [submenu, setSubmenu] = useState(null); // { id, x, y }
       useEffect(() => {
-        if (!open) return;
+        if (!open) {
+          if (submenu !== null) setSubmenu(null);
+          return undefined;
+        }
         const onDown = (event) => {
           const target = event.target;
           if (target && typeof target.closest === "function" && target.closest(".wsr-menu")) return;
@@ -3656,31 +4270,116 @@ window.__ModuleLoader__.load({
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [open]);
       if (!open) return null;
+      const items = Array.isArray(props.items) ? props.items : [];
       const viewportWidth = typeof window.innerWidth === "number" ? window.innerWidth : 800;
       const viewportHeight = typeof window.innerHeight === "number" ? window.innerHeight : 600;
       const width = 190;
-      const height = Math.min(viewportHeight - 8, props.items.length * 28 + 12);
+      const estimatedHeight = items.length * 28 + 12;
+      const height = Math.min(viewportHeight - 8, estimatedHeight);
       const left = Math.max(4, Math.min(props.x, viewportWidth - width - 4));
       const top = Math.max(4, Math.min(props.y, viewportHeight - height - 4));
+      // A menu that opens submenus must not clip them: only a leaf menu gets a
+      // scroll box when the viewport is too short for its items.
+      const hasChildren = items.some((item) => Array.isArray(item.children) && item.children.length > 0);
+      const scrollable = !hasChildren && height < estimatedHeight;
+      const openSubmenu = (item, element) => {
+        const rect =
+          element && typeof element.getBoundingClientRect === "function" ? element.getBoundingClientRect() : null;
+        const anchorLeft = rect === null ? 4 : rect.right;
+        const anchorTop = rect === null ? 4 : rect.top;
+        // Keep the whole chain on one side: a submenu opened left continues
+        // left, so nested groups never flip back over the trigger menu.
+        const flipLeft = props.side === "left" || anchorLeft + width + 8 > viewportWidth;
+        const subLeft = flipLeft ? (rect === null ? 4 : rect.left) - width - 2 : anchorLeft + 2;
+        setSubmenu({
+          id: item.id,
+          x: Math.max(4, subLeft),
+          y: Math.max(4, anchorTop - 4),
+          side: flipLeft ? "left" : "right",
+        });
+      };
       return h(
         "div",
-        { className: "wsr-menu", role: "menu", style: { left: `${left}px`, top: `${top}px`, width: `${width}px` } },
-        props.items.map((item) =>
-          item.separator === true
-            ? h("div", { key: item.id, className: "wsr-menuSep" })
-            : h(
-                "button",
-                {
-                  key: item.id,
-                  type: "button",
-                  role: "menuitem",
-                  className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : ""),
-                  disabled: item.disabled === true,
-                  onClick: () => props.onSelect(item.id),
+        {
+          className: "wsr-menu",
+          role: "menu",
+          style: {
+            left: `${left}px`,
+            top: `${top}px`,
+            width: `${width}px`,
+            maxHeight: scrollable ? `${height}px` : undefined,
+            overflowY: scrollable ? "auto" : undefined,
+          },
+        },
+        items.map((item) => {
+          if (item.separator === true) {
+            return h("div", { key: item.id, className: "wsr-menuSep" });
+          }
+          const children = Array.isArray(item.children) ? item.children : null;
+          if (children === null || children.length === 0) {
+            return h(
+              "button",
+              {
+                key: item.id,
+                type: "button",
+                role: "menuitem",
+                className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : ""),
+                disabled: item.disabled === true,
+                title: item.title,
+                onMouseEnter: () => {
+                  if (submenu !== null) setSubmenu(null);
                 },
-                item.label,
-              ),
-        ),
+                onClick: () => props.onSelect(item.id),
+              },
+              item.label,
+            );
+          }
+          const expanded = submenu !== null && submenu.id === item.id;
+          return h(
+            "div",
+            {
+              key: item.id,
+              className: "wsr-menuItem",
+              onMouseEnter: (event) => {
+                if (item.disabled === true) return;
+                openSubmenu(item, event.currentTarget);
+              },
+            },
+            h(
+              "button",
+              {
+                type: "button",
+                role: "menuitem",
+                className: "wsr-menuRow wsr-menuParent" + (item.danger === true ? " wsr-menuDanger" : ""),
+                disabled: item.disabled === true,
+                title: item.title,
+                "aria-haspopup": "menu",
+                "aria-expanded": expanded,
+                onClick: (event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (item.disabled === true) return;
+                  // Hover already opens it; a click must not toggle it shut
+                  // (moving the pointer onto the row fires mouseenter first).
+                  openSubmenu(item, event.currentTarget);
+                },
+              },
+              item.label,
+              h("span", { className: "wsr-menuArrow", "aria-hidden": true }, "\u25B8"),
+            ),
+            expanded
+              ? h(WsrMenu, {
+                  open: true,
+                  x: submenu.x,
+                  y: submenu.y,
+                  side: submenu.side,
+                  items: children,
+                  onClose: () => setSubmenu(null),
+                  onSelect: props.onSelect,
+                })
+              : null,
+          );
+        }),
       );
     }
 
@@ -6075,6 +6774,8 @@ window.__ModuleLoader__.load({
       const tabs = useSource(null, tabsSource, (value) => value);
       const region = useSource(null, regionSource, (value) => value);
       const prefs = useSource(null, prefsSource, (value) => value);
+      const gitFeed = useSource(null, gitSource, (value) => value);
+      const vcsTools = useSource(null, vcsToolsSource, (value) => value);
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const carrier = carrierSessionId(region);
       const activeKey = tabs.active.file;
@@ -6488,12 +7189,40 @@ window.__ModuleLoader__.load({
         if (!isDir) {
           items.push({ id: "view-changes", label: localized(t, "file.viewChanges", "查看改动", "View changes") });
         }
+        // TortoiseSVN / TortoiseGit: fixed tool entries with the native command
+        // tree. Only installed tools appear; a tool whose VCS does not match
+        // this workspace is disabled instead of removed.
+        const tortoise = tortoiseMenuEntries(t, gitFeed, vcsTools, prefs.tortoise, isDir);
+        if (tortoise.length > 0) {
+          items.push({ id: "sepTortoise", separator: true });
+          for (const entry of tortoise) items.push(entry);
+        }
         if (menu.path !== "") {
           items.push({ id: "sep2", separator: true });
           items.push({ id: "rename", label: localized(t, "file.rename", "重命名", "Rename") });
           items.push({ id: "delete", label: localized(t, "file.remove", "删除", "Delete"), danger: true });
         }
         return items;
+      };
+
+      /** Launch one Tortoise dialog for this menu's target and refresh badges. */
+      const runTortoise = async (tool, command, path) => {
+        if (carrier === null || carrier === undefined) {
+          flash("error", localized(t, "tortoise.noSession", "当前会话不可用。", "The current session is unavailable."));
+          return;
+        }
+        try {
+          await launchTortoise(carrier, tool, command, path);
+          reloadGit(props.ctx, carrier);
+        } catch (error) {
+          flash(
+            "error",
+            formatTemplate(
+              localized(t, "tortoise.failed", "无法启动 {tool}：{message}", "Could not start {tool}: {message}"),
+              { tool: tool === "svn" ? "TortoiseSVN" : "TortoiseGit", message: errorMessage(error) },
+            ),
+          );
+        }
       };
 
       const onMenuSelect = (id) => {
@@ -6510,6 +7239,11 @@ window.__ModuleLoader__.load({
             setExpanded([...treeValue().expanded, dir]);
           }
         };
+        if (id.startsWith("tortoise:")) {
+          const parts = id.split(":");
+          if (parts.length === 3) void runTortoise(parts[1], parts[2], path);
+          return;
+        }
         if (id === "open") {
           if (isDir) {
             ensureDirOpen(path);
@@ -7460,10 +8194,12 @@ window.__ModuleLoader__.load({
           if (typeof text === "string" && text !== "") raw = text.trim();
         }
         if (raw === null || raw === "") return null;
-        // An OS file drag arrives as a file: URI, which this reader cannot
-        // resolve; ignoring it is better than minting a tab that cannot
-        // open. Library drags are the supported path.
-        if (raw.startsWith("file:")) return null;
+        // An OS file drag arrives as a `file://` URI, which this reader
+        // cannot resolve; ignoring it is better than minting a tab that
+        // cannot open. Internal file-tab keys are `file:<path>` (single
+        // colon, no slashes) — a prefix check on `file:` also rejected every
+        // file-tab drag, so dragging a tab into the content area did nothing.
+        if (/^file:\/\//i.test(raw)) return null;
         const current = tabsSource.getSnapshot();
         if (current.instances.some((row) => row.key === raw)) return { tabs: current, key: raw };
         const next = openFileInstance(current, raw);
@@ -7471,13 +8207,36 @@ window.__ModuleLoader__.load({
         if (opened === undefined) return null;
         return { tabs: next, key: opened.key };
       };
-      const handleDrop = (dataTransfer, index) => {
+      const handleDrop = (dataTransfer, index, side) => {
         if (dataTransfer === null || dataTransfer === undefined) return;
+        // Capture what is on screen BEFORE a path drag opens its instance:
+        // opening sets `active` to the dropped file, which would hide the tab
+        // the split must preserve.
+        const visible = displayedFileKey(tabsSource.getSnapshot());
         const resolved = resolveDrop(dataTransfer);
         if (resolved === null) return;
         props.commitTabs(
-          dropIntoPane(activateInstance(resolved.tabs, resolved.key), index, resolved.key),
+          dropIntoPane(activateInstance(resolved.tabs, resolved.key), index, resolved.key, {
+            side: side,
+            visible: visible,
+          }),
         );
+      };
+      /**
+       * Which third of a drop zone the pointer is over. Only the UNSPLIT
+       * content pane uses it: dropping on the left edge creates the split on
+       * the left instead of always putting the new pane on the right.
+       */
+      const dropSideOf = (event) => {
+        const target = event !== null && event !== undefined ? event.currentTarget : null;
+        if (target === null || target === undefined || typeof target.getBoundingClientRect !== "function") return null;
+        if (typeof event.clientX !== "number") return null;
+        const rect = target.getBoundingClientRect();
+        if (rect === null || rect === undefined || !(rect.width > 0)) return null;
+        const ratio = (event.clientX - rect.left) / rect.width;
+        if (ratio < 0.3) return "left";
+        if (ratio > 0.7) return "right";
+        return null;
       };
       const viewerExtras = {};
       const hitKeyFor = (path, line) => `${fileInstanceKey(path)}#L${line}`;
@@ -7604,7 +8363,7 @@ window.__ModuleLoader__.load({
                   event.preventDefault();
                   event.stopPropagation();
                   setDropTarget(null);
-                  handleDrop(event.dataTransfer, 0);
+                  handleDrop(event.dataTransfer, 0, dropSideOf(event));
                 },
               },
               viewerFor(active, () => props.closeInstance(active.key), 0),
@@ -8524,10 +9283,19 @@ window.__ModuleLoader__.load({
       // change the hook count (React #310).
       const prefs = useSource(null, prefsSource, (value) => value);
       const carrier = carrierSessionId(region);
-      // Load the Git status when the workspace (or carrier) changes while shown.
+      // Load the Git status and Tortoise availability when the workspace (or
+      // carrier) changes while shown. Returning focus re-reads both: a Tortoise
+      // commit/revert happened outside DSH and its badges are now stale.
       useEffect(() => {
-        if (region.shown !== true) return;
+        if (region.shown !== true) return undefined;
         reloadGit(props.ctx, carrier);
+        loadVcsTools();
+        const onFocus = () => {
+          reloadGit(props.ctx, carrier);
+          if (vcsToolsSource.getSnapshot().loaded !== true) loadVcsTools();
+        };
+        window.addEventListener("focus", onFocus);
+        return () => window.removeEventListener("focus", onFocus);
       }, [region.workspaceId, region.shown, carrier]);
 
       // One snapshot per state change: the single artifact to read when the
@@ -8853,6 +9621,9 @@ window.__ModuleLoader__.load({
                 onOpenWith: openWithSystem,
                 onViewChanges: (path) => commit(openChangesInstance(tabs, path)),
                 notify,
+                tortoise: prefs.tortoise,
+                sessionId: carrier,
+                onVcsChanged: () => reloadGit(props.ctx, carrier),
               }),
               h("div", { className: "wsr-body" }, body),
               tabNotice !== null
@@ -8979,11 +9750,97 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** Every leaf command of one tool's catalog, in display order. */
+    function tortoiseLeaves(nodes) {
+      const out = [];
+      for (const node of nodes) {
+        if (node.separator === true) continue;
+        if (Array.isArray(node.children)) out.push(...tortoiseLeaves(node.children));
+        else out.push(node);
+      }
+      return out;
+    }
+
+    /**
+     * One tool's command visibility checklist. Hidden ids are subtractive, so
+     * a command added to the catalog in a later version starts visible.
+     */
+    function TortoiseCommandSettings(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const tool = props.tool;
+      const hidden = new Set(Array.isArray(props.hidden) ? props.hidden : []);
+      const nodes = TORTOISE_MENU[tool] || [];
+      const leaves = tortoiseLeaves(nodes);
+      const labelOf = (node) => localized(t, `tortoise.${tool}.${node.id}`, node.zh, node.en);
+      const toggle = (id, visible) => {
+        const next = new Set(hidden);
+        if (visible) next.delete(id);
+        else next.add(id);
+        props.onChange(Array.from(next));
+      };
+      const row = (node) =>
+        h(SettingsRow, {
+          key: node.id,
+          title: labelOf(node),
+          checked: !hidden.has(node.id),
+          onChange: (next) => toggle(node.id, next),
+        });
+      return h(
+        "div",
+        { className: "wsr-setTortoise" },
+        h(
+          "div",
+          { className: "wsr-setToolBar" },
+          h("span", { className: "wsr-setTitle" }, tool === "svn" ? "TortoiseSVN" : "TortoiseGit"),
+          props.installed === true
+            ? null
+            : h(
+                "span",
+                { className: "wsr-setHint" },
+                localized(t, "settings.tortoise.notInstalled", "未检测到安装", "Not installed"),
+              ),
+          h(
+            "button",
+            { type: "button", className: "wsr-setLinkBtn", onClick: () => props.onChange([]) },
+            localized(t, "settings.tortoise.all", "全选", "All"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-setLinkBtn",
+              onClick: () => props.onChange(leaves.map((node) => node.id)),
+            },
+            localized(t, "settings.tortoise.none", "全不选", "None"),
+          ),
+        ),
+        nodes
+          .filter((node) => node.separator !== true)
+          .map((node) => {
+            if (!Array.isArray(node.children)) return row(node);
+            return h(
+              "details",
+              { key: node.id, className: "wsr-setDetails" },
+              h("summary", { className: "wsr-setSummary" }, labelOf(node)),
+              node.children.filter((child) => child.separator !== true).map(row),
+            );
+          }),
+      );
+    }
+
     function SettingsSheet(props) {
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const prefs = props.prefs;
+      const vcsTools = useSource(null, vcsToolsSource, (value) => value);
       const set = (patch) => props.setPrefs(patch);
       const shown = visibleTypes(prefs);
+      const tortoiseInstalled = (tool) =>
+        vcsTools !== null &&
+        vcsTools !== undefined &&
+        vcsTools.loaded === true &&
+        vcsTools[tool] !== null &&
+        vcsTools[tool] !== undefined &&
+        vcsTools[tool].available === true;
       /** Toggle one type tab's visibility, refusing to hide the last one. */
       const toggleType = (type) => {
         const hidden = new Set(prefs.hiddenTypes);
@@ -9126,6 +9983,43 @@ window.__ModuleLoader__.load({
           ),
           checked: prefs.wrapLines !== false,
           onChange: (next) => set({ wrapLines: next }),
+        }),
+        // ---- TortoiseSVN / TortoiseGit --------------------------------
+        h(
+          "div",
+          { className: "wsr-setGroup" },
+          localized(t, "settings.groupTortoise", "Tortoise 右键菜单", "Tortoise context menu"),
+        ),
+        h(
+          "div",
+          { className: "wsr-setGroupHint" },
+          localized(
+            t,
+            "settings.tortoiseHint",
+            "工作区是 Git/SVN 仓库且本机安装了对应 Tortoise 时，文件树与文件页签的右键菜单出现工具子菜单。这里控制子菜单内的指令显隐；两个工具入口固定保留。",
+            "When the workspace is a Git/SVN working copy and the matching Tortoise client is installed, the file-tree and file-tab context menus gain its submenu. Choose which commands it contains; the two tool entries stay fixed.",
+          ),
+        ),
+        h(SettingsRow, {
+          title: localized(t, "settings.tortoiseEnable", "启用 Tortoise 子菜单", "Enable Tortoise submenus"),
+          checked: prefs.tortoise.enabled !== false,
+          onChange: (next) => set({ tortoise: { ...prefs.tortoise, enabled: next } }),
+        }),
+        h(TortoiseCommandSettings, {
+          t: t,
+          tool: "svn",
+          hidden: prefs.tortoise.hidden.svn,
+          installed: tortoiseInstalled("svn"),
+          onChange: (hidden) =>
+            set({ tortoise: { ...prefs.tortoise, hidden: { ...prefs.tortoise.hidden, svn: hidden } } }),
+        }),
+        h(TortoiseCommandSettings, {
+          t: t,
+          tool: "git",
+          hidden: prefs.tortoise.hidden.git,
+          installed: tortoiseInstalled("git"),
+          onChange: (hidden) =>
+            set({ tortoise: { ...prefs.tortoise, hidden: { ...prefs.tortoise.hidden, git: hidden } } }),
         }),
         // ---- shortcuts ------------------------------------------------
         h("div", { className: "wsr-setGroup" }, localized(t, "settings.groupShortcuts", "快捷键", "Shortcuts")),

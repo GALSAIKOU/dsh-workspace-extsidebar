@@ -89,7 +89,12 @@ const ctx = {
 const plugin = await import(pathToFileURL(path.join(pluginDir, "index.js")).href);
 plugin.apply(ctx);
 check("host plugin registers all routes without throwing", () => {
-  for (const route of ["/workspace-region/git", "/workspace-region/res", "/workspace-region/clientlog"]) {
+  for (const route of [
+    "/workspace-region/git",
+    "/workspace-region/vcs",
+    "/workspace-region/res",
+    "/workspace-region/clientlog",
+  ]) {
     if (!routes.has(route)) throw new Error(`missing route ${route}`);
   }
 });
@@ -200,6 +205,75 @@ check("non-repository workspace falls back to vcs:none", () => {
   const payload = JSON.parse(nonRepo.text);
   if (payload.vcs !== "none" || payload.entries.length !== 0) throw new Error(nonRepo.text);
 });
+
+/* ------------------------------------------------------------------ *
+ * Tortoise launcher (availability + validation; never spawns a GUI)  *
+ * ------------------------------------------------------------------ */
+
+workspaceRoot = plain;
+const toolsResponse = await call("/workspace-region/vcs", "GET", "/workspace-region/vcs/tools");
+check("vcs/tools reports Tortoise availability and command allowlists", () => {
+  const payload = JSON.parse(toolsResponse.text);
+  if (payload.ok !== true) throw new Error(toolsResponse.text);
+  for (const tool of ["svn", "git"]) {
+    const entry = payload[tool];
+    if (!entry || typeof entry.available !== "boolean" || !Array.isArray(entry.commands)) {
+      throw new Error(toolsResponse.text);
+    }
+    if (!entry.commands.includes("commit")) throw new Error(`${tool} allowlist lost commit: ${toolsResponse.text}`);
+  }
+});
+const toolPayload = JSON.parse(toolsResponse.text);
+const availableTool =
+  toolPayload.git && toolPayload.git.available === true
+    ? "git"
+    : toolPayload.svn && toolPayload.svn.available === true
+      ? "svn"
+      : null;
+
+const badTool = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/launch", {
+  sessionId: "s1",
+  tool: "hg",
+  command: "commit",
+  path: "note.txt",
+});
+check("vcs/launch rejects an unknown tool", () => {
+  if (badTool.code !== 400) throw new Error(badTool.text);
+});
+
+const badCommand = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/launch", {
+  sessionId: "s1",
+  tool: availableTool === null ? "git" : availableTool,
+  command: "rm -rf",
+  path: "note.txt",
+});
+check("vcs/launch rejects a command outside the allowlist", () => {
+  if (badCommand.code !== 400) throw new Error(badCommand.text);
+});
+
+if (availableTool === null) {
+  console.log("SKIP  vcs/launch path checks (no Tortoise client installed)");
+} else {
+  const escape = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/launch", {
+    sessionId: "s1",
+    tool: availableTool,
+    command: "commit",
+    path: "../escape.txt",
+  });
+  check("vcs/launch refuses a path outside the workspace", () => {
+    if (escape.code !== 403) throw new Error(escape.text);
+  });
+
+  const missing = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/launch", {
+    sessionId: "s1",
+    tool: availableTool,
+    command: "commit",
+    path: "missing.txt",
+  });
+  check("vcs/launch refuses a missing target before spawning", () => {
+    if (missing.code !== 404) throw new Error(missing.text);
+  });
+}
 
 /* ------------------------------------------------------------------ *
  * Content search (vendored ripgrep)                                  *

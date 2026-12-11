@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -257,6 +257,10 @@ let rendered = [];
 let failures = [];
 /** Hooks called directly by each component instance in the current render. */
 let hookCounts = new Map();
+/** When non-null, walk() records host handlers with the SAME hook path the
+ *  render uses. collectActions() follows a different (path-less) convention,
+ *  which collides for repeated same-named siblings such as WsrMenu. */
+let walkCollect = null;
 
 function walk(element, depth, treePath) {
   if (element === null || element === undefined || typeof element === "boolean") return;
@@ -296,6 +300,16 @@ function walk(element, depth, treePath) {
       hookPath = previousPath;
     }
     return;
+  }
+  if (walkCollect !== null && element.props) {
+    const props = element.props;
+    if (
+      typeof props.onClick === "function" ||
+      typeof props.onContextMenu === "function" ||
+      typeof props.onChange === "function"
+    ) {
+      walkCollect.push({ props: props });
+    }
   }
   if (type === React.Fragment || typeof type === "string" || type === undefined) {
     walk(element.props && element.props.children, depth + 1, treePath);
@@ -418,6 +432,22 @@ function click(predicate) {
     /* handler errors are the e2e suite's concern */
   }
   return true;
+}
+
+/**
+ * Render once and return host handlers recorded with walk()'s hook paths.
+ * Needed by components with repeated same-named siblings (WsrMenu), where
+ * collectActions()' path-less convention would merge their state.
+ */
+function walkActions() {
+  let collected = [];
+  walkCollect = collected;
+  try {
+    renderWithProps(ROOT_PROPS);
+  } finally {
+    walkCollect = null;
+  }
+  return collected;
 }
 
 /* ------------------------------------------------------------------ *
@@ -545,6 +575,8 @@ function resetState(regionOverrides, tabsOverrides) {
     },
     ...tabsOverrides,
   });
+  internals.gitSource.set({ loading: false, status: null, error: undefined });
+  internals.vcsToolsSource.set({ loaded: false, svn: null, git: null });
 }
 
 /** One scenario: apply a fixture, then render the whole column once. */
@@ -558,6 +590,7 @@ function base(regionOverrides, tabsOverrides) {
     autoEdit: false,
     autoSave: true,
     wrapLines: true,
+    tortoise: { enabled: true, hidden: { svn: [], git: [] } },
   });
   resetState(regionOverrides, tabsOverrides);
 }
@@ -1014,6 +1047,77 @@ try {
   const same = internals.dropIntoPane(single, 0, "f:a.md");
   if (same.panes.length !== 1) throw new Error("re-dropping the same tab split the area");
 
+  // 3b. The REAL unsplit state: normalization leaves `panes` as [null] while
+  //     the content area displays `active.file`. A drop must split around the
+  //     visible tab (the old helper treated the empty slot as "nothing open",
+  //     so dragging only switched tabs — the reported defect).
+  const visible = {
+    ...emptyTabs,
+    instances: [
+      { key: "f:a.md", type: "file", kind: "file", path: "a.md", name: "a.md" },
+      { key: "f:b.md", type: "file", kind: "file", path: "b.md", name: "b.md" },
+    ],
+    panes: [null],
+    paneCols: [],
+    activePane: 0,
+    active: { file: "f:a.md", changes: null, git: null, tasks: null, terminal: null },
+  };
+  const natural = internals.dropIntoPane(visible, 0, "f:b.md");
+  if (natural.panes.length !== 2) {
+    throw new Error(`natural single pane drop: panes=${JSON.stringify(natural.panes)} (expected a split)`);
+  }
+  if (natural.panes[0] !== "f:a.md" || natural.panes[1] !== "f:b.md") {
+    throw new Error(`natural single pane drop order: ${JSON.stringify(natural.panes)}`);
+  }
+  // 3c. A drop on the LEFT edge creates the new pane BEFORE the visible one.
+  const leftDrop = internals.dropIntoPane(visible, 0, "f:b.md", { side: "left" });
+  if (leftDrop.panes[0] !== "f:b.md" || leftDrop.panes[1] !== "f:a.md") {
+    throw new Error(`left-edge drop order: ${JSON.stringify(leftDrop.panes)}`);
+  }
+  if (leftDrop.activePane !== 0) throw new Error("left-edge drop: dropped pane not focused");
+
+  // 3d. The real component path: dropping on the UNSPLIT content pane must
+  //     preserve the tab captured before activation and honour the pointer
+  //     side (left third => new pane first). Keys use the REAL `file:` prefix:
+  //     the old `startsWith("file:")` OS-URI guard silently rejected every
+  //     file-tab drag (the reported defect; `f:` fixtures missed it).
+  base(undefined, {
+    instances: [
+      { key: "file:a.txt", type: "file", kind: "file", path: "a.txt", name: "a.txt" },
+      { key: "file:b.txt", type: "file", kind: "file", path: "b.txt", name: "b.txt" },
+    ],
+    panes: [null],
+    paneCols: [],
+    activePane: 0,
+    active: { file: "file:a.txt", changes: null, git: null, tasks: null, terminal: null },
+  });
+  render();
+  lastCommit = null;
+  const unsplitZone = collectActions().find(
+    (action) =>
+      typeof action.onDrop === "function" &&
+      String(action.props.className || "") === "wsr-filecontentPane" &&
+      action.props["data-pane-index"] === 0,
+  );
+  if (!unsplitZone) throw new Error("no unsplit content-pane drop zone found");
+  unsplitZone.onDrop({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    clientX: 5,
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 100 }) },
+    dataTransfer: {
+      getData: (type) => (type === "application/x-wsr-tab" ? "file:b.txt" : ""),
+      dropEffect: "move",
+    },
+  });
+  if (lastCommit === null) throw new Error("unsplit content drop did not commit");
+  if (!Array.isArray(lastCommit.panes) || lastCommit.panes.length !== 2) {
+    throw new Error(`unsplit content drop committed ${JSON.stringify(lastCommit.panes)} (expected 2 panes)`);
+  }
+  if (lastCommit.panes[0] !== "file:b.txt" || lastCommit.panes[1] !== "file:a.txt") {
+    throw new Error(`unsplit left drop order: ${JSON.stringify(lastCommit.panes)}`);
+  }
+
   // 4. On a real split, dropping replaces the target pane and keeps the widths.
   const real = { ...emptyTabs, panes: paneOf(["f:a.md", "f:b.md"]), paneCols: [0.3, 0.7], activePane: 0 };
   const replaced = internals.dropIntoPane(real, 0, "f:c.md");
@@ -1183,6 +1287,149 @@ try {
   console.log(`FAIL  row context menu :: ${error && error.message}`);
 }
 
+/* ------------------------------------------------------------------ *
+ * Tortoise submenus (tree rows and open-tab chips)                    *
+ * ------------------------------------------------------------------ */
+
+const menuLabels = () =>
+  walkActions()
+    .filter((action) => action.props && action.props.role === "menuitem")
+    .map((action) => (Array.isArray(action.props.children) ? action.props.children[0] : action.props.children));
+
+const menuParent = (label) =>
+  walkActions().find(
+    (action) =>
+      action.props &&
+      action.props.role === "menuitem" &&
+      Array.isArray(action.props.children) &&
+      action.props.children[0] === label,
+  );
+
+let tortoiseMenuOk = false;
+try {
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  internals.gitSource.set({
+    loading: false,
+    status: { isRepo: true, vcs: "git", entries: [] },
+    error: undefined,
+  });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: true, commands: ["commit"] },
+    git: { available: true, commands: ["commit", "sync", "pull", "push", "fetch", "log", "diff", "revert"] },
+  });
+  const row = walkActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!row) throw new Error("the file row has no context-menu handler");
+  row.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  if (!menuLabels().includes("TortoiseGit")) throw new Error("the tree menu is missing TortoiseGit");
+  if (!menuLabels().includes("TortoiseSVN")) throw new Error("the tree menu is missing TortoiseSVN");
+  const svnEntry = menuParent("TortoiseSVN");
+  if (!svnEntry || svnEntry.props.disabled !== true) throw new Error("TortoiseSVN is not disabled in a Git workspace");
+  const gitEntry = menuParent("TortoiseGit");
+  if (!gitEntry) throw new Error("the TortoiseGit entry was not collected");
+  gitEntry.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, right: 200, top: 30, bottom: 58 }) },
+  });
+  for (const label of ["提交…", "同步…", "拉取…", "推送…", "获取…"]) {
+    if (!menuLabels().includes(label)) throw new Error(`the TortoiseGit submenu is missing "${label}": ${JSON.stringify(menuLabels())}`);
+  }
+  // The catalog is a tree: History / Changes are nested groups.
+  const history = menuParent("历史");
+  if (!history) throw new Error("the TortoiseGit submenu is missing the History group");
+  history.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 210, right: 400, top: 60, bottom: 88 }) },
+  });
+  if (!menuLabels().includes("显示日志")) throw new Error("the History group did not reveal Show log");
+  const changes = menuParent("改动");
+  if (!changes) throw new Error("the TortoiseGit submenu is missing the Changes group");
+  changes.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 210, right: 400, top: 90, bottom: 118 }) },
+  });
+  for (const label of ["比较差异", "还原…"]) {
+    if (!menuLabels().includes(label)) throw new Error(`the Changes group is missing "${label}": ${JSON.stringify(menuLabels())}`);
+  }
+  // Hidden commands are subtractive and disappear without closing the menu.
+  internals.prefsSource.set({
+    ...internals.prefsSource.getSnapshot(),
+    tortoise: { enabled: true, hidden: { svn: [], git: ["diff"] } },
+  });
+  if (menuLabels().includes("比较差异")) throw new Error("a hidden Tortoise command is still rendered");
+
+  // A non-repository workspace has no tool entries at all.
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  internals.gitSource.set({ loading: false, status: { isRepo: false, vcs: "none", entries: [] }, error: undefined });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: false, commands: [] },
+    git: { available: true, commands: ["commit"] },
+  });
+  const plainRow = walkActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!plainRow) throw new Error("the non-repo file row has no context-menu handler");
+  plainRow.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  if (menuLabels().includes("TortoiseGit")) throw new Error("a non-repository workspace rendered a Tortoise entry");
+  tortoiseMenuOk = true;
+  console.log("PASS  Tortoise tool submenus gate on repo/tool, mirror commands, and honor hidden commands");
+} catch (error) {
+  console.log(`FAIL  Tortoise tree menu :: ${error && error.message}`);
+}
+
+let tortoiseTabOk = false;
+try {
+  base(undefined, { instances: [file("a.md")], active: activeFile("a.md") });
+  internals.gitSource.set({
+    loading: false,
+    status: { isRepo: true, vcs: "git", entries: [] },
+    error: undefined,
+  });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: false, commands: [] },
+    git: { available: true, commands: ["commit", "sync", "pull", "push", "fetch", "log", "diff", "revert"] },
+  });
+  const chip = walkActions().find(
+    (action) => action.props && action.props.role === "tab" && action.props.className === "wsr-inst",
+  );
+  if (!chip) throw new Error("the open file tab chip was not found");
+  chip.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  if (!menuLabels().includes("TortoiseGit")) throw new Error("the tab menu is missing TortoiseGit");
+  const gitEntry = menuParent("TortoiseGit");
+  if (!gitEntry) throw new Error("the tab's TortoiseGit entry was not collected");
+  gitEntry.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, right: 200, top: 30, bottom: 58 }) },
+  });
+  for (const label of ["提交…", "同步…", "拉取…", "推送…", "获取…"]) {
+    if (!menuLabels().includes(label)) throw new Error(`the tab's TortoiseGit submenu is missing "${label}": ${JSON.stringify(menuLabels())}`);
+  }
+  const changes = menuParent("改动");
+  if (!changes) throw new Error("the tab's TortoiseGit submenu is missing the Changes group");
+  changes.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 210, right: 400, top: 60, bottom: 88 }) },
+  });
+  for (const label of ["比较差异", "还原…"]) {
+    if (!menuLabels().includes(label)) throw new Error(`the tab's Changes group is missing "${label}": ${JSON.stringify(menuLabels())}`);
+  }
+  tortoiseTabOk = true;
+  console.log("PASS  open-file tab menus expose the same TortoiseGit command tree");
+} catch (error) {
+  console.log(`FAIL  Tortoise tab menu :: ${error && error.message}`);
+}
+
 // Closing the split must clear the panes, restore the stacked layout, and put
 // the file tree back in front; shrinking a split to one pane does the same to
 // the layout so it can never stay stranded in "side".
@@ -1231,7 +1478,9 @@ const total =
   (contentStreamOk ? 1 : 0) +
   (contentRunOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
-  (autoSaveOk ? 1 : 0);
-const expected = scenarios.length + 16;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}`);
+  (autoSaveOk ? 1 : 0) +
+  (tortoiseMenuOk ? 1 : 0) +
+  (tortoiseTabOk ? 1 : 0);
+const expected = scenarios.length + 18;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

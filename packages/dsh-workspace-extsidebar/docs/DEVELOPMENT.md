@@ -149,6 +149,31 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   逐路径包含检查。客户端工具条「打包下载」（选中 → 打包选中；未选中 → 打包整个工作区）。
 - 未做：blame 的 UI 接入（host `git/blame` 已实现）。
 
+### 2.8 TortoiseSVN / TortoiseGit 右键指令（vcs 路由）
+
+- 路由前缀：`/workspace-region/vcs`（Connection `requestRejection` 围栏，与其它路由一致）。
+- `GET /vcs/tools`：探测本机是否安装 Windows 外壳客户端。
+  - 探测顺序：注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（含 `WOW6432Node`）的
+    `ProcPath` / `Directory` → `%ProgramFiles%` / `%ProgramFiles(x86)%` 下
+    `<Tool>\bin\<ToolProc>.exe`。
+  - 返回 `{ok, platform, svn:{available, commands:[...]}, git:{...}}`；`commands` 是
+    Host 的命令白名单，客户端按它过滤菜单，避免两边目录漂移。
+  - 正向结果进程内缓存；未命中每次重探（运行中安装 Tortoise 无需重启 DSH）。
+- `POST /vcs/launch` `{sessionId, tool, command, path}`：
+  - `tool` ∈ `svn|git`，`command` 必须在该工具白名单内；
+  - `path` 经 `workspaceRootOf` + `containedPath` + 存在性检查，越界 403、缺失 404；
+  - `spawn(exe, ['/command:<cmd>', '/path:<abs>', '/closeonend:0'], {detached, stdio:'ignore'})`，
+    等 `spawn` 事件后 `unref`；不等待对话框返回。
+  - 错误码：`bad-request` / `outside-workspace` / `not-found` / `tool-unavailable`(409) /
+    `launch-failed`。
+- 客户端：`vcsToolsSource`（Host 探测结果）+ `loadVcsTools()`；`tortoiseMenuEntries()`
+  根据 `gitSource.status.vcs`、工具安装情况与 `prefs.tortoise` 生成固定工具入口；
+  `WsrMenu` 的 `children` 渲染二级/三级子菜单（`/command` 树）；叶子 id
+  `tortoise:<tool>:<command>` 派发到 `/vcs/launch`。
+- 显示规则：工作区是 VCS 工作副本时才出现入口；已安装但仓库类型不匹配的工具入口置灰；
+  两个工具入口固定保留，设置只控制子菜单内指令显隐（`prefs.tortoise.hidden`）。
+  非 Windows / 未安装时 `available:false`，客户端不显示入口。
+
 ## 3. 状态机与数据流
 ```
 adapter.current / workspaces.list / sessions.list
@@ -300,6 +325,19 @@ AbortController，卸载时取消。
   拖同一个页签落在自己那一格不拆。
   落在已有分屏的某一格则替换该格；落在边界外继续增长
   （`while (panes.length <= at) panes.push(null)`）。
+- **未分屏时 `panes` 是 `[null]`，不是 `[当前页签]`**：归一化只保留一个空槽，
+  内容区显示的是 `active.file`。`dropIntoPane` 必须把「屏幕上显示的页签」当作
+  被保留的一格（否则拖入不同页签只会替换内容，永远拆不开）。路径拖拽会在
+  `resolveDrop` 里把 `active` 切成被拖文件，因此 `handleDrop` 要在解析**之前**
+  捕获显示中的 key 并作为 `options.visible` 传入。
+- **左右落点**：未分屏时落在内容区左侧 30% → 新窗格在左（`[新, 原]`），
+  中间/右侧 → 新窗格在右（`[原, 新]`）。已分屏窗格内拖入仍按原契约**替换**该格，
+  不做左右插入。
+- **`file:` 前缀不是 OS URI**：内部文件页签 key 是 `file:<path>`（单冒号），
+  `resolveDrop` 若用 `raw.startsWith("file:")` 拒绝 OS 的 `file://` 拖拽，会把
+  **所有文件页签**一起拒掉（`tree` 页签 key 是 `"tree"`，所以只有树能拖）。
+  守卫必须写成 `/^file:\/\//i`。渲染冒烟 fixture 曾用 `f:` 前缀，绕过了这条；
+  回归用例已改用真实 `file:` key。
 - **空内容区必须接受拖放**：用户浏览文件树时活动页签就是 `tree`，
   此时内容区为空。任何 `active.kind === "tree" → return` 的守卫都会让拖动失效
   （旧代码有这道守卫）。`onDragOver` 必须 `preventDefault()`，否则浏览器拒绝投放。
