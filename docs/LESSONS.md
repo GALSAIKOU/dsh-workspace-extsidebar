@@ -135,6 +135,23 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 - 推送成功后用 `git status -sb` 确认 `main...origin/main` 且无 ahead/behind；
   不要以 `Everything up-to-date` 作为成功依据（失败时也可能打印）。
 
+## 第四栏宽度动画与槽位包装层（2026-12-11）
+
+- **现象**：切会话或开关右栏时，第四栏面板边界瞬跳，轨道和拖柄却在 300ms 缓动。
+- **根因**：`workspacebar` 的宽度是 JS 解算值（右栏先出价，第四栏只拿剩余），框架
+  只过渡 `grid-template-columns`；第四栏面板是固定 px 盒子，不跟轨道，所以右栏
+  track 一变，面板宽在同一帧跳到新值。
+- **做法**：fork 在 `[data-animating]` 时给第四栏占用者根节点加
+  `transition:width`（同 duration/easing），拖拽、右栏 fullscreen/instant、
+  `prefers-reduced-motion` 下关闭。稳态宽度不变，只影响动画。
+- **坑**：座位占用者外面有 `div[data-slot="workspacebar"]{display:contents}`，
+  `.dsh4col-workspacebarCol > *` 选中的是这层空壳，规则静默不生效。选择器要写成
+  `.dsh4col-workspacebarCol > [data-slot="workspacebar"] > *`。排查顺序：
+  style 标签里有没有规则 → `getComputedStyle(panel).transitionProperty` 是否
+  命中（`all 0s` = 没命中）→ 面板的祖先链。
+- **已知残留**：面板内部 520px 阈值读的是座位 `props.width`（最终解算值），
+  动画期间树/告警条会提前约 300ms 切换；要精确需按实测宽度或过渡结束再切。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入

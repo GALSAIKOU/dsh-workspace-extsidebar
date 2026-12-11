@@ -112,11 +112,19 @@ window.__ModuleLoader__.load({
       '.dsh4col-frame{position:relative;display:grid;grid-template-rows:minmax(0,1fr) auto;height:100%;box-sizing:border-box;overflow:hidden;background:var(--dsw-alias-bg-base)}',
       '.dsh4col-frame[data-animating]{transition:grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out)}',
       '.dsh4col-frame[data-dragging]{transition:none}',
+      /* The fourth column's occupant is sized from the solved track (unlike the
+         rightbar's fixed-width sliding panel). That track is re-solved whenever
+         the rightbar track flips, so ease the box too: without it the panel edge
+         jumps to the final width while the grid and the drag handle glide. The
+         slot wrapper is display:contents; the occupant root is its child. */
+      '.dsh4col-frame[data-animating] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *{transition:width var(--ds-transition-duration-slow) var(--ds-ease-in-out)}',
+      '.dsh4col-frame[data-dragging] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *{transition:none}',
+      '.dsh4col-frame[data-rightbar-fullscreen] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *,.dsh4col-frame[data-rightbar-instant] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *{transition:none}',
       '[data-windows-titlebar] .dsh4col-frame{--dsh-windows-content-radius:16px;box-sizing:border-box;padding-top:var(--dsh-windows-titlebar-height);background:var(--dsw-specific-sidebar-fill)}',
       '[data-windows-titlebar] .dsh4col-centerCol{background:var(--dsw-alias-bg-base);border-radius:var(--dsh-windows-content-radius) 0 0 0;corner-shape:round}',
       "[data-windows-titlebar] .dsh4col-frame::before{content:'';position:absolute;inset:0 0 auto;height:var(--dsh-windows-titlebar-height);background:var(--dsw-specific-sidebar-fill);-webkit-app-region:drag}",
       '[data-windows-titlebar] .dsh4col-sidebarCol{border-right:none}',
-      '@media (prefers-reduced-motion:reduce){.dsh4col-frame[data-animating]{transition:none}}',
+      '@media (prefers-reduced-motion:reduce){.dsh4col-frame[data-animating],.dsh4col-frame[data-animating] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *{transition:none}}',
       '.dsh4col-sidebarCol{grid-column:1;grid-row:1;min-width:0;overflow:hidden;background:var(--dsw-specific-sidebar-fill);border-right:0.5px solid var(--dsw-alias-border-l3)}',
       '.dsh4col-centerCol{grid-column:2;grid-row:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}',
       '.dsh4col-mainPanel{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}',

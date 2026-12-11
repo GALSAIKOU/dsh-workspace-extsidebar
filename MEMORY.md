@@ -15,7 +15,7 @@
 
 ## 仓库事实
 
-- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.2.2-rc.5.4col.1`（版本规则 `<宿主版本>.4col.N`）
+- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.2.2-rc.5.4col.2`（版本规则 `<宿主版本>.4col.N`）
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
 - Host 路由前缀：`/workspace-region/{bundle,fs,upload,git,vcs,archive,download,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md）

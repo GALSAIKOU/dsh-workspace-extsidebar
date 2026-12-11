@@ -24,6 +24,13 @@ layout region:
   `closeWorkspacebar()`, exposed on `ctx.layout` as the same three methods;
 - a third drag handle between the rightbar and workspace tracks
   (desktop `primary+alt` drag, rAF-throttled, pointer capture);
+- the workspace occupant's root box eases its `width` with the same
+  duration/easing as `grid-template-columns` while `data-animating` is set, so
+  the fourth column's panel edge, its drag handle and the grid keep one
+  boundary when the rightbar track flips; drags, rightbar
+  fullscreen/instant and `prefers-reduced-motion` stay instant (the occupant
+  root lives under the slot's `display:contents` wrapper, not directly under
+  the column);
 - CSS is hand-authored under a `dsh4col-` class namespace and injected once
   per materialization behind a `data-plugin-css` style tag.
 

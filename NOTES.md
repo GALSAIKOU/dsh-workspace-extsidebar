@@ -4,10 +4,11 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
+- [x] 2026-12-11 第四栏宽度随轨道缓动：会话切换 / 手动开关右栏时，第四栏面板不再瞬间跳到新解算宽度。fork 在 `[data-animating]` 时给 workspace 座位占用者根节点加 `width` 过渡（需穿透 `[data-slot="workspacebar"]` 的 `display:contents` 包装层），拖拽 / 右栏 fullscreen / instant / reduced-motion 关闭。全量门禁 6 步 + render-smoke 33/33；真机 CDP 采样 300→600 与 600→300 面板宽与列宽逐帧一致，拖拽无过渡、reduced-motion 瞬时；证据 `tmp/evidence/anim-*`。遗留：面板内部 520px 阈值读最终解算宽度，动画期间树/告警条约提前 300ms 切换（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 文件树显隐与内容分屏解耦：`withPanes` / 归一化不再把分屏强制成 `side`，`showSide` 只看树开关；工具栏开关只切树、保留窗格；搜索自动开树但不清分屏。render-smoke 33/33（新增「树隐藏时的分屏」），真机 CDP 验证拖拽后 `layout=stacked`、树保持隐藏且 2 窗格，开关两次仍 2 窗格，证据 `tmp/evidence/tree-split-decouple-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 Tortoise 子目录独立仓库识别：新增 `/workspace-region/vcs/repo`，从右键目标向上找最近 `.git`/`.svn`（工作区根/外层 checkout 回退）；树行与文件页签按目标仓库类型显示/置灰工具入口，根不是仓库也能识别子目录仓库。host-smoke 嵌套 git/SVN、render-smoke `tortoise-nested`、真机嵌套 SVN 页签均通过，证据 `tmp/evidence/tortoise-nested-*`
 - [x] 2026-12-11 布局入口单开关 + 搜索自动开树：删除布局菜单（关闭分屏/并排两项），改为一个带按下态（主题蓝）的开关，关闭时保留当前页签；文件页签下开启露出树、树页签下开启露出空白内容区；树关闭时用户搜索出结果自动切并排（无命中/完整路径/列宽 <520px 不触发）。顺带修复搜索计数读旧 `treeSource.search*` 导致从不显示。真机 CDP 复验 PASS，证据 `tmp/evidence/layout-switch-*`（见 `notes/dsh-extsidebar.md`）

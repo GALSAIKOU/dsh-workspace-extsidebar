@@ -283,7 +283,7 @@ dockkit 的拆分窗格（split pane）与浮动面板（float）都发生在 `r
 |---|---|---|
 | 0 | 本设计方案确认 | 用户确认 P1 路径与命名 |
 | 1 | 宿主侧 fork 落地机制验证 | ✅ 完成：禁用+插入自包含补丁（§3.1 头部证据链）；`defineStore` 走 shell 种子模块；install_bundle 本地目录链接 |
-| 2 | 布局 fork：四轨求解 + `workspacebar` 座 + store/actions + 手柄 + 响应式 + 快捷键 | ✅ 完成（`forks/dsh-client-ui-layout-4col`，v0.2.2-rc.5.4col.1）；四栏渲染/右栏回归/窄屏降级真机验证通过 |
+| 2 | 布局 fork：四轨求解 + `workspacebar` 座 + store/actions + 手柄 + 响应式 + 快捷键 | ✅ 完成（`forks/dsh-client-ui-layout-4col`，v0.2.2-rc.5.4col.2）；四栏渲染/右栏回归/窄屏降级真机验证通过 |
 | 3 | 插件骨架：包 manifest、patch、locale、icon、设置开关、存在性探测与降级、`sidebar.footer.action` 入口按钮（含铁轨图标态） | ✅ 完成（`packages/dsh-workspace-extsidebar`）；设置页/侧栏底/无 fork 降级真机验证通过 |
 | 4 | 插件内容：工作区信息卡 + 会话列表 + 打开/切换联动 | ✅ 完成（占位者让位语义 + 让步态 UI）；绑定语义验收（§4.3 第 2、3 条）通过 |
 | 5 | 持久化与宽度联动 | ✅ 完成（`dsh.workspace-region.v1.<workspaceId>` 键域；占位者从 `preference` prop 驱动落宽，toggle 时落 shown；求解值不落盘）；验收第 4 条通过（重开保持） |

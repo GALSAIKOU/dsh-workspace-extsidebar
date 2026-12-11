@@ -498,3 +498,69 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 - 收尾把 tabs/prefs 原文写回并重载（恢复 `layout=side`、单窗格、原页签）；关闭调试
   实例后按原参数重启，窗口恢复 950,428 1942×1243（虚拟坐标 633,285 1295×829），
   9222 无监听。
+
+##### 第四栏宽度随轨道缓动（2026-12-11，用户要求先试方案 A）
+
+现象（用户反馈）：从「右侧栏 + 第四栏同时打开」的会话切到「只有第四栏」的会话时，
+右侧栏动画生硬。
+
+分析：
+
+- 切会话那一帧，宿主 `dsh-client-ui-sidebar-right` 把旧会话的 `SessionView` 直接
+  `hidden`（`display:none`），右栏内容瞬断，没有它正常收起时的 300ms 滑出；
+  这一层在宿主包内，本仓不应改。
+- 框架只给 `grid-template-columns` 加过渡（`--ds-transition-duration-slow` =
+  0.3s，`--ds-ease-in-out` = `cubic-bezier(.4,0,.2,1)`）；右栏 track 收起时，
+  第四栏的 `width` 是 JS 解算值（`computeColumns` 先给右栏、工作区只拿剩余），
+  同一帧从 300 跳到 600，面板盒子没有过渡，于是边界瞬跳、还盖住正在收起的空槽。
+- 工作区拖柄的 `left` 本来就有过渡，面板边界却在跳，进一步放大不一致。
+
+实现（fork 侧，座位契约不变）：`forks/dsh-client-ui-layout-4col/lib/client.js`
+的 `cssText` 增加：
+
+```css
+.dsh4col-frame[data-animating] .dsh4col-workspacebarCol > [data-slot="workspacebar"] > *
+  { transition: width var(--ds-transition-duration-slow) var(--ds-ease-in-out) }
+```
+
+并对 `[data-dragging]`、`[data-rightbar-fullscreen]`、`[data-rightbar-instant]`、
+`prefers-reduced-motion:reduce` 关闭过渡。
+
+第一次实现用 `.dsh4col-workspacebarCol > *`，真机采样发现面板宽度仍瞬跳，
+`getComputedStyle(panel).transitionProperty` 是 `all 0s`：座位占用者外面还有一层
+`div[data-slot="workspacebar"]{display:contents}`，`> *` 选中的是这层空壳。改成
+穿透到 `[data-slot="workspacebar"] > *` 后命中。排查入口：先看 style 标签里规则
+是否存在，再看计算后的 `transitionProperty`，最后看祖先链。
+
+验证：
+
+- `node --check`、`check-static.ps1`（47 项）、`check-pii.ps1`（12 项）、
+  `render-smoke.mjs`（33/33）、`run-all.ps1 -WithInstallTempProfile`（6 步全过）。
+- 真机（临时 `--remote-debugging-port=9222`，窗口 1280×822 CSS，工作区
+  `E:\work\dsh-plugin`；会话 A `dsh-remote-web-ui…` 右栏开、文件页签，会话 B
+  `启动zcode` 右栏关；把右栏拖到 300px 后两栏同开）：
+  - A→B：面板 inline 宽度 300→600 的同一帧，计算宽度仍约 300；`data-animating`
+    为真时面板与 frame 各有 1 个 0.3s 过渡；逐帧采样 309.8→325.7→352.4→392.1→
+    437.2→477.2→508.7→532.5→…→600，面板宽与 workspace 列宽始终相等，右栏列
+    300→0 同步；约 331ms 结束。证据 `tmp/evidence/anim-switch2-probe.log`、
+    `anim-switch2-t080/t180/t300/after.png`。
+  - B→A：600→300 逐帧采样同样一致；开头约 217ms 无进展（切到重会话时主线程
+    被内容挂载阻塞，过渡在下一帧才开始），随后正常缓动。证据
+    `tmp/evidence/anim-reverse-probe.log`、`anim-reverse-t090/t200/after.png`。
+  - 手动关 / 开右栏（第四栏开着）：300↔600 同步缓动，证据
+    `tmp/evidence/anim-manual-close*.png/log`、`anim-manual-open*.png/log`。
+  - 拖动工作区拖柄：`data-dragging=true` 时 `transitionProperty` 为 `none`，
+    面板宽度逐帧跟随指针（600→595→590→585→580…），松手后恢复 600。证据
+    `tmp/evidence/anim-drag-probe.log`。
+  - `prefers-reduced-motion:reduce`：panel 与 frame 的 `transitionProperty` 均为
+    `none`，没有任何动画对象，开/关都是瞬时；证据
+    `tmp/evidence/anim-reduced-motion.txt`。
+- 遗留（真机可见，未在本轮处理）：面板内部「列宽 ≥520px 才并排显示文件树」读的是
+  `props.width`（最终解算值），动画期间会提前约 300ms 切换树/「窗口宽度不足」
+  告警条。证据 `anim-switch2-t080.png`（300→600 时树已提前出现）、
+  `anim-manual-open-t080.png`（600→300 时告警条已提前出现）。若要精确，需按
+  实测宽度或等过渡结束再切，未推进。
+- 收尾：右栏收起（`dsh.sidebar-right.v1.session-4f2b…` 的 `expanded=false`，
+  tabs=files），工作区偏好恢复 `width=600`/`shown=true`/原页签，会话回到
+  `dsh-remote-web-ui…`；关闭调试实例后按原参数（无端口）重启，窗口恢复
+  950,428 1942×1243，9222 无监听。
