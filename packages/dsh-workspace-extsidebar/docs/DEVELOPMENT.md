@@ -159,6 +159,13 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   - 返回 `{ok, platform, svn:{available, commands:[...]}, git:{...}}`；`commands` 是
     Host 的命令白名单，客户端按它过滤菜单，避免两边目录漂移。
   - 正向结果进程内缓存；未命中每次重探（运行中安装 Tortoise 无需重启 DSH）。
+- `POST /vcs/repo` `{sessionId, path}`：返回目标所属的**最近**仓库
+  `{vcs:'git'|'svn'|'none', root}`。
+  - 从目标路径（文件取父目录）向上走到工作区根，逐级检查 `.git` / `.svn` 标记；
+    最近的标记胜出，所以子目录里的独立仓库优先于外层仓库。
+  - 工作区内没有标记时回退 `git rev-parse --show-toplevel` / `svn info --show-item
+    wc-root`（工作区本身可能位于更大的 checkout 内）。
+  - `path` 同样经 `workspaceRootOf` + `containedPath` 检查；缺失 404、越界 403。
 - `POST /vcs/launch` `{sessionId, tool, command, path}`：
   - `tool` ∈ `svn|git`，`command` 必须在该工具白名单内；
   - `path` 经 `workspaceRootOf` + `containedPath` + 存在性检查，越界 403、缺失 404；
@@ -166,13 +173,15 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
     等 `spawn` 事件后 `unref`；不等待对话框返回。
   - 错误码：`bad-request` / `outside-workspace` / `not-found` / `tool-unavailable`(409) /
     `launch-failed`。
-- 客户端：`vcsToolsSource`（Host 探测结果）+ `loadVcsTools()`；`tortoiseMenuEntries()`
-  根据 `gitSource.status.vcs`、工具安装情况与 `prefs.tortoise` 生成固定工具入口；
-  `WsrMenu` 的 `children` 渲染二级/三级子菜单（`/command` 树）；叶子 id
-  `tortoise:<tool>:<command>` 派发到 `/vcs/launch`。
-- 显示规则：工作区是 VCS 工作副本时才出现入口；已安装但仓库类型不匹配的工具入口置灰；
-  两个工具入口固定保留，设置只控制子菜单内指令显隐（`prefs.tortoise.hidden`）。
-  非 Windows / 未安装时 `available:false`，客户端不显示入口。
+- 客户端：`vcsToolsSource`（Host 探测结果）+ `loadVcsTools()`；打开树行/页签菜单时
+  `probeVcsRepo()` 按**目标目录**请求 `/vcs/repo`（会话 + 目录级缓存 60s，
+  工作区切换/刷新/重新聚焦时清空），`tortoiseMenuEntries()` 用探测结果、工具安装情况
+  与 `prefs.tortoise` 生成固定工具入口；`WsrMenu` 的 `children` 渲染二级/三级子菜单
+  （`/command` 树）；叶子 id `tortoise:<tool>:<command>` 派发到 `/vcs/launch`。
+- 显示规则：目标位于 Git/SVN 工作副本时才出现入口（按最近仓库，不按工作区根）；
+  已安装但仓库类型不匹配的工具入口置灰；两个工具入口固定保留，设置只控制子菜单内
+  指令显隐（`prefs.tortoise.hidden`）。非 Windows / 未安装时 `available:false`，
+  客户端不显示入口。探测失败时才回退到工作区根的 `gitSource.status.vcs`。
 
 ## 3. 状态机与数据流
 ```

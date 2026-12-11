@@ -8,6 +8,7 @@
 
 ## 待办
 
+- [x] 2026-12-11 Tortoise 子目录独立仓库识别：新增 `/workspace-region/vcs/repo`，从右键目标向上找最近 `.git`/`.svn`（工作区根/外层 checkout 回退）；树行与文件页签按目标仓库类型显示/置灰工具入口，根不是仓库也能识别子目录仓库。host-smoke 嵌套 git/SVN、render-smoke `tortoise-nested`、真机嵌套 SVN 页签均通过，证据 `tmp/evidence/tortoise-nested-*`
 - [x] 2026-12-11 布局入口单开关 + 搜索自动开树：删除布局菜单（关闭分屏/并排两项），改为一个带按下态（主题蓝）的开关，关闭时保留当前页签；文件页签下开启露出树、树页签下开启露出空白内容区；树关闭时用户搜索出结果自动切并排（无命中/完整路径/列宽 <520px 不触发）。顺带修复搜索计数读旧 `treeSource.search*` 导致从不显示。真机 CDP 复验 PASS，证据 `tmp/evidence/layout-switch-*`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 TortoiseSVN / TortoiseGit 右键指令树：Host 新增 `/workspace-region/vcs/{tools,launch}`（注册表 + Program Files 探测、命令白名单、工作区包含性检查）；文件树 / 文件页签右键出现 `TortoiseSVN ▸` / `TortoiseGit ▸` 递归子菜单；设置页可逐条隐藏指令。真机验证 TortoiseGit 提交/日志对话框（TortoiseSVN 本机未装，Host/渲染测试覆盖）
 - [x] 2026-12-11 拖页签创建分屏修复：未分屏时 `panes` 为 `[null]` 导致拖入只替换内容；现以 `active.file` 为保留窗格拆分，并支持左侧 30% 落点把新窗格放左。真机复验又发现 `resolveDrop` 的 `startsWith("file:")` 守卫误杀所有 `file:` 页签 key，已改为只拒绝 `file://` URI。`render-smoke` 增 3b/3c/3d 回归（3d 用真实 key），真机右/左落点与恢复取证见 `tmp/evidence/drag-split-*`（见 `notes/dsh-extsidebar.md`）

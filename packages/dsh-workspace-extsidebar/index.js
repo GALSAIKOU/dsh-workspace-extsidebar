@@ -889,6 +889,55 @@ async function findTortoise(tool) {
   return null
 }
 
+/** The SVN working-copy root at/above `dir`, or an empty string. */
+async function svnRootOf(dir) {
+  try {
+    const root = (await svnRun(dir, ['info', '--show-item', 'wc-root'])).trim()
+    if (root !== '') return root
+  } catch (_oldSvn) {
+    /* `--show-item` needs SVN 1.9+; fall through to the human output */
+  }
+  try {
+    const text = await svnRun(dir, ['info'])
+    const match = /^Working Copy Root Path:\s*(.+)$/m.exec(text)
+    return match === null ? '' : match[1].trim()
+  } catch (_noSvn) {
+    return ''
+  }
+}
+
+/**
+ * The VCS containing `targetDir`: walk from the target up to the workspace
+ * root and let the NEAREST `.git` / `.svn` marker win. This is what makes an
+ * independent repository in a subdirectory work even when the workspace root
+ * has no marker (or belongs to another VCS). A repo above the workspace is
+ * the fallback, because the workspace itself may be a subdirectory of it.
+ */
+async function nearestVcs(targetDir, workspaceRoot) {
+  const rootAbs = resolve(workspaceRoot)
+  let dir = resolve(targetDir)
+  const rel = relative(rootAbs, dir)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) dir = rootAbs
+  while (true) {
+    if (await pathExists(join(dir, '.git'))) return { vcs: 'git', root: dir }
+    if (await pathExists(join(dir, '.svn'))) return { vcs: 'svn', root: dir }
+    if (dir === rootAbs) break
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  // The workspace may itself live inside a larger checkout.
+  try {
+    const top = (await gitRun(rootAbs, ['rev-parse', '--show-toplevel'])).trim()
+    if (top !== '') return { vcs: 'git', root: top }
+  } catch (_noGit) {
+    /* not a git repository (or git is unavailable) */
+  }
+  const svnRoot = await svnRootOf(rootAbs)
+  if (svnRoot !== '') return { vcs: 'svn', root: svnRoot }
+  return { vcs: 'none', root: rootAbs }
+}
+
 function vcsHandlers(ctx) {
   return {
     async tools() {
@@ -898,6 +947,23 @@ function vcsHandlers(ctx) {
         svn: { available: svn !== null, commands: TORTOISE_TOOLS.svn.commands },
         git: { available: git !== null, commands: TORTOISE_TOOLS.git.commands },
       }
+    },
+    async repo(body) {
+      const root = await workspaceRootOf(ctx, body.sessionId)
+      const target = containedPath(root, body.path ?? '')
+      let dir = target.abs
+      try {
+        const info = await stat(target.abs)
+        if (info.isFile()) dir = dirname(target.abs)
+      } catch (error) {
+        if (error && error.code === 'ENOENT') {
+          throw new FsError('not-found', `"${target.rel}" does not exist`, 404)
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        throw new FsError('fs-error', `cannot inspect "${target.rel}": ${message}`)
+      }
+      const found = await nearestVcs(dir, root)
+      return { vcs: found.vcs, root: found.root }
     },
     async launch(body) {
       const tool = body.tool === 'svn' || body.tool === 'git' ? body.tool : null

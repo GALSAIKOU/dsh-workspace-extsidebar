@@ -276,6 +276,89 @@ if (availableTool === null) {
 }
 
 /* ------------------------------------------------------------------ *
+ * VCS repo probe (nearest repository)                                 *
+ * ------------------------------------------------------------------ */
+
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+const markerOuter = tempDir("wsr-marker-");
+const markerNested = path.join(markerOuter, "sub");
+mkdirSync(path.join(markerNested, ".svn"), { recursive: true });
+writeFileSync(path.join(markerNested, "a.txt"), "nested svn marker\n");
+writeFileSync(path.join(markerOuter, "plain.txt"), "plain\n");
+workspaceRoot = markerOuter;
+const markerProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+  sessionId: "s1",
+  path: "sub/a.txt",
+});
+check("vcs/repo prefers a nested .svn marker over the workspace root", () => {
+  const payload = JSON.parse(markerProbe.text);
+  if (payload.ok !== true || payload.vcs !== "svn") throw new Error(markerProbe.text);
+  if (!samePath(payload.root, markerNested)) throw new Error(markerProbe.text);
+});
+
+const plainProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+  sessionId: "s1",
+  path: "plain.txt",
+});
+check("vcs/repo reports no repository for a plain workspace", () => {
+  const payload = JSON.parse(plainProbe.text);
+  if (payload.ok !== true || payload.vcs !== "none") throw new Error(plainProbe.text);
+});
+
+if (hasGit) {
+  const nestedOuter = tempDir("wsr-nested-git-");
+  const nestedRepo = path.join(nestedOuter, "sub");
+  mkdirSync(nestedRepo, { recursive: true });
+  execFileSync("git", ["init", "-q", nestedRepo], { windowsHide: true });
+  writeFileSync(path.join(nestedRepo, "a.txt"), "nested git\n");
+  workspaceRoot = nestedOuter;
+  const nestedProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    path: "sub/a.txt",
+  });
+  check("vcs/repo finds a nested git repo under a non-repo workspace", () => {
+    const payload = JSON.parse(nestedProbe.text);
+    if (payload.ok !== true || payload.vcs !== "git") throw new Error(nestedProbe.text);
+    if (!samePath(payload.root, nestedRepo)) throw new Error(nestedProbe.text);
+  });
+
+  const outerGit = tempDir("wsr-outer-git-");
+  execFileSync("git", ["init", "-q", outerGit], { windowsHide: true });
+  const svnNested = path.join(outerGit, "sub");
+  mkdirSync(path.join(svnNested, ".svn"), { recursive: true });
+  writeFileSync(path.join(svnNested, "a.txt"), "nested svn in git\n");
+  workspaceRoot = outerGit;
+  const preference = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    path: "sub/a.txt",
+  });
+  check("vcs/repo prefers a nested SVN working copy over an outer git repo", () => {
+    const payload = JSON.parse(preference.text);
+    if (payload.ok !== true || payload.vcs !== "svn") throw new Error(preference.text);
+    if (!samePath(payload.root, svnNested)) throw new Error(preference.text);
+  });
+} else {
+  console.log("SKIP  nested git repo probe (git is not installed)");
+}
+
+workspaceRoot = markerOuter;
+const missingProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+  sessionId: "s1",
+  path: "missing.txt",
+});
+check("vcs/repo refuses a missing target", () => {
+  if (missingProbe.code !== 404) throw new Error(missingProbe.text);
+});
+const escapeProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+  sessionId: "s1",
+  path: "../escape.txt",
+});
+check("vcs/repo refuses a path outside the workspace", () => {
+  if (escapeProbe.code !== 403) throw new Error(escapeProbe.text);
+});
+
+/* ------------------------------------------------------------------ *
  * Content search (vendored ripgrep)                                  *
  * ------------------------------------------------------------------ */
 

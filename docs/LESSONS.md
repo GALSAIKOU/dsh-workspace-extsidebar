@@ -102,6 +102,9 @@ fiber / 重启 DSH 再验。复验必须留证（截图 / 录屏 / CDP 断言输
   外部操作完成后的状态刷新靠窗口 focus 时重跑 `git status`。
 - 客户端按 Host 返回的 `commands` 过滤菜单：Host 白名单是唯一事实源，新增指令
   先加 Host 再加客户端文案，避免两边目录漂移。
+- 菜单门控必须按**右键目标**探测最近仓库（从目标向上找 `.git`/`.svn`，工作区根与
+  外层 checkout 只作回退），不能用工作区根的 `git status` 代替；子目录独立仓库是
+  真实场景，根不是仓库时根状态会直接报 `vcs:none`。
 - 本机可能只装其中一个工具（当前 TortoiseGit 已装、TortoiseSVN 未装）；SVN 路径
   只能靠 host-smoke / render-smoke 覆盖，真机汇报要写明未签收项。
 

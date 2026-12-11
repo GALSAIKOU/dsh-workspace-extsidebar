@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
       "git.notRepo": "该工作区不是 Git 仓库。",
       "changes.notRepo": "该工作区不是 Git / SVN 工作副本。",
       "changes.svn": "SVN 改动",
-      "tortoise.wrongVcs": "当前工作区不是 {tool} 工作副本",
+      "tortoise.wrongVcs": "当前目标不是 {tool} 工作副本",
       "tortoise.noSession": "当前会话不可用。",
       "tortoise.failed": "无法启动 {tool}：{message}",
       "tortoise.svnName": "TortoiseSVN",
@@ -539,7 +539,7 @@ window.__ModuleLoader__.load({
       "git.notRepo": "This workspace is not a Git repository.",
       "changes.notRepo": "This workspace is not a Git or SVN working copy.",
       "changes.svn": "SVN changes",
-      "tortoise.wrongVcs": "This workspace is not a {tool} working copy",
+      "tortoise.wrongVcs": "This target is not a {tool} working copy",
       "tortoise.noSession": "The current session is unavailable.",
       "tortoise.failed": "Could not start {tool}: {message}",
       "tortoise.svnName": "TortoiseSVN",
@@ -3634,9 +3634,65 @@ window.__ModuleLoader__.load({
         })
         .catch(() => {
           vcsToolsLoading = null;
-          vcsToolsSource.set({ loaded: false, svn: null, git: null });
+          // Keep the last successful probe: a later transient failure must not
+          // make working Tortoise submenus disappear.
+          if (vcsToolsSource.getSnapshot().loaded !== true) {
+            vcsToolsSource.set({ loaded: false, svn: null, git: null });
+          }
         });
       return vcsToolsLoading;
+    }
+
+    /** Nearest-repository probes, keyed by session + workspace-relative directory. */
+    const vcsRepoCache = new Map();
+    const VCS_REPO_TTL_MS = 60 * 1000;
+
+    /** The workspace root's VCS, used only when the per-target probe fails. */
+    function rootVcsOf(gitFeed) {
+      const status = gitFeed === null || gitFeed === undefined ? null : gitFeed.status;
+      if (status === null || status === undefined) return null;
+      if (status.vcs === "svn" || status.isSvn === true) return "svn";
+      if (status.vcs === "git" || status.isRepo === true) return "git";
+      return null;
+    }
+
+    /**
+     * The nearest Git/SVN repository for `dir`, or null when the host probe
+     * fails. The host walks `.git`/`.svn` markers from the target up to the
+     * workspace root, so an independent repository in a subdirectory wins over
+     * the workspace root's repository (or the lack of one).
+     */
+    async function probeVcsRepo(sessionId, dir) {
+      if (sessionId === null || sessionId === undefined) return null;
+      const key = `${sessionId}|${dir}`;
+      const cached = vcsRepoCache.get(key);
+      if (cached !== undefined && Date.now() - cached.at < VCS_REPO_TTL_MS) return cached.value;
+      try {
+        const response = await fetch("/workspace-region/vcs/repo", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ sessionId: sessionId, path: dir }),
+        });
+        let payload;
+        try {
+          payload = await response.json();
+        } catch (_unavailable) {
+          throw new Error("server returned a non-JSON response");
+        }
+        if (!response.ok || payload.ok !== true) {
+          const message = payload && payload.error && payload.error.message ? payload.error.message : `request failed (${response.status})`;
+          throw new Error(message);
+        }
+        const value = {
+          vcs: payload.vcs === "git" || payload.vcs === "svn" ? payload.vcs : null,
+          root: typeof payload.root === "string" ? payload.root : "",
+        };
+        vcsRepoCache.set(key, { at: Date.now(), value: value });
+        return value;
+      } catch (_unavailable) {
+        return null;
+      }
     }
 
     function trimTortoiseSeparators(nodes) {
@@ -3690,22 +3746,15 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The fixed Tortoise tool entries for one context menu. They exist for
-     * installed tools whenever the workspace is a VCS working copy; the entry
-     * whose VCS does not match the workspace is disabled instead of hidden.
+     * The fixed Tortoise tool entries for one context menu. `vcs` is the
+     * nearest repository for the RIGHT-CLICKED target (not the workspace root):
+     * installed tools always get an entry, and the one whose VCS does not match
+     * the target is disabled instead of hidden.
      */
-    function tortoiseMenuEntries(t, gitFeed, tools, tortoisePrefs, isDir) {
+    function tortoiseMenuEntries(t, vcs, tools, tortoisePrefs, isDir) {
       if (tortoisePrefs === null || tortoisePrefs === undefined || tortoisePrefs.enabled === false) return [];
       if (tools === null || tools === undefined || tools.loaded !== true) return [];
-      const status = gitFeed === null || gitFeed === undefined ? null : gitFeed.status;
-      if (status === null || status === undefined) return [];
-      const vcs =
-        status.vcs === "svn" || status.isSvn === true
-          ? "svn"
-          : status.vcs === "git" || status.isRepo === true
-            ? "git"
-            : null;
-      if (vcs === null) return [];
+      if (vcs !== "git" && vcs !== "svn") return [];
       const entries = [];
       for (const tool of ["svn", "git"]) {
         const capability = tools[tool];
@@ -3725,7 +3774,7 @@ window.__ModuleLoader__.load({
           title: matches
             ? undefined
             : formatTemplate(
-                localized(t, "tortoise.wrongVcs", "当前工作区不是 {tool} 工作副本", "This workspace is not a {tool} working copy"),
+                localized(t, "tortoise.wrongVcs", "当前目标不是 {tool} 工作副本", "This target is not a {tool} working copy"),
                 { tool: toolName },
               ),
         });
@@ -3905,6 +3954,9 @@ window.__ModuleLoader__.load({
       const [dropdown, setDropdown] = useState(false);
       const [dragKey, setDragKey] = useState(null);
       const [tabMenu, setTabMenu] = useState(null); // { key, x, y }
+      // Nearest-repository probe for the open tab menu: { key, vcs }.
+      const [tabMenuVcs, setTabMenuVcs] = useState(null);
+      const tabMenuProbeRef = useRef(0);
       const barRef = useRef(null);
       const type = tabs.activeType;
       const rows = tabs.instances.filter((row) => row.type === type);
@@ -3956,6 +4008,25 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** Open the tab menu and probe the nearest repository for the tab's path. */
+      const openTabMenu = (row, event) => {
+        const token = ++tabMenuProbeRef.current;
+        setTabMenu({ key: row.key, x: event.clientX, y: event.clientY });
+        setTabMenuVcs(null);
+        const eligible =
+          row.type === "file" &&
+          row.kind !== "tree" &&
+          row.external !== true &&
+          typeof row.path === "string" &&
+          row.path !== "";
+        if (!eligible) return;
+        const dir = parentDirOf(row.path);
+        void probeVcsRepo(props.sessionId, dir).then((result) => {
+          if (tabMenuProbeRef.current !== token) return;
+          setTabMenuVcs({ key: row.key, vcs: result === null ? rootVcsOf(gitFeed) : result.vcs });
+        });
+      };
+
       /** Tab context menu: the file-row actions plus tab operations. */
       const tabMenuItems = () => {
         if (tabMenu === null) return [];
@@ -3976,7 +4047,9 @@ window.__ModuleLoader__.load({
           const eligible =
             row.type === "file" && row.kind !== "tree" && row.external !== true && typeof row.path === "string" && row.path !== "";
           if (eligible) {
-            const tortoise = tortoiseMenuEntries(t, gitFeed, vcsTools, props.tortoise, false);
+            const tabMenuVcsValue =
+              tabMenu !== null && tabMenuVcs !== null && tabMenuVcs.key === tabMenu.key ? tabMenuVcs.vcs : null;
+            const tortoise = tortoiseMenuEntries(t, tabMenuVcsValue, vcsTools, props.tortoise, false);
             if (tortoise.length > 0) {
               items.push({ id: "sepTortoise", separator: true });
               for (const entry of tortoise) items.push(entry);
@@ -4128,7 +4201,7 @@ window.__ModuleLoader__.load({
             onContextMenu: (event) => {
               event.preventDefault();
               event.stopPropagation();
-              setTabMenu({ key: row.key, x: event.clientX, y: event.clientY });
+              openTabMenu(row, event);
             },
             onAuxClick: (event) => {
               if (event.button === 1) {
@@ -6846,6 +6919,10 @@ window.__ModuleLoader__.load({
       // Row/selection context menu (DESIGN-files-interaction §5.1):
       // { path, isDir, x, y } — null closes it.
       const [menu, setMenu] = useState(null);
+      // Per-target VCS probe for the open menu: { path, vcs }. The workspace
+      // root's VCS is only a fallback when the probe fails.
+      const [menuVcs, setMenuVcs] = useState(null);
+      const menuProbeRef = useRef(0);
       // Preview reload: a dirty editor is reloaded only after a confirm, since
       // a reload remounts the viewer and would drop the draft.
       const [reloadSeq, setReloadSeq] = useState(0);
@@ -6912,6 +6989,7 @@ window.__ModuleLoader__.load({
       }, [focusSearchTick, fileBarCollapsed]);
 
       const refreshTree = () => {
+        vcsRepoCache.clear();
         if (refreshAbortRef.current !== null) refreshAbortRef.current.abort();
         const controller = new AbortController();
         refreshAbortRef.current = controller;
@@ -6923,6 +7001,7 @@ window.__ModuleLoader__.load({
         // A write while a search is displayed must not stampede the tree:
         // the levels are only reloaded when the tree is actually on screen,
         // and the search re-runs on its own next query.
+        vcsRepoCache.clear();
         const current = tabsSource.getSnapshot();
         if (current.search.query.trim() === "") refreshTree();
         try {
@@ -7193,6 +7272,23 @@ window.__ModuleLoader__.load({
         setQuery("");
       };
 
+      /**
+       * Open the row/root menu and probe the NEAREST repository for its target.
+       * The probe is async, so the menu paints immediately and the Tortoise
+       * entries appear a tick later; a stale probe is ignored by token.
+       */
+      const openRowMenu = (row, x, y) => {
+        const isDir = row.type === "directory";
+        const dir = isDir ? row.path : parentDirOf(row.path);
+        const token = ++menuProbeRef.current;
+        setMenu({ path: row.path, isDir: isDir, x: x, y: y });
+        setMenuVcs(null);
+        void probeVcsRepo(carrier, dir).then((result) => {
+          if (menuProbeRef.current !== token) return;
+          setMenuVcs({ path: row.path, vcs: result === null ? rootVcsOf(gitFeed) : result.vcs });
+        });
+      };
+
       /** Context-menu rows for the current target (§5.1). */
       const menuItems = () => {
         if (menu === null) return [];
@@ -7230,9 +7326,10 @@ window.__ModuleLoader__.load({
           items.push({ id: "view-changes", label: localized(t, "file.viewChanges", "查看改动", "View changes") });
         }
         // TortoiseSVN / TortoiseGit: fixed tool entries with the native command
-        // tree. Only installed tools appear; a tool whose VCS does not match
-        // this workspace is disabled instead of removed.
-        const tortoise = tortoiseMenuEntries(t, gitFeed, vcsTools, prefs.tortoise, isDir);
+        // tree. `menuVcs` is the nearest repository for THIS target, not the
+        // workspace root; it resolves asynchronously after the menu opens.
+        const menuVcsValue = menuVcs !== null && menuVcs.path === menu.path ? menuVcs.vcs : null;
+        const tortoise = tortoiseMenuEntries(t, menuVcsValue, vcsTools, prefs.tortoise, isDir);
         if (tortoise.length > 0) {
           items.push({ id: "sepTortoise", separator: true });
           for (const entry of tortoise) items.push(entry);
@@ -8170,7 +8267,7 @@ window.__ModuleLoader__.load({
             if (treeValue().levels[path] !== undefined) setTargetDir(path);
             toggleSelected(path);
           },
-          onRowMenu: (row, x, y) => setMenu({ path: row.path, isDir: row.type === "directory", x, y }),
+          onRowMenu: openRowMenu,
           onSearchDir: openSearchDir,
           onViewChanges: (path) => props.commitTabs(openChangesInstance(tabsSource.getSnapshot(), path)),
           setSelection: (paths) => setSelected(paths),
@@ -9362,14 +9459,23 @@ window.__ModuleLoader__.load({
       // change the hook count (React #310).
       const prefs = useSource(null, prefsSource, (value) => value);
       const carrier = carrierSessionId(region);
+      // One boot probe per workspace/carrier: the test harness runs effects on
+      // every render, and a real focus handler owns retries after failures.
+      const vcsBootKeyRef = useRef(undefined);
       // Load the Git status and Tortoise availability when the workspace (or
       // carrier) changes while shown. Returning focus re-reads both: a Tortoise
       // commit/revert happened outside DSH and its badges are now stale.
       useEffect(() => {
         if (region.shown !== true) return undefined;
+        const bootKey = `${region.workspaceId}|${carrier}`;
+        if (vcsBootKeyRef.current !== bootKey) {
+          vcsBootKeyRef.current = bootKey;
+          vcsRepoCache.clear();
+          loadVcsTools();
+        }
         reloadGit(props.ctx, carrier);
-        loadVcsTools();
         const onFocus = () => {
+          vcsRepoCache.clear();
           reloadGit(props.ctx, carrier);
           if (vcsToolsSource.getSnapshot().loaded !== true) loadVcsTools();
         };

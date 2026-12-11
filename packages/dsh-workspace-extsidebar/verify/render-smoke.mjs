@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, checkIntegrity, dropIntoPane, withPanes, closeSplit, closeSideLayout, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, closeSplit, closeSideLayout, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -573,6 +573,7 @@ function resetState(regionOverrides, tabsOverrides) {
   });
   internals.gitSource.set({ loading: false, status: null, error: undefined });
   internals.vcsToolsSource.set({ loaded: false, svn: null, git: null });
+  internals.vcsRepoCache.clear();
 }
 
 /** One scenario: apply a fixture, then render the whole column once. */
@@ -1319,7 +1320,10 @@ try {
     (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
   );
   if (!row) throw new Error("the file row has no context-menu handler");
+  // Seed AFTER the first render: the boot effect clears the probe cache.
+  internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: "git", root: "F:\\demo" } });
   row.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
   if (!menuLabels().includes("TortoiseGit")) throw new Error("the tree menu is missing TortoiseGit");
   if (!menuLabels().includes("TortoiseSVN")) throw new Error("the tree menu is missing TortoiseSVN");
   const svnEntry = menuParent("TortoiseSVN");
@@ -1373,7 +1377,9 @@ try {
     (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
   );
   if (!plainRow) throw new Error("the non-repo file row has no context-menu handler");
+  internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: null, root: "" } });
   plainRow.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
   if (menuLabels().includes("TortoiseGit")) throw new Error("a non-repository workspace rendered a Tortoise entry");
   tortoiseMenuOk = true;
   console.log("PASS  Tortoise tool submenus gate on repo/tool, mirror commands, and honor hidden commands");
@@ -1398,7 +1404,9 @@ try {
     (action) => action.props && action.props.role === "tab" && action.props.className === "wsr-inst",
   );
   if (!chip) throw new Error("the open file tab chip was not found");
+  internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: "git", root: "F:\\demo" } });
   chip.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
   if (!menuLabels().includes("TortoiseGit")) throw new Error("the tab menu is missing TortoiseGit");
   const gitEntry = menuParent("TortoiseGit");
   if (!gitEntry) throw new Error("the tab's TortoiseGit entry was not collected");
@@ -1424,6 +1432,62 @@ try {
   console.log("PASS  open-file tab menus expose the same TortoiseGit command tree");
 } catch (error) {
   console.log(`FAIL  Tortoise tab menu :: ${error && error.message}`);
+}
+
+// The tool entry must follow the NEAREST repository of the clicked target,
+// not the workspace root: a nested SVN in a Git workspace enables TortoiseSVN
+// and disables TortoiseGit; a nested Git in a non-repo workspace appears too.
+let tortoiseNestedOk = false;
+try {
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  internals.gitSource.set({
+    loading: false,
+    status: { isRepo: true, vcs: "git", entries: [] },
+    error: undefined,
+  });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: true, commands: ["commit", "update"] },
+    git: { available: true, commands: ["commit", "sync"] },
+  });
+  const row = walkActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!row) throw new Error("the nested file row has no context-menu handler");
+  internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: "svn", root: "F:\\demo\\nested" } });
+  row.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const svnEntry = menuParent("TortoiseSVN");
+  const gitEntry = menuParent("TortoiseGit");
+  if (!svnEntry) throw new Error("the nested SVN target is missing TortoiseSVN");
+  if (svnEntry.props.disabled === true) throw new Error("TortoiseSVN is disabled for a nested SVN target");
+  if (!gitEntry) throw new Error("the installed TortoiseGit entry is missing");
+  if (gitEntry.props.disabled !== true) throw new Error("TortoiseGit is enabled for a nested SVN target");
+
+  // Root has no repository at all, but the target is inside a nested Git repo.
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  internals.gitSource.set({ loading: false, status: { isRepo: false, vcs: "none", entries: [] }, error: undefined });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: false, commands: [] },
+    git: { available: true, commands: ["commit"] },
+  });
+  const nestedRow = walkActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!nestedRow) throw new Error("the nested-git row has no context-menu handler");
+  internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: "git", root: "F:\\demo\\nested" } });
+  nestedRow.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const nestedGit = menuParent("TortoiseGit");
+  if (!nestedGit) throw new Error("a nested Git repo was not recognized under a non-repo root");
+  if (nestedGit.props.disabled === true) throw new Error("TortoiseGit is disabled for a nested Git target");
+  tortoiseNestedOk = true;
+  console.log("PASS  the Tortoise entry follows the nearest repository of the clicked target");
+} catch (error) {
+  console.log(`FAIL  Tortoise nested repo :: ${error && error.message}`);
 }
 
 // Closing the split must clear the panes, restore the stacked layout, and put
@@ -1576,7 +1640,8 @@ const total =
   (externalOpenOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
-  (tortoiseTabOk ? 1 : 0);
-const expected = scenarios.length + 19;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}`);
+  (tortoiseTabOk ? 1 : 0) +
+  (tortoiseNestedOk ? 1 : 0);
+const expected = scenarios.length + 20;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, close-split ${closeOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

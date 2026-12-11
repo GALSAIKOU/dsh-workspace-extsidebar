@@ -18,7 +18,7 @@
 |---|---|---|
 | 静态检查 | `tests/check-static.ps1` | JS 语法（node --check）、JSON 可解析、包名/版本/inject、cordis patch name 与包名一致、`files` 条目存在、locale 元数据、无旧名残留、PS1 带 UTF-8 BOM |
 | PII 扫描 | `tests/check-pii.ps1` | 无绝对用户路径、邮箱、内网 IP、密钥形态、私钥块、赋值型口令、手机号、本机机器名 |
-| 渲染冒烟 | `packages/dsh-workspace-extsidebar/verify/render-smoke.mjs` | 32 个渲染场景 + 18 项交互检查全绿（含设置面板、5 类页签、窄栏降级、完整性门、拖放分屏、树菜单、Tortoise 子菜单） |
+| 渲染冒烟 | `packages/dsh-workspace-extsidebar/verify/render-smoke.mjs` | 32 个渲染场景 + 20 项交互检查全绿（含设置面板、5 类页签、窄栏降级、完整性门、拖放分屏、树菜单、Tortoise 子菜单与嵌套仓库识别） |
 | 组合校验 | `tests/verify-composition.ps1` | 临时 home 指向真实 profile 跑 `dsh --dump-config`：两个 `# ==` bundle 均进入组合、loader 行 `workspace-extsidebar` 存在、无 `cannot resolve`、宿主版本为 0.2.2-rc.5 |
 
 预期总耗时 < 30s（组合校验含一次 DSH 启动）。
@@ -61,7 +61,7 @@
 | F7 | 打开图片 | 内联 `<img>` 渲染，不触发下载 |
 | F8 | 打开大文本 | 行号 + 整文件滚动；超上限显示「文件过大」 |
 | F9 | 右键树行 | 菜单出现：打开 / 新建 / 重命名 / 删除 / 复制路径 / 在文件管理器中显示 |
-| F9a | Git/SVN 工作区右键文件、目录或已打开页签 | 菜单出现 `TortoiseGit ▸`（或 `TortoiseSVN ▸`）；子菜单含提交 / 同步或更新 / 历史 / 改动等；点击「提交…」打开对应 Tortoise 对话框；设置里隐藏某条指令后子菜单不再出现 |
+| F9a | Git/SVN 工作区右键文件、目录或已打开页签 | 菜单出现 `TortoiseGit ▸`（或 `TortoiseSVN ▸`）；子菜单含提交 / 同步或更新 / 历史 / 改动等；点击「提交…」打开对应 Tortoise 对话框；设置里隐藏某条指令后子菜单不再出现。子目录是独立仓库时，入口应按该子目录的仓库类型出现（根仓库不是仓库也可） |
 | F10 | Ctrl+点击多选 → 右键 | 批量菜单；删除前有汇总确认 |
 | F11 | 拖文件进树 | 上传进度可取消；单文件 >100MB 被拒 |
 | F12 | 工具条「打包下载」 | 未选中打包整个工作区，选中打包所选（zip 可正常解压） |

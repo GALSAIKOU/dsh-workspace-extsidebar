@@ -19,7 +19,7 @@
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
 - Host 路由前缀：`/workspace-region/{bundle,fs,upload,git,vcs,archive,download,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md）
-- Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（`ProcPath`/`Directory`，含 WOW6432Node）与 Program Files 回退；`/workspace-region/vcs/tools` 返回可用性与命令白名单，`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`；仅放行工作区内路径与白名单 `/command`
+- Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（`ProcPath`/`Directory`，含 WOW6432Node）与 Program Files 回退；`/vcs/tools` 返回可用性与命令白名单，`/vcs/repo` 按目标路径向上找最近 `.git`/`.svn`（子目录独立仓库优先，工作区根/外层 checkout 回退），`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`；仅放行工作区内路径与白名单 `/command`
 - 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内搜索快捷键为插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索，仅焦点在第四栏时生效）
 - 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换
 - 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取

@@ -427,3 +427,35 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
     与 `layout-switch-verify.txt`（PASS）、`layout-switch-backup.json`。
   - 复验脚本 `tmp/verify-layout-switch.mjs` 收尾把 tabs/prefs 原文写回并重载；
     按原参数（无调试端口）重启，窗口恢复 633,285 1295×829，9222 无监听。
+
+#### 子目录独立仓库识别（2026-12-11）
+
+问题：Tortoise 菜单原先只看工作区根的 `git status`。根不是仓库、子目录是独立仓库时
+根状态为 `vcs:none`，入口完全不出现；根与子目录 VCS 不同时还会启用错误工具。
+
+实现：
+
+- Host 新增 `POST /workspace-region/vcs/repo` `{sessionId, path}`：从目标路径（文件取
+  父目录）向上走到工作区根，逐级检查 `.git` / `.svn` 标记，最近的标记胜出；工作区内
+  无标记时回退 `git rev-parse --show-toplevel` / `svn info --show-item wc-root`。
+  路径同样经 `workspaceRootOf` + `containedPath` 检查。
+- Client 新增 `probeVcsRepo(sessionId, dir)`：会话 + 目录级缓存 60s；打开树行/页签
+  菜单时异步探测，结果未返回前菜单先不显示 Tortoise 项；探测失败才回退到工作区根
+  `gitSource.status.vcs`。缓存会在工作区切换、刷新、写操作、窗口重新聚焦时清空。
+- `tortoiseMenuEntries()` 改为接收探测出的 `vcs`，不再读根 `gitSource`。
+
+验证：
+
+- `host-smoke.mjs`：嵌套 git（根不是仓库）、外层 git 内的嵌套 `.svn` 标记、纯目录
+  `vcs:none`、缺失/越界路径全部通过。
+- `render-smoke.mjs`：32/32 场景 + 20 项交互检查；新增 `tortoise-nested`：根是 git
+  但目标探测为 svn 时启用 TortoiseSVN、置灰 TortoiseGit；根 `vcs:none` 但目标为
+  git 时仍出现 TortoiseGit。
+- 真机（工作区 `E:\work\dsh-plugin`）：临时创建 `__nested_probe__/sub/.svn` 与
+  `__nested_probe__/gitrepo/.git`，`/vcs/repo` 分别返回
+  `{vcs:"svn", root:"...\sub"}` 与 `{vcs:"git", root:"...\gitrepo"}`；根文件
+  `AGENTS.md` 返回工作区根 git。右键 `sub/a.txt` 与它的页签，`TortoiseGit ▸` 均为
+  置灰状态，title 为「当前目标不是 TortoiseGit 工作副本」（修复前会按根 git 启用）。
+  证据 `tmp/evidence/tortoise-nested-svn.png`、`tortoise-nested-tab.json`。
+- 清理：删除 `__nested_probe__`、关闭临时页签、刷新树；工作区恢复为原状态
+  （仅 `?? AGENTS.md`）。收尾按原参数（无调试端口）重启 DSH。
