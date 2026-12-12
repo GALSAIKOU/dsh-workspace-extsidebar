@@ -4,10 +4,12 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；2026-12-12 终端页内建真实终端（worktree `feat/terminal-b5`）；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；2026-12-12 终端页内建真实终端（worktree `feat/terminal-b5`）；同日修复空文件进编辑态一直「正在读取文件…」（`TextViewer` 误把空 draft 当加载中，render-smoke 增 `empty-edit`）；同日修复紧凑模式目录链隐藏链尾子项/链行不能折叠（render-smoke 增 `compact-chain`）；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
+- [x] 2026-12-12 紧凑模式目录链隐藏链尾子项：`compactRows` 折叠链时把整棵子树跳过，链尾目录里新建的文件在树上不可见，链行也只展开不折叠。重写为递归折叠（链行 `open` 取尾段、尾段子项保留并重基准一层、`truncated` 不折叠），`toggleDir` 链行整体开合（关尾段留前段，一键恢复），创建行落到链行下一层。render-smoke 增 `compact-chain`（HEAD 旧 client 会 FAIL）。`run-all.ps1` 5 步全过；真机链行展开/收起/新建文件可见全过，证据 `tmp/evidence/compact-chain-{expanded,collapsed}.png`（见 `notes/dsh-extsidebar.md`）
+- [x] 2026-12-12 空文件进入编辑态一直「正在读取文件…」：`TextViewer` 编辑分支用 `phase === "loading" || draft === ""` 判加载，新建文件 0 字节导致 `draft` 永远是 `""`；改为只按 `phase !== "ready"` 判。render-smoke 增 `empty-edit` 回归（旧门换回会 FAIL）。`run-all.ps1` 5 步全过、渲染冒烟 34/34；真机新建空文件→编辑→输入→自动保存→Ctrl+S 预览全过，证据 `tmp/evidence/empty-file-edit-{fixed,typing,saved}.png`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 搜索目录命中真机补验：代码已补「展开祖先 → 高亮目标行 → 只滚树容器」，`node --check` / `check-static` / `check-pii` / `render-smoke 33/33` 通过；**2026-12-12 本轮验收已补做**：`empty-dir` 搜索结果点击后搜索清空、200ms 内 `data-revealed=true`（目标在首屏，`scrollTop=0`）
 
 - [x] 2026-12-12 真机 UI 验收：按 `tests/ACCEPTANCE.md` 执行 U1–U5 / F1–F10、F13 / G1–G4 / R1–R3 / T1–T4 / S1–S4、S6–S10 及名称搜索四项新行为。通过 U1/U2/U4/U5、F1–F10、F13（工作区文件）、G2–G4、R1–R3、T1、T3/T4、S1–S4、S6–S10；名称搜索 600 命中/空目录/ignore/hidden 全过。**发现 4 个待处理项（见下）**；证据 `tmp/evidence/ACCEPTANCE-2026-12-12.md` 与 `U*/F*/S*/R*` 截图

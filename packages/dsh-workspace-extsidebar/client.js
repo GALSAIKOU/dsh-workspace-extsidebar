@@ -3083,8 +3083,9 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Flatten the visible tree into rows. With `compact`, a directory chain that
-     * holds exactly one directory child folds into one breadcrumb row.
+     * Flatten the visible tree into rows (one row per expanded level). Compact
+     * directory chains are folded later, by `compactRows`, so this stays the
+     * plain DFS every other consumer (reveal, selection, keyboard) expects.
      */
     function visibleRows(tree, sort) {
       const rows = [];
@@ -3123,48 +3124,74 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Fold single-directory chains (`a/b/c`) when compact mode is on. A chain
-     * head folds only when its sole direct child is an open directory; the
-     * folded subtree stays hidden until the user opens the chain row.
+     * Fold single-directory chains (`a/b/c`) when compact mode is on.
+     *
+     * A chain row stands for every segment in `chainPaths`: the head is the
+     * row's own path and `open` is the TAIL's state. The tail's children stay
+     * UNDER the chain row, re-based one level, so a file inside a compacted
+     * directory is never lost (the old pass skipped the whole subtree, which
+     * made such a file unreachable from the tree). A listing cut by the host's
+     * entry cap is never folded: "exactly one child" is not knowable then.
      */
-    function compactRows(rows) {
-      const out = [];
-      let index = 0;
-      while (index < rows.length) {
-        const row = rows[index];
-        let chainNames = null;
-        let chainPaths = null;
-        if (row.type === "directory" && row.open) {
-          chainNames = [row.name];
-          chainPaths = [row.path];
-          let cursor = index;
-          for (;;) {
-            const children = directChildIndices(rows, cursor);
-            if (children.length !== 1) break;
-            const child = rows[children[0]];
-            if (child.type !== "directory" || !child.open) break;
-            chainNames.push(child.name);
-            chainPaths.push(child.path);
-            cursor = children[0];
+    function compactRows(rows, levels) {
+      const truncated = (path) => {
+        const level = levels === undefined ? undefined : levels[path];
+        return level !== undefined && level.truncated === true;
+      };
+      const fold = (list) => {
+        const out = [];
+        let index = 0;
+        while (index < list.length) {
+          const row = list[index];
+          // A chain can only start at an OPEN directory (a closed one has no
+          // rendered children to fold) and may END at a closed segment: that
+          // is the chain-collapsed row the user opens again in one click.
+          const chain = [row];
+          if (row.type === "directory" && row.open) {
+            let cursor = index;
+            for (;;) {
+              if (truncated(list[cursor].path)) break;
+              const children = directChildIndices(list, cursor);
+              if (children.length !== 1) break;
+              const child = list[children[0]];
+              if (child.type !== "directory") break;
+              chain.push(child);
+              if (!child.open) break;
+              cursor = children[0];
+            }
           }
+          if (chain.length > 1) {
+            const head = chain[0];
+            const tail = chain[chain.length - 1];
+            const shift = tail.depth - head.depth;
+            out.push({
+              ...head,
+              name: chain.map((segment) => segment.name).join("/"),
+              chain: true,
+              leaf: false,
+              open: tail.open,
+              chainPaths: chain.map((segment) => segment.path),
+            });
+            // Keep the tail's children, re-based so they sit directly under the
+            // chain row; fold nested chains inside them the same way.
+            const descendants = [];
+            let next = index + 1;
+            while (next < list.length && list[next].depth > head.depth) {
+              if (list[next].depth > tail.depth) {
+                descendants.push({ ...list[next], depth: list[next].depth - shift });
+              }
+              next += 1;
+            }
+            out.push(...fold(descendants));
+            index = next;
+            continue;
+          }
+          out.push(row);
+          index += 1;
         }
-        if (chainNames !== null && chainPaths !== null && chainNames.length > 1) {
-          out.push({
-            ...row,
-            name: chainNames.join("/"),
-            chain: true,
-            leaf: false,
-            chainPaths,
-          });
-          let next = index + 1;
-          while (next < rows.length && rows[next].depth > row.depth) next += 1;
-          index = next;
-          continue;
-        }
-        out.push(row);
-        index += 1;
-      }
-      return out;
+        return out;
+      };
+      return fold(rows);
     }
 
     /**
@@ -3179,7 +3206,7 @@ window.__ModuleLoader__.load({
       const query = search !== undefined && search !== null && typeof search.query === "string" ? search.query.trim() : "";
       if (query === "") {
         const rows = visibleRows(tree, sort);
-        return tree.compact ? compactRows(rows) : rows;
+        return tree.compact ? compactRows(rows, tree.levels) : rows;
       }
       // No result set yet means the search is still in flight: render nothing
       // so the empty state can say "searching" instead of flashing the tree.
@@ -5358,10 +5385,12 @@ window.__ModuleLoader__.load({
             break;
           }
           const chain = Array.isArray(row.chainPaths) ? row.chainPaths : [];
-          const chainIndex = chain.indexOf(creatingDir);
-          if (chainIndex !== -1) {
+          if (chain.includes(creatingDir)) {
             creatingAfterPath = row.path;
-            creatingDepth = row.depth + chainIndex + 1;
+            // The compact row draws every chain segment at ONE depth; the
+            // target's children (and this inline creator) sit directly under
+            // it, so the old head+chainIndex+1 indent no longer applies.
+            creatingDepth = row.depth + 1;
             break;
           }
         }
@@ -6521,7 +6550,11 @@ window.__ModuleLoader__.load({
         ) : editing ? (
           // While the draft is still loading the FIRST render must not draw an
           // empty textarea: the auto-save timer would then write "" to disk.
-          phase === "loading" || draft === ""
+          // An EMPTY file also has an empty draft — that is the loaded state,
+          // not a pending one (a new file starts at 0 bytes), so only the
+          // phase may gate the editor. Gating on `draft === ""` kept every
+          // empty file on "reading…" forever, with no editor to type into.
+          phase !== "ready"
             ? h("div", { className: "wsr-empty" }, localized(t, "file.preview.loading", "正在读取文件…", "Reading file…"))
             : h(SourceEditor, {
                 t: t,
@@ -8676,13 +8709,26 @@ window.__ModuleLoader__.load({
           onSubmitRename: submitRename,
           onCancelRename: () => setRenaming(null),
           toggleDir: (row) => {
-            // A folded compact chain opens every segment, so the chain
-            // tail's children become visible (the chain row itself is not
-            // an expandable directory).
-            if (row.chain && Array.isArray(row.chainPaths)) {
-              const set = new Set(treeValue().expanded);
-              for (const segment of row.chainPaths) set.add(segment);
-              setExpanded(Array.from(set));
+            // A compact chain row represents every segment in `chainPaths`
+            // (DESIGN-files-interaction §6.1): one click opens or closes the
+            // whole chain. Opening adds every segment, so the tail's children
+            // appear in one step. Closing removes the TAIL (and its deeper
+            // levels) while the earlier segments stay expanded: that keeps the
+            // chain row itself on screen, so the same row reopens it next click
+            // (removing the head would replace the row with the head directory
+            // and lose the one-click toggle).
+            if (row.chain && Array.isArray(row.chainPaths) && row.chainPaths.length > 1) {
+              if (row.open) {
+                const tail = row.chainPaths[row.chainPaths.length - 1];
+                const prefix = `${tail}/`;
+                setExpanded(
+                  treeValue().expanded.filter((path) => path !== tail && !path.startsWith(prefix)),
+                );
+              } else {
+                const expanded = new Set(treeValue().expanded);
+                for (const segment of row.chainPaths) expanded.add(segment);
+                setExpanded(Array.from(expanded));
+              }
               setTargetDir(row.chainPaths[row.chainPaths.length - 1]);
               return;
             }

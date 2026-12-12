@@ -724,3 +724,67 @@ S6–S10（自动保存、Ctrl+F、Ctrl+Shift+F、快捷键设置、日志无新
   （`Page.reload ignoreCache`）绕过客户端 bundle 缓存。
 - HMR 的 effect 二次挂载偶尔仍可能空白（宿主 view 已连接、旧 detach 后到）；
   生产路径（整页刷新/切页签/切类型）已验证正常。
+
+## 2026-12-12 空文件进入编辑态一直「正在读取文件…」
+
+用户报告：文件树里新建文件后打开查看，一直停在「正在读取文件…」。
+
+根因：`TextViewer` 的编辑分支把「草稿为空」当成「还在加载」：
+`phase === "loading" || draft === ""`。新建文件默认 0 字节，`startEdit`
+读完后 `draft` 合法地等于 `""`，于是永远画占位、永远不画 `SourceEditor`；
+自动打开编辑（`autoEdit`）或手动点「编辑」都会触发。markdown / jsonl / html
+编辑器没有这个门，只有纯文本/代码视图有。
+
+修复：`packages/dsh-workspace-extsidebar/client.js` 的编辑分支只按加载阶段
+判断（`phase !== "ready"`），空文件是已加载状态。空文件编辑框渲染后可直接
+输入、自动保存与 Ctrl+S 回预览。
+
+回归：`verify/render-smoke.mjs` 新增聚焦检查 `empty-edit`（fake 服务对
+`empty.txt` 返回真实的空页：`lines: 0, eof: true`），断言空文件点「编辑」后
+渲染 `SourceEditor` 且不出现 `ViewerState`。把旧门换回去跑同一用例会 FAIL，
+换回修复后 PASS。
+
+验证：
+
+- `run-all.ps1` 5 步全过：静态检查、PII、渲染冒烟 **34/34**（新增
+  `empty-edit ok`）、宿主半冒烟、组合校验 6 项。
+- 真机（运行中的 DSH，HMR 已生效）：新建 `zz-verify-empty.txt`（0 B）→
+  点「编辑」→ 编辑框立即出现（无「正在读取文件…」）→ 输入
+  `empty file editor works` → 自动保存（`等待自动保存…` → `已自动保存`）→
+  Ctrl+S 回预览显示内容；磁盘文件 24 B。证据
+  `tmp/evidence/empty-file-edit-{fixed,typing,saved}.png`。
+- 收尾：探针文件已删除，第四栏回到原状态（终端页签、文件类型 2 个实例、
+  Git 改动数刷新为无）。
+
+## 2026-12-12 紧凑模式目录链隐藏新建文件
+
+上一轮修复空文件读取时顺带发现：紧凑模式（`tree.compact`，默认开）下，单目录链
+折叠成一行后，`compactRows` 把整棵子树都跳过。结果在 `a/b` 这类链的尾目录里新建
+文件，树上看不到它（只能靠搜索）；链行本身也只会「展开」不会「折叠」（点击只是
+重复把链段加入 `expanded`）。
+
+修复（`packages/dsh-workspace-extsidebar/client.js`）：
+
+- `compactRows` 重写为递归折叠：链行代表 `chainPaths` 的全部段，`open` 取尾段状态；
+  尾段的子项**保留**在链行下面并重基准一层深度，嵌套链继续递归折叠。宿主列表
+  `truncated` 的层级不折叠（「唯一子项」不可知）。
+- 链行开合：`toggleDir` 对链行做整体切换——打开时加入所有链段（一次点开），关闭时
+  移除尾段及其后代，保留前段展开，所以链行留在原位、下一次点击可一键恢复。
+- 创建锚点：链内目标目录的内联创建行改为落在链行下一层（`row.depth + 1`），不再用
+  `depth + chainIndex + 1` 的旧缩进。
+- 同步 `visibleRows` 注释（折叠由 `compactRows` 负责）。
+
+回归（`verify/render-smoke.mjs`）：新增聚焦检查 `compact-chain`——`a/b/c` 全展开时
+断言存在链行、尾目录里的 `new.txt` 渲染且 padding 为 `20px`（链行下一层）；点链行后
+尾段关闭、子项消失、链行保留；再点一次恢复全部链段与文件。用 HEAD 旧 client 跑同一
+用例 FAIL（`the file under the chain tail was hidden`），修复后 PASS。
+
+验证：
+
+- `run-all.ps1` 5 步全过；渲染冒烟 34/34 场景 + `compact-chain ok`。
+- 真机（运行中的 DSH，HMR 生效）：根目录建 `zz-chain` → 建 `zz-chain/deep`，链行
+  折叠显示；点链行一次展开后建 `inner.txt`，文件在链行下 `20px` 正常显示、可打开
+  （「该文件为空。」）；点链行收起（文件隐藏、链行保留），再点一次一键恢复。
+  证据 `tmp/evidence/compact-chain-{expanded,collapsed}.png`。
+- 收尾：`zz-chain` 与 `inner.txt` 已删除，标签页关闭，第四栏回到终端页签、
+  3 个实例、600 宽。

@@ -214,6 +214,11 @@ const fakeCtx = new Proxy(
                 async read(_sessionId, filePath, options) {
                   const offset = options && typeof options.offset === "number" ? options.offset : 1;
                   const limit = options && typeof options.limit === "number" ? options.limit : 2000;
+                  // A brand-new file is 0 bytes; the empty-edit regression needs
+                  // the real empty page shape (lines 0 + eof) for one path.
+                  if (filePath === "empty.txt") {
+                    return { ok: true, value: { text: "", lines: 0, eof: true, path: filePath } };
+                  }
                   if (offset > FIXTURE_LINES) {
                     return { ok: true, value: { text: "", lines: 0, eof: true, path: filePath } };
                   }
@@ -1014,6 +1019,108 @@ try {
   console.log(`FAIL  auto-save bar :: ${error && error.message}`);
 }
 
+// A NEW file is empty, and "empty" is a LOADED state: entering the editor on
+// it must draw the textarea, not the "reading…" placeholder forever. The
+// TextViewer used to treat `draft === ""` as still loading (reported defect).
+let emptyEditOk = false;
+try {
+  base(undefined, { instances: [file("empty.txt")], active: activeFile("empty.txt") });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/workspace-region/fs/stat")) {
+      return new Response(JSON.stringify({ ok: true, path: "empty.txt", bytes: 0, mtimeMs: 1700000000000 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Promise(NOOP);
+  };
+  try {
+    render();
+    // walkActions records handlers with the SAME hook paths the render uses
+    // (click()'s path-less convention misses array-indexed component paths).
+    const edit = walkActions().find(
+      (action) => action.props && action.props["aria-label"] === "编辑" && typeof action.props.onClick === "function",
+    );
+    if (edit === undefined) throw new Error("the edit button was not found");
+    edit.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) }, stopPropagation: NOOP, preventDefault: NOOP });
+    await flushAsync();
+    await flushAsync();
+    const names = render();
+    if (!names.includes("SourceEditor")) {
+      throw new Error(`an empty file did not open the editor (rendered: ${names.filter((name) => /Source|Viewer|Text/.test(name)).join(",")})`);
+    }
+    if (names.includes("ViewerState")) throw new Error("an empty file stayed on the reading placeholder");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  emptyEditOk = true;
+  console.log("PASS  an empty file opens the editor instead of staying on loading");
+} catch (error) {
+  console.log(`FAIL  empty file edit :: ${error && error.message}`);
+}
+
+// Compact mode: a folded chain row stands for every segment, and the TAIL's
+// children must stay visible directly under it. The old pass skipped the whole
+// subtree, so a file created inside a single-directory chain was unreachable
+// from the tree (reported defect). The same row must also toggle the chain.
+let compactChainOk = false;
+try {
+  base();
+  internals.treeSource.set({
+    ...internals.treeSource.getSnapshot(),
+    levels: {
+      "": { entries: [{ name: "a", type: "directory" }] },
+      a: { entries: [{ name: "b", type: "directory" }] },
+      "a/b": { entries: [{ name: "c", type: "directory" }] },
+      "a/b/c": { entries: [{ name: "new.txt", type: "file", size: 0 }] },
+    },
+    expanded: ["", "a", "a/b", "a/b/c"],
+  });
+  const treeRows = () => collectActions().filter((action) => action.props && action.props.role === "treeitem");
+  const findRow = (path) => treeRows().find((action) => action.label === path);
+  const clickRow = (action) =>
+    action.props.onClick({
+      currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) },
+      stopPropagation: NOOP,
+      preventDefault: NOOP,
+    });
+  render();
+  // The chain row keeps the HEAD as its identity (path/aria-label) and draws
+  // "a/b/c" as its name; the tail's file is a separate row, one level down.
+  const chain = findRow("a");
+  if (chain === undefined) throw new Error("the compact chain row is missing");
+  const file = findRow("a/b/c/new.txt");
+  if (file === undefined) throw new Error("the file under the chain tail was hidden");
+  if (file.props.style.paddingLeft !== "20px") {
+    throw new Error(`the tail's child is not one level under the chain (padding ${file.props.style.paddingLeft})`);
+  }
+  // Close: the tail drops, the earlier segments stay expanded so the SAME row
+  // remains on screen with a closed chevron and no children.
+  clickRow(chain);
+  let expanded = internals.treeSource.getSnapshot().expanded;
+  if (expanded.includes("a/b/c") || !expanded.includes("a/b")) {
+    throw new Error(`closing the chain did not keep its head expanded: ${JSON.stringify(expanded)}`);
+  }
+  render();
+  const closed = findRow("a");
+  if (closed === undefined) throw new Error("the collapsed chain row vanished");
+  if (closed.props["aria-expanded"] !== false) throw new Error("the collapsed chain row is not reported closed");
+  if (findRow("a/b/c/new.txt") !== undefined) throw new Error("the closed chain still renders its children");
+  // Reopen in ONE click: every segment returns and so does the file.
+  clickRow(closed);
+  expanded = internals.treeSource.getSnapshot().expanded;
+  if (!["a", "a/b", "a/b/c"].every((path) => expanded.includes(path))) {
+    throw new Error(`reopening the chain did not expand every segment: ${JSON.stringify(expanded)}`);
+  }
+  render();
+  if (findRow("a/b/c/new.txt") === undefined) throw new Error("reopening the chain did not restore the file");
+  compactChainOk = true;
+  console.log("PASS  compact chains keep the tail's children and toggle in one click");
+} catch (error) {
+  console.log(`FAIL  compact chain :: ${error && error.message}`);
+}
+
 // The settings sheet is reachable only through the gear in the title row.
 let settingsOk = false;
 try {
@@ -1781,9 +1888,11 @@ const total =
   (searchPersistOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0) +
+  (emptyEditOk ? 1 : 0) +
+  (compactChainOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
   (tortoiseTabOk ? 1 : 0) +
   (tortoiseNestedOk ? 1 : 0);
-const expected = scenarios.length + 22;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 24;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
