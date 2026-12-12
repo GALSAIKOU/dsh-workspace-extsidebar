@@ -434,6 +434,104 @@ if (existsSync(rgPath)) {
     const matches = frames.filter((frame) => frame.type === "match");
     if (matches.length !== bulkLines) throw new Error(`expected ${bulkLines} matches, got ${matches.length}`);
   });
+
+  /* ---- streamed NAME search: batches, no 512 cap, empty directories ---- */
+
+  const nameRoot = tempDir("wsr-name-");
+  mkdirSync(path.join(nameRoot, "nested", "empty-dir"), { recursive: true });
+  mkdirSync(path.join(nameRoot, "only-empty", "leaf"), { recursive: true });
+  mkdirSync(path.join(nameRoot, "ignored"), { recursive: true });
+  mkdirSync(path.join(nameRoot, ".hidden"), { recursive: true });
+  writeFileSync(path.join(nameRoot, "nested", "data.txt"), "data\n");
+  writeFileSync(path.join(nameRoot, "ignored", "ignored-hit.txt"), "x\n");
+  writeFileSync(path.join(nameRoot, ".hidden", "hidden-hit.txt"), "x\n");
+  writeFileSync(path.join(nameRoot, ".ignore"), "ignored/\n");
+  const nameBulk = 600;
+  for (let index = 0; index < nameBulk; index += 1) {
+    writeFileSync(path.join(nameRoot, `hit-${String(index).padStart(3, "0")}.txt`), "x\n");
+  }
+  workspaceRoot = nameRoot;
+
+  const nameFrames = (text) =>
+    text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  const nameSearch = (query, options = {}) => {
+    const params = new URLSearchParams({
+      sessionId: "s1",
+      q: query,
+      gitignore: options.gitignore === false ? "0" : "1",
+      hidden: options.hidden === true ? "1" : "0",
+    });
+    return call("/workspace-region/res", "GET", `/workspace-region/res/names?${params.toString()}`);
+  };
+
+  const hitSearch = await nameSearch("hit");
+  check("name search streams every match in batches (no 512 cap)", () => {
+    const frames = nameFrames(hitSearch.text);
+    const failure = frames.find((frame) => frame.type === "error");
+    if (failure) throw new Error(JSON.stringify(failure));
+    const done = frames.find((frame) => frame.type === "done");
+    if (done === undefined) throw new Error(`no done frame: ${hitSearch.text.slice(0, 300)}`);
+    if (done.truncated !== false) throw new Error("the streamed name search reported truncation");
+    const batches = frames.filter((frame) => frame.type === "batch");
+    if (batches.length < 2) throw new Error(`expected multiple batches, got ${batches.length}`);
+    const matches = batches.flatMap((frame) => frame.matches);
+    if (matches.length !== nameBulk) throw new Error(`expected ${nameBulk} matches, got ${matches.length}`);
+    if (done.total !== nameBulk) throw new Error(`done.total=${done.total}`);
+  });
+
+  const emptySearch = await nameSearch("empty-dir");
+  check("name search returns an empty directory", () => {
+    const frames = nameFrames(emptySearch.text);
+    const matches = frames.flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    const dir = matches.find((match) => match.path === "nested/empty-dir");
+    if (dir === undefined) throw new Error(`empty directory missing: ${JSON.stringify(matches)}`);
+    if (dir.type !== "directory") throw new Error(`empty directory typed ${dir.type}`);
+  });
+
+  const leafSearch = await nameSearch("leaf");
+  check("name search returns a directory whose subtree has no files", () => {
+    const frames = nameFrames(leafSearch.text);
+    const matches = frames.flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    if (!matches.some((match) => match.path === "only-empty/leaf" && match.type === "directory")) {
+      throw new Error(`leaf directory missing: ${JSON.stringify(matches)}`);
+    }
+  });
+
+  const ignoredOn = await nameSearch("ignored-hit");
+  const ignoredOff = await nameSearch("ignored-hit", { gitignore: false });
+  check("name search honours the gitignore switch", () => {
+    const allowed = nameFrames(ignoredOn.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    const denied = nameFrames(ignoredOff.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    if (allowed.some((match) => match.path === "ignored/ignored-hit.txt")) {
+      throw new Error("an ignored file leaked into the gitignore=1 result");
+    }
+    if (!denied.some((match) => match.path === "ignored/ignored-hit.txt")) {
+      throw new Error("the ignored file is still missing with gitignore=0");
+    }
+  });
+
+  const hiddenOff = await nameSearch("hidden-hit");
+  const hiddenOn = await nameSearch("hidden-hit", { hidden: true });
+  check("name search honours the hidden switch", () => {
+    const off = nameFrames(hiddenOff.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    const on = nameFrames(hiddenOn.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    if (off.some((match) => match.path === ".hidden/hidden-hit.txt")) {
+      throw new Error("a hidden file leaked into the hidden=0 result");
+    }
+    if (!on.some((match) => match.path === ".hidden/hidden-hit.txt")) {
+      throw new Error("the hidden file is still missing with hidden=1");
+    }
+  });
 } else {
   console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);
 }

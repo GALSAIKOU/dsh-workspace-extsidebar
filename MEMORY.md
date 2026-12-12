@@ -22,6 +22,7 @@
 - Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（`ProcPath`/`Directory`，含 WOW6432Node）与 Program Files 回退；`/vcs/tools` 返回可用性与命令白名单，`/vcs/repo` 按目标路径向上找最近 `.git`/`.svn`（子目录独立仓库优先，工作区根/外层 checkout 回退），`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`；仅放行工作区内路径与白名单 `/command`
 - 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内搜索快捷键为插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索，仅焦点在第四栏时生效）
 - 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换
+- 名称搜索：插件路由 `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，流式 NDJSON（256 条 / 120ms 一帧）；ripgrep 列文件 + BFS 补目录，无总量上限、含空目录；ignore/hidden 语义不变；符号链接/目录联接不跟随
 - 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取
 - 插件日志：`~/.dsh/logs/dsh-workspace-extsidebar.log`（宿主初始化/路由与客户端错误共用）
 - 仓库安装形态：`profile\bundles\<name>`（复制或 junction） + `profile\node_modules\<name>` junction + `dsh.profile.bundles` 登记 + `link:./bundles/<name>` 依赖

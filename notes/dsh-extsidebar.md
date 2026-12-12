@@ -564,3 +564,108 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
   tabs=files），工作区偏好恢复 `width=600`/`shown=true`/原页签，会话回到
   `dsh-remote-web-ui…`；关闭调试实例后按原参数（无端口）重启，窗口恢复
   950,428 1942×1243，9222 无监听。
+
+##### 搜索目录命中定位：展开 + 高亮 + 滚动入视（2026-12-11）
+
+用户反馈：名称搜索命中一个目录并点击后，文件树看起来没有展开/定位到该目录。
+对照 `DESIGN-files-interaction.md` §6.1/§6.2：目录命中应「展开祖先链 → 高亮目标行 →
+滚动入视（只滚动树自身容器）→ 清空搜索」。实际 `openSearchDir` 只做了展开祖先与
+清空搜索，既没有高亮也没有滚动；目录在可视区外时就像没有反应。
+
+实现（`packages/dsh-workspace-extsidebar/client.js`）：
+
+- `FilePage` 新增 `revealTarget {path, seq}`；`openSearchDir` 在展开祖先、设落点目录、
+  清空搜索之后递增 `seq` 并请求定位。`seq` 保证同一目录再次点击也能重新定位。
+- `FileTree` 记录行节点（`rowNodesRef`，按 path 索引），监听 `reveal`：
+  - 搜索态（`searching`）下先等待，搜索清空后再找行；
+  - 读不到行说明懒加载层级还没到，等 `rows` 变化（层级到达）再试；
+  - 用目标行与 `.wsr-tree` 的 `getBoundingClientRect()` 直接调整 `scrollTop`，只滚动
+    树容器，不滚动整栏；
+  - 命中后给行加 `data-revealed`（1.8s 后由独立 effect 清除），样式为 accent 底 +
+    1px inset 描边。
+- 紧凑模式（默认开）会把 `d30/target-dir` 折成一条链行：链行的 `row.path` 是链头，
+  目标路径在 `row.chainPaths` 里。因此链行同时按 `path` 与 `chainPaths` 登记节点，
+  `data-revealed` 也按链段匹配，否则深层目标永远找不到行。
+- 高亮计时器放在独立 effect（依赖 `revealedPath`），不放在定位 effect 的清理函数里；
+  否则定位后树一变化（`rows` 变化）就会清掉计时器，高亮永久停留。
+
+验证：
+
+- `node --check`、`check-static.ps1`（47 项 0 失败）、`render-smoke.mjs`（33/33）。
+- 真机阻塞：本机 profile 的 `bundles/dsh-workspace-extsidebar` junction 在 20:56 被
+  并行会话改指到 `E:\work\AIDev\dsh-workspace-extsidebar-terminal`（该会话 21:00–21:01
+  仍在用共享 DSH 截图取证，`tmp/evidence/terminal-live.png` 等）。为不打断对方，本轮
+  **未抢占/重指 profile junction，也未再重启共享 DSH**；仅做了静态与渲染层验证。
+  待并行会话结束后需补做真机：名称搜索 `target-dir` → 点击目录命中 → 断言
+  `data-revealed=true`、行矩形在 `.wsr-tree` 可视区内、`scrollTop>0`、搜索框已清空。
+- 同期该并行会话也在**本工作树**写入未提交改动（`index.js` 的 `/res/names` 流式名称搜索、
+  `client.js` 的 `runNameSearch`、根目录 `pick0.js`）；这些不是本任务的改动，未触碰。
+  本任务在 `client.js` 的改动仅为：`revealTarget` / `openSearchDir` 请求定位、`FileTree`
+  的行节点登记与滚动/高亮 effect、`data-revealed` 样式与属性。
+- 临时夹具 `E:\work\dsh-plugin\__reveal_test__`（30 个同级目录 + 深层
+  `d30/target-dir`）已删除，工作区恢复 `.git/plugin/AGENTS.md`。
+
+##### 名称搜索：取消总量上限 + 空目录（2026-12-11）
+
+用户要求：1）不做总量上限，分批推进，限制单批大小，但必须把目录搜索完，每批把
+新增结果补充到末尾；2）空目录也要能搜到。
+
+背景：名称搜索原先调用宿主 `workspaceFiles.search`。宿主默认
+`search.maxResults=512`、`search.maxEntries=100000`，超出静默截断；它内部用
+`rg --files` 只产出文件，再推导祖先目录，因此空目录永远不会出现。
+
+实现：
+
+- Host `index.js` 新增 `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，
+  NDJSON 输出 `batch` / `done` / `error`。可见文件仍由 ripgrep 列出
+  （`respectGitignore` / `includeHidden` 语义不变），目录用广度优先遍历补齐；
+  `--no-ignore --hidden` 的目录集合减去可见集合，用来剪掉“文件全部被 ignore/hidden
+  排除”的子树，其余目录（含空目录、只含空子目录的目录）都参与匹配。
+- 每 256 条或 120ms flush 一帧；无总量上限、无 deadline；客户端断开即 kill rg
+  并停止遍历。
+- 客户端新增 `runNameSearch`，按帧追加 `tabs.search.matches`，沿用 120ms 提交
+  节奏；名称模式不再调用 `files.search`。符号链接/目录联接不跟随（与宿主搜索
+  一致），VCS 元数据始终排除。
+- 持久化收紧：名称搜索结果 >2000 条时只把查询写入 localStorage，`matches` 置
+  null，重载后由挂载 effect 重跑；否则无上限结果会在每次 flush 序列化并可能撑爆
+  配额。render-smoke 新增 `persist` 覆盖 big / small / loading / content 四种。
+- 测试：`host-smoke` 新增 5 项（600 命中多批、空目录、只含空子目录、gitignore
+  0/1、hidden 0/1）；`render-smoke` 新增 `name-run`（3 条目录批追加）并通过
+  33/33 场景。
+- 真机：临时把 profile junction 指向本仓，在 `E:\work\dsh-plugin` 建 600 个
+  `wsrnamehit-*.txt` + 空目录 + `.ignore` / hidden 夹具。直连路由 HTTP 200，
+  4 帧（3 个 batch，600 hits）；UI「600 个匹配」、600 行、`truncated=false`；
+  空目录 1 命中；ignore 开关 0→1；hidden 开关 0→1。证据
+  `tmp/evidence/name-search-600.png`、`tmp/evidence/name-search-empty-dir.png`、
+  `tmp/evidence/name-search-verification.md`。复验后 junction 还原到
+  `-terminal`，夹具已删除。
+- 遗留：目录联接/符号链接仍不搜索；`partial=true`（rg 退出码 2）尚未在 UI 提示。
+
+##### 真机 UI 验收（2026-12-12）
+
+按 `tests/ACCEPTANCE.md` 在 DSH `0.2.2-rc.5` 上执行；profile bundle junction 指向本仓，
+工作区 `E:\work\dsh-plugin`，夹具 `wsr-acceptance` 验收后删除。完整记录见
+`tmp/evidence/ACCEPTANCE-2026-12-12.md`。
+
+通过：U1（插件列表两项）、U2（2560 逻辑宽四轨；1280 宽开第三栏时第四栏按设计让位）、
+U4（Ctrl+Alt+W 真实按键）、U5（列头收起/入口恢复，宽 600）、F1/F2（懒加载、100ms
+自动刷新）、F3（600 命中、点击打开）、F4（md + mermaid SVG）、F5（HTML 沙箱无
+allow-same-origin）、F6（JSONL 卡片）、F7（raw token 内联图）、F8（50001 行文件过大）、
+F9/F9a（树菜单 + TortoiseGit 子菜单）、F10（多选/批量确认）、F13（工作区文件自动保存 +
+外部改动冲突）、G2/G3/G4（暂存/未暂存 diff、?? 徽标、非仓库提示）、R1/R2/R3（右栏回归、
+收起右栏、686 宽让位且 glyph 琥珀色）、T1（多开/关闭/中键关闭）、T3/T4（工作区/会话
+切换）、S1–S4（单一清除、601 条内容搜索 done、中文 `<mark>` 高亮、完整路径页签）、
+S6–S10（自动保存、Ctrl+F、Ctrl+Shift+F、快捷键设置、日志无新错误）、名称搜索四项
+（600/空目录/ignore 0→1/hidden 0→1）。
+
+发现（已列入 `NOTES.md` 待办）：
+
+- **U3 FAIL**：左栏收起后宽 0，不是 56px 铁轨，插件 footer 入口不可见（fork/上游行为）。
+- **T2 PARTIAL**：页签/激活项/顺序/宽度恢复，树展开状态不恢复（只到根层）。
+- **G1 边界**：无提交仓库 `## No commits yet on master` 被解析成分支 `No`。
+- **外部路径页签保存**：完整路径打开的文件编辑后自动保存报 `path is required`；
+  工作区相对路径页签正常。
+- 跳过：F11 100MB 上传、T1 拖拽排序、T5 无工作区会话、R5 卸载、S5 SVN、S9 重录快捷键；
+  F12 打包下载已按产品决策移除（手册该条过期）。
+- S10：日志最后一次写入是 2026-12-11 20:56:59（旧 `-terminal` 构建的 `loadChunk`
+  错误），本轮重启后无新条目。

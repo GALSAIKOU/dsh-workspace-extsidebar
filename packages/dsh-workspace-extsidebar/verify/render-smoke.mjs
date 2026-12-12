@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -892,6 +892,55 @@ await (async () => {
     console.log("PASS  content search streams a response to completion");
   } catch (error) {
     console.log(`FAIL  content search run :: ${error && error.message}`);
+  }
+})();
+
+let nameRunOk = false;
+await (async () => {
+  try {
+    const patches = [];
+    const frames =
+      [
+        JSON.stringify({
+          type: "batch",
+          matches: [
+            { path: "a.md", type: "file" },
+            { path: "empty-dir", type: "directory" },
+          ],
+        }),
+        JSON.stringify({ type: "batch", matches: [{ path: "nested/empty-dir", type: "directory" }] }),
+        JSON.stringify({ type: "done", total: 3, partial: false, truncated: false }),
+      ].join("\n") + "\n";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(frames, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+    try {
+      await internals.runNameSearch({
+        carrier: "s1",
+        term: "empty",
+        requestId: 1,
+        controller: new AbortController(),
+        workspaceId: internals.regionSource.getSnapshot().workspaceId,
+        patchSearch: (patch) => patches.push(patch),
+        prefs: { includeHidden: false, respectGitignore: true },
+        isCurrent: () => true,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    const done = patches[patches.length - 1];
+    if (!done || done.state !== "done" || done.running !== false) throw new Error("the run never completed");
+    if (!Array.isArray(done.matches) || done.matches.length !== 3) {
+      throw new Error(`matches=${done.matches ? done.matches.length : "missing"}`);
+    }
+    if (done.matches[1].type !== "directory" || done.matches[2].path !== "nested/empty-dir") {
+      throw new Error("directory batches were not appended in order");
+    }
+    if (done.truncated !== false) throw new Error("the streamed name search reported truncation");
+    nameRunOk = true;
+    console.log("PASS  name search appends directory batches to completion");
+  } catch (error) {
+    console.log(`FAIL  name search run :: ${error && error.message}`);
   }
 })();
 
@@ -1671,6 +1720,27 @@ try {
   console.log(`FAIL  layout switch :: ${error && error.message}`);
 }
 
+let searchPersistOk = false;
+try {
+  const bigMatches = Array.from({ length: 2500 }, (_, index) => ({ path: `bulk-${index}.txt`, type: "file" }));
+  const big = internals.persistableSearch({ mode: "name", state: "done", matches: bigMatches });
+  if (big.matches !== null) throw new Error("a large finished name result set was persisted in full");
+  const small = internals.persistableSearch({ mode: "name", state: "done", matches: bigMatches.slice(0, 5) });
+  if (!Array.isArray(small.matches) || small.matches.length !== 5) {
+    throw new Error("a small finished name result set was not persisted");
+  }
+  const loading = internals.persistableSearch({ mode: "name", state: "loading", matches: bigMatches.slice(0, 5) });
+  if (loading.matches !== null) throw new Error("an in-flight name result set was persisted");
+  const content = internals.persistableSearch({ mode: "content", state: "done", matches: bigMatches });
+  if (!Array.isArray(content.matches) || content.matches.length !== 2500) {
+    throw new Error("content search persistence changed");
+  }
+  searchPersistOk = true;
+  console.log("PASS  large name searches persist compactly, small ones survive");
+} catch (error) {
+  console.log(`FAIL  name search persistence :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -1688,11 +1758,13 @@ const total =
   (highlightOk ? 1 : 0) +
   (contentStreamOk ? 1 : 0) +
   (contentRunOk ? 1 : 0) +
+  (nameRunOk ? 1 : 0) +
+  (searchPersistOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
   (tortoiseTabOk ? 1 : 0) +
   (tortoiseNestedOk ? 1 : 0);
-const expected = scenarios.length + 20;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 22;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

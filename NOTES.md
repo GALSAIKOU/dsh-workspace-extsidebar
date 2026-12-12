@@ -4,9 +4,19 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
+
+- [x] 2026-12-11 搜索目录命中真机补验：代码已补「展开祖先 → 高亮目标行 → 只滚树容器」，`node --check` / `check-static` / `check-pii` / `render-smoke 33/33` 通过；**2026-12-12 本轮验收已补做**：`empty-dir` 搜索结果点击后搜索清空、200ms 内 `data-revealed=true`（目标在首屏，`scrollTop=0`）
+
+- [x] 2026-12-12 真机 UI 验收：按 `tests/ACCEPTANCE.md` 执行 U1–U5 / F1–F10、F13 / G1–G4 / R1–R3 / T1–T4 / S1–S4、S6–S10 及名称搜索四项新行为。通过 U1/U2/U4/U5、F1–F10、F13（工作区文件）、G2–G4、R1–R3、T1、T3/T4、S1–S4、S6–S10；名称搜索 600 命中/空目录/ignore/hidden 全过。**发现 4 个待处理项（见下）**；证据 `tmp/evidence/ACCEPTANCE-2026-12-12.md` 与 `U*/F*/S*/R*` 截图
+- [ ] 2026-12-12 真机验收问题：左栏收起是 0px 而非 56px 铁轨，插件 footer 入口不可见（U3，fork/上游行为）
+- [ ] 2026-12-12 真机验收问题：T2 重启后树展开状态未恢复（只加载根层；`tabs.tree` 未持久化展开路径）
+- [ ] 2026-12-12 真机验收问题：无提交 Git 仓库分支名显示 `No`（`## No commits yet on master` 被 `parseStatus` 取首词）
+- [ ] 2026-12-12 真机验收问题：完整路径打开的外部页签编辑后自动保存失败（`path is required`）；工作区相对路径页签正常
+
+- [x] 2026-12-11 名称搜索取消总量上限 + 空目录：名称搜索从宿主 `workspaceFiles.search`（512 条 / 100000 文件上限、无空目录）改为插件 Host 流式 `GET /workspace-region/res/names`。ripgrep 列可见文件，BFS 补目录（含空目录），每 256 条 / 120ms 一帧追加，无总量上限；ignore/hidden 开关语义不变。host-smoke 新增 5 项、render-smoke `name-run` 通过；真机 600 命中 / 空目录 / ignore 0→1 / hidden 0→1，证据 `tmp/evidence/name-search-*`（见 `notes/dsh-extsidebar.md`）
 
 - [x] 2026-12-11 第四栏宽度随轨道缓动：会话切换 / 手动开关右栏时，第四栏面板不再瞬间跳到新解算宽度。fork 在 `[data-animating]` 时给 workspace 座位占用者根节点加 `width` 过渡（需穿透 `[data-slot="workspacebar"]` 的 `display:contents` 包装层），拖拽 / 右栏 fullscreen / instant / reduced-motion 关闭。全量门禁 6 步 + render-smoke 33/33；真机 CDP 采样 300→600 与 600→300 面板宽与列宽逐帧一致，拖拽无过渡、reduced-motion 瞬时；证据 `tmp/evidence/anim-*`。遗留：面板内部 520px 阈值读最终解算宽度，动画期间树/告警条约提前 300ms 切换（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 文件树显隐与内容分屏解耦：`withPanes` / 归一化不再把分屏强制成 `side`，`showSide` 只看树开关；工具栏开关只切树、保留窗格；搜索自动开树但不清分屏。render-smoke 33/33（新增「树隐藏时的分屏」），真机 CDP 验证拖拽后 `layout=stacked`、树保持隐藏且 2 窗格，开关两次仍 2 窗格，证据 `tmp/evidence/tree-split-decouple-*`（见 `notes/dsh-extsidebar.md`）

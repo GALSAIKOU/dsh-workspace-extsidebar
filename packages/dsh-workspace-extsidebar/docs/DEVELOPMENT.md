@@ -64,8 +64,14 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 |---|---|
 | `list(sessionId, path, signal)` | 懒加载目录；根目录传 `"."`，子目录传工作区相对路径 |
 | `read(sessionId, path, {offset,limit}, signal)` | 预览文本页（1 基行号；`lines`/`eof` 是权威行数） |
-| `search(sessionId, {query,excludedPaths,includeHidden,respectGitignore}, signal)` | 全局搜索 |
+| `search(sessionId, {query,excludedPaths,includeHidden,respectGitignore}, signal)` | 全局搜索（宿主 API；名称搜索已改走插件路由，见 §3.6） |
 | `changes(sessionId, path, signal)` | `AsyncIterable<『ready』|『change』>`，目录 watch |
+
+- **名称搜索不再使用宿主的 `search`**：宿主默认 `search.maxResults=512`、
+  `search.maxEntries=100000`，超出会截断，而且只返回文件与由文件推导的祖先目录，
+  空目录永远搜不到。0.9.x 起客户端改走插件 Host 的流式
+  `GET /workspace-region/res/names`（见 §3.6）。上表保留 `search` 仅作宿主 API 参考，
+  `list`/`read`/`stat`/`changes` 的载体会话语义不变。
 
 - **载体会话**：工作区无自己的 Session，文件调用取该工作区 `sessions` 中
   `updatedAt` 最大的非归档会话（`carrierSessionId`）。载体变化会重建 watch。
@@ -376,12 +382,24 @@ AbortController，卸载时取消。
   `filterActive` 为真时漏斗按钮高亮。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`，
   可保存 / 应用 / 删除；名字重复时覆盖，空名拒绝。
-- **结果不限条数**：内容搜索由宿主用打包的 ripgrep 流式输出 NDJSON
+- **名称搜索（无总量上限 + 空目录）**：客户端请求
+  `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，Host 用
+  `rg --files` 列出可见文件（`respectGitignore` / `includeHidden` 语义与宿主搜索
+  一致），再按广度优先遍历目录补上目录命中与空目录。结果以 NDJSON `batch` 帧
+  流式回传：每 256 条或 120ms flush 一次，客户端按到达顺序追加，不在客户端或
+  Host 做总量截断。目录只忽略“其文件全部被 ignore/hidden 排除”的子树
+  （`--no-ignore --hidden` 的目录集合减去可见集合），其余目录（含空目录）都会
+  参与匹配；符号链接/目录联接不跟随（与宿主搜索一致），VCS 元数据始终排除。
+  `done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated` 恒为 false。
+  持久化时只有「已完成且 ≤2000 条」的名称结果写入 `matches`；更大的结果集只保留
+  查询，重载后由挂载 effect 重新搜索，避免无上限结果撑爆 localStorage。
+- **内容搜索**：仍由宿主用打包的 ripgrep 流式输出 NDJSON
   （`GET /workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`（120ms）
   分批提交，结果是「逐渐列出」而不是一次大绘制；每个文件最多保留
   `CONTENT_HUNKS_PER_FILE`（50）条命中用于展示，但计数是真实总数。
-- **宿主保护**：`--max-count` 每文件、`max` 总记录预算、`deadlineMs` 超时、
-  `stdio: ignore` 防 ripgrep 读 stdin 挂死、跳过 `.git` / `node_modules`。
+- **宿主保护**：内容搜索的 `--max-count` / 总记录预算 / `deadlineMs` 已按用户
+  要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死、跳过
+  `.git` / `node_modules` 的保护仍在。
 - 注意：搜索提交走 `commitSearch`，**绕过 `normalizeTabs`**——
   后者会丢弃 `groups` 这类流式字段，导致每一帧都把结果清空。
 

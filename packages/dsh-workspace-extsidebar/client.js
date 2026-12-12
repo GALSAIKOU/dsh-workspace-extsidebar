@@ -79,6 +79,12 @@ window.__ModuleLoader__.load({
     // Search results render in batches so a large result set never blocks the
     // UI in one paint (feedback #2).
     const SEARCH_BATCH = 200;
+    // A name search has no total cap, so the streamed match array can grow
+    // into the hundreds of thousands. Persisting that on every batch would
+    // burn localStorage quota and spend most of a flush serializing it; small
+    // finished result sets still survive a reload, and larger ones re-run
+    // from the persisted query on mount.
+    const SEARCH_PERSIST_MAX = 2000;
     // Content-search streaming cadence and per-file preview cap. The COUNT of
     // hits is always the real total; only the lines drawn under one file are
     // capped so a hot file cannot flood the list.
@@ -2434,6 +2440,7 @@ window.__ModuleLoader__.load({
         ".wsr-row{display:flex;align-items:center;gap:4px;width:100%;box-sizing:border-box;text-align:left;padding:3px 8px;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap;overflow:hidden}",
         ".wsr-row:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-row[data-selected='true']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 12%,transparent)}",
+        ".wsr-row[data-revealed='true']{background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 14%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 45%,transparent)}",
         ".wsr-row:focus{outline:none}",
         ".wsr-row:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}",
         ".wsr-rowActions{display:none;align-items:center;gap:2px;flex:none;margin-left:auto}",
@@ -3128,11 +3135,28 @@ window.__ModuleLoader__.load({
      * keeps `query`/`mode`/`matches` across a reload and drops the transient
      * grouping.
      */
+    /**
+     * The search object that goes to localStorage. A name search has no total
+     * cap, so a finished result set above SEARCH_PERSIST_MAX (or any in-flight
+     * one) is stored without its matches: the query survives and the mount
+     * effect re-runs it, instead of burning quota on every streamed batch.
+     * Content searches keep their compact group list.
+     */
+    function persistableSearch(search) {
+      if (search.mode !== "name") return search;
+      if (search.state === "done" && Array.isArray(search.matches) && search.matches.length <= SEARCH_PERSIST_MAX) {
+        return search;
+      }
+      return { ...search, matches: null };
+    }
+
     function commitSearch(nextSearch) {
       const committed = { ...tabsSource.getSnapshot(), search: nextSearch };
       tabsSource.set(committed);
       const region = regionSource.getSnapshot();
-      if (typeof region.workspaceId === "string") persistTabs(region.workspaceId, committed);
+      if (typeof region.workspaceId === "string") {
+        persistTabs(region.workspaceId, { ...committed, search: persistableSearch(nextSearch) });
+      }
     }
 
     /** Append one content hit to its file's group, creating the group. */
@@ -3271,6 +3295,103 @@ window.__ModuleLoader__.load({
           state: "done",
           running: false,
         });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        patchSearch({ matches: [], groups: [], state: "error", error: errorMessage(error), running: false });
+      }
+    }
+
+    /**
+     * Stream a NAME search. The host walks the workspace and sends matching
+     * files and directories as NDJSON batches; the client appends them in
+     * arrival order. There is no total cap, and empty directories are part of
+     * the result set (the old host search only returned files and their
+     * matching ancestors).
+     */
+    async function runNameSearch(options) {
+      const { term, requestId, controller, workspaceId, patchSearch, prefs, isCurrent } = options;
+      if (options.carrier === undefined || options.carrier === null) {
+        patchSearch({ matches: [], groups: [], state: "error", error: "no-carrier", running: false });
+        return;
+      }
+      const params = new URLSearchParams({
+        sessionId: String(options.carrier),
+        q: term,
+        hidden: prefs.includeHidden === true ? "1" : "0",
+        gitignore: prefs.respectGitignore !== false ? "1" : "0",
+      });
+      patchSearch({ matches: [], groups: [], state: "loading", running: true, truncated: false, error: undefined });
+      const matches = [];
+      const seen = new Set();
+      let lastFlush = 0;
+      // Batch commits at the same cadence as content search: a workspace-wide
+      // name search can produce thousands of hits, and one commit per server
+      // batch would persist far more often than the UI needs.
+      const flush = (force) => {
+        const now = Date.now();
+        if (!force && now - lastFlush < CONTENT_FLUSH_MS) return;
+        lastFlush = now;
+        patchSearch({ matches: matches.slice(), state: "loading", running: true, truncated: false });
+      };
+      try {
+        const response = await fetch(`/workspace-region/res/names?${params.toString()}`, {
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (!response.ok || response.body === null) {
+          patchSearch({ matches: [], groups: [], state: "error", error: `request failed (${response.status})`, running: false });
+          return;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let pending = "";
+        let failure = null;
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          pending += decoder.decode(value, { stream: true });
+          let newline;
+          while ((newline = pending.indexOf("\n")) !== -1) {
+            const line = pending.slice(0, newline);
+            pending = pending.slice(newline + 1);
+            if (line === "") continue;
+            let frame;
+            try {
+              frame = JSON.parse(line);
+            } catch {
+              continue;
+            }
+            if (frame.type === "batch" && Array.isArray(frame.matches)) {
+              for (const match of frame.matches) {
+                const path = typeof match.path === "string" ? match.path : "";
+                if (path === "" || seen.has(path)) continue;
+                seen.add(path);
+                matches.push({ path: path, type: match.type === "directory" ? "directory" : "file" });
+              }
+              flush(false);
+            } else if (frame.type === "done") {
+              flush(true);
+              patchSearch({ matches: matches.slice(), state: "done", truncated: false, running: false, scanned: matches.length, error: undefined });
+              return;
+            } else if (frame.type === "error") {
+              failure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
+            }
+          }
+          if (!isCurrent(requestId)) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
+        }
+        if (!isCurrent(requestId)) return;
+        if (regionSource.getSnapshot().workspaceId !== workspaceId) return;
+        if (failure !== null) {
+          patchSearch({ matches: [], groups: [], state: "error", error: failure, running: false });
+          return;
+        }
+        // A host that ends the stream without a `done` frame still produced
+        // a complete result set as far as this client can tell.
+        flush(true);
+        patchSearch({ matches: matches.slice(), state: "done", truncated: false, running: false, scanned: matches.length, error: undefined });
       } catch (error) {
         if (controller.signal.aborted) return;
         patchSearch({ matches: [], groups: [], state: "error", error: errorMessage(error), running: false });
@@ -4480,6 +4601,42 @@ window.__ModuleLoader__.load({
       const anchorRef = useRef(null);
       const selectVisibleRef = useRef([]);
       selectVisibleRef.current = rows.map((row) => row.path);
+      // Reveal support (§6.1): the scroll container, the row nodes by path and
+      // the row currently flashing. A directory hit asks for a reveal before
+      // its level exists, so the effect below waits for the row to appear.
+      const treeRef = useRef(null);
+      const rowNodesRef = useRef(new Map());
+      const [revealedPath, setRevealedPath] = useState(null);
+      const revealDoneRef = useRef(0);
+      const reveal = props.reveal !== undefined && props.reveal !== null ? props.reveal : null;
+      const revealSeq = reveal === null ? 0 : reveal.seq;
+      useEffect(() => {
+        if (reveal === null || searching) return undefined;
+        if (revealDoneRef.current === revealSeq) return undefined;
+        const node = rowNodesRef.current.get(reveal.path);
+        if (node === undefined) return undefined;
+        const box = treeRef.current;
+        if (box !== null && box !== undefined && typeof node.getBoundingClientRect === "function") {
+          // Scroll ONLY the tree's own container (§6.1), never the column.
+          const rowRect = node.getBoundingClientRect();
+          const boxRect = box.getBoundingClientRect();
+          if (rowRect.top < boxRect.top) box.scrollTop -= boxRect.top - rowRect.top;
+          else if (rowRect.bottom > boxRect.bottom) box.scrollTop += rowRect.bottom - boxRect.bottom;
+        }
+        revealDoneRef.current = revealSeq;
+        setRevealedPath(reveal.path);
+        // Consume the request so a later remount cannot replay a stale reveal.
+        if (typeof props.onRevealed === "function") props.onRevealed();
+        // `rows` changes when a lazily loaded level arrives, which is also when
+        // the target row first exists.
+      }, [revealSeq, searching, rows]);
+      // The highlight is transient; its timer must NOT share the reveal
+      // effect, whose cleanup runs whenever the tree rows change.
+      useEffect(() => {
+        if (revealedPath === null) return undefined;
+        const timer = window.setTimeout(() => setRevealedPath(null), 1800);
+        return () => window.clearTimeout(timer);
+      }, [revealedPath]);
       const loadRef = useRef(null);
       loadRef.current = (path, signal) => loadDir(props.ctx, props.sessionId, path, signal);
 
@@ -4723,10 +4880,25 @@ window.__ModuleLoader__.load({
           );
         }
         const isDir = row.type === "directory";
+        // A compact chain row represents every segment in `chainPaths`, so a
+        // reveal aimed at the chain TAIL must light up the row as well.
+        const isRevealed =
+          revealedPath !== null &&
+          (revealedPath === row.path ||
+            (Array.isArray(row.chainPaths) && row.chainPaths.includes(revealedPath)));
         return h(
           "div",
           {
             key: row.contentParent === true ? `file:${row.path}` : row.path,
+            ref: (node) => {
+              // Register the chain segments too: the reveal target may be a
+              // tail that has no row of its own in compact mode.
+              const paths = [row.path].concat(Array.isArray(row.chainPaths) ? row.chainPaths : []);
+              for (const path of paths) {
+                if (node === null) rowNodesRef.current.delete(path);
+                else rowNodesRef.current.set(path, node);
+              }
+            },
             role: "treeitem",
             className: "wsr-row",
             tabIndex: 0,
@@ -4862,6 +5034,7 @@ window.__ModuleLoader__.load({
               }
             },
             "data-selected": tree.selected[row.path] === true || undefined,
+            "data-revealed": isRevealed || undefined,
             "data-git": statusByPath[row.path] || undefined,
             "data-content": row.contentParent === true || undefined,
           },
@@ -4986,6 +5159,7 @@ window.__ModuleLoader__.load({
         "div",
         {
           className: "wsr-tree",
+          ref: treeRef,
           role: "tree",
           onContextMenu: (event) => {
             // Right-clicking a ROW is handled and stopped by the row itself.
@@ -6877,6 +7051,11 @@ window.__ModuleLoader__.load({
       // or browsed (DESIGN-files-interaction §6 通用约定). Falls back to the
       // workspace root; the creator row shows the target in its title.
       const [targetDir, setTargetDir] = useState("");
+      // A search DIRECTORY hit asks the tree to reveal that row (§6.1):
+      // expand/load its ancestors, scroll it into view and flash a highlight.
+      // `seq` retriggers the reveal when the same directory is picked twice.
+      const [revealTarget, setRevealTarget] = useState(null); // { path, seq }
+      const revealSeqRef = useRef(0);
       // Row/selection context menu (DESIGN-files-interaction §5.1):
       // { path, isDir, x, y } — null closes it.
       const [menu, setMenu] = useState(null);
@@ -7012,6 +7191,10 @@ window.__ModuleLoader__.load({
         setExpanded(Array.from(set));
         setTargetDir(rel);
         setQuery("");
+        // The tree may only learn the row after its level finishes loading;
+        // the tree waits for it, then scrolls + highlights it (§6.1).
+        revealSeqRef.current += 1;
+        setRevealTarget({ path: rel, seq: revealSeqRef.current });
       };
       const noticeTimerRef = useRef(null);
       const flash = (kind, text) => {
@@ -7557,12 +7740,12 @@ window.__ModuleLoader__.load({
             void openPathAsTab(query);
             return;
           }
-          const files = workspaceFilesOf(props.ctx);
-          if (files === undefined || carrier === null || carrier === undefined) {
+          if (carrier === null || carrier === undefined) {
             patchSearch({ matches: [], groups: [], state: "error", error: "no-carrier" });
             return;
           }
           if (searchPrefs.mode === "content") {
+            const files = workspaceFilesOf(props.ctx);
             void runContentSearch({
               files,
               carrier,
@@ -7577,40 +7760,16 @@ window.__ModuleLoader__.load({
             });
             return;
           }
-          patchSearch({ state: "loading", running: true });
-          files
-            .search(
-              carrier,
-              {
-                query: term,
-                excludedPaths: [],
-                includeHidden: searchPrefs.includeHidden === true,
-                respectGitignore: searchPrefs.respectGitignore !== false,
-              },
-              controller.signal,
-            )
-            .then((result) => {
-              if (requestId !== searchRequestRef.current) return;
-              if (regionSource.getSnapshot().workspaceId !== workspaceId) return;
-              const unwrapped = unwrapRemote(result);
-              if (!unwrapped.ok) {
-                patchSearch({ matches: [], state: "error", error: unwrapped.error, running: false });
-                return;
-              }
-              const value = unwrapped.value || {};
-              patchSearch({
-                matches: Array.isArray(value.matches) ? value.matches : [],
-                state: "done",
-                truncated: value.truncated === true,
-                running: false,
-              });
-            })
-            .catch((error) => {
-              if (requestId !== searchRequestRef.current) return;
-              if (regionSource.getSnapshot().workspaceId !== workspaceId) return;
-              if (controller.signal.aborted) return;
-              patchSearch({ matches: [], state: "error", error: errorMessage(error), running: false });
-            });
+          void runNameSearch({
+            carrier,
+            term,
+            requestId,
+            controller,
+            workspaceId,
+            patchSearch,
+            prefs: searchPrefs,
+            isCurrent: (id) => id === searchRequestRef.current,
+          });
         }, 250);
         return () => {
           window.clearTimeout(timer);
@@ -8178,6 +8337,8 @@ window.__ModuleLoader__.load({
           t: t,
           sort: tabs.tree.sort,
           search: search,
+          reveal: revealTarget,
+          onRevealed: () => setRevealTarget(null),
           // Opening a file from the tree never disturbs an existing split: it
           // fills the focused pane when one exists, otherwise it is a plain
           // tab open. A NEW pane only comes from dragging.

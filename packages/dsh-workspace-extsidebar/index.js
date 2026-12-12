@@ -1755,6 +1755,17 @@ async function handleResource(req, res, ctx, fence) {
     return
   }
 
+  // Name search: streamed batches, no total cap, empty directories included.
+  if (method === 'names') {
+    if (req.method !== 'GET') {
+      res.writeHead(405)
+      res.end()
+      return
+    }
+    await handleNameSearch(req, res, ctx, url)
+    return
+  }
+
   if (req.method !== 'POST') {
     writeJson(res, 405, { ok: false, error: { code: 'method-error', message: 'method not allowed' } })
     return
@@ -2006,6 +2017,352 @@ async function handleContentSearch(req, res, ctx, url) {
     finish({ type: 'done', code: code ?? 0, partial: code === 2, stderr: stderr.trim().slice(0, 512) })
   })
 }
+/* ------------------------------------------------------------------ *
+ *  Workspace name search (streamed)                                   *
+ *                                                                     *
+ *  The fourth column used to delegate name search to the host's       *
+ *  `workspaceFiles.search`, which caps results at 512 and the scanned *
+ *  file set at 100000, and never returns empty directories. This      *
+ *  route owns the whole walk instead: ripgrep supplies the exact      *
+ *  ignore/hidden semantics for FILES (the same rules the host search  *
+ *  used), and a breadth-first directory walk adds matching            *
+ *  directories - including empty ones - in append-only batches.       *
+ *                                                                     *
+ *  No total cap and no deadline: the scan runs to completion. The     *
+ *  only stop condition is the client disappearing (response closed).  *
+ * ------------------------------------------------------------------ */
+
+const NAME_BATCH_SIZE = 256
+const NAME_FLUSH_MS = 120
+const NAME_QUERY_MAX = 2048
+const SEARCH_SKIP_DIR_SET = new Set(SEARCH_SKIP_DIRS)
+
+/** Case-insensitive substring match, mirroring the host's search grammar. */
+function nameMatcher(query) {
+  const needle = query.toLowerCase()
+  const byPath = query.includes('/')
+  return (target) => {
+    const subject = byPath ? target : target.slice(target.lastIndexOf('/') + 1)
+    return subject.toLowerCase().includes(needle)
+  }
+}
+
+/** Every ancestor directory of a `/`-joined relative file path. */
+function addPathAncestors(target, set) {
+  let at = target.lastIndexOf('/')
+  while (at > 0) {
+    const dir = target.slice(0, at)
+    set.add(dir)
+    at = dir.lastIndexOf('/')
+  }
+}
+
+/**
+ * Run `rg --files` and stream NUL-separated relative paths to `onPath`.
+ * The caller tracks the child for cancellation; `control.stopped()` is
+ * checked between records so a closed response stops the scan immediately.
+ */
+function spawnRgList(executable, root, options, onPath, control) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      '--no-config',
+      '--files',
+      '--sort=path',
+      '--null',
+      '--path-separator=/',
+      ...(options.hidden ? ['--hidden'] : []),
+      ...(options.ignore ? [] : ['--no-ignore']),
+      // VCS metadata is never part of a workspace search, even with
+      // `--hidden --no-ignore` (the pruning pass uses both).
+      ...SEARCH_SKIP_DIRS.map((name) => `--glob=!${name}`),
+    ]
+    let child
+    try {
+      child = spawn(executable, args, {
+        cwd: root,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } catch (error) {
+      reject(error)
+      return
+    }
+    if (control !== undefined && typeof control.track === 'function') control.track(child)
+    let pending = ''
+    let stderr = ''
+    let settled = false
+    const deliver = (raw) => {
+      const target = raw.replace(/\\/g, '/').replace(/^\.\//, '')
+      if (target !== '') onPath(target)
+    }
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      if (control !== undefined && control.stopped()) return
+      pending += chunk
+      let at
+      while ((at = pending.indexOf('\0')) !== -1) {
+        const raw = pending.slice(0, at)
+        pending = pending.slice(at + 1)
+        deliver(raw)
+        if (control !== undefined && control.stopped()) return
+      }
+    })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 1024) stderr += chunk
+    })
+    child.on('error', (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    })
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      // ng terminates every record with NUL, but flush a final fragment
+      // defensively so a provider that omits the last terminator still
+      // reports its final path.
+      if (pending !== '') {
+        deliver(pending)
+        pending = ''
+      }
+      resolve({ code: code ?? 0, stderr: stderr.trim() })
+    })
+  })
+}
+
+/**
+ * Stream matching workspace entries as NDJSON batches:
+ *   {type:"batch", matches:[{path, type}]}
+ *   {type:"done", total, partial}
+ *   {type:"error", code, message}
+ *
+ * Files come from ripgrep (ignore/hidden rules intact). Directories are
+ * emitted for every matching ancestor of a visible file AND from a
+ * breadth-first walk, so empty directories are searchable. A directory
+ * whose only files are ignored/hidden is pruned: it is the directory
+ * analogue of an ignored file. Everything else streams in discovery order
+ * and is appended by the client; there is no result cap.
+ */
+async function handleNameSearch(req, res, ctx, url) {
+  const sessionId = url.searchParams.get('sessionId')
+  const query = (url.searchParams.get('q') ?? '').trim()
+  if (sessionId === null || sessionId === '') {
+    writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'sessionId is required' } })
+    return
+  }
+  if (query === '' || query.length > NAME_QUERY_MAX) {
+    writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'q is required (and bounded)' } })
+    return
+  }
+  const includeHidden = url.searchParams.get('hidden') === '1'
+  const respectGitignore = url.searchParams.get('gitignore') === '1'
+  let root
+  try {
+    root = await workspaceRootOf(ctx, sessionId)
+  } catch (error) {
+    const status = error instanceof FsError ? error.status : 500
+    writeJson(res, status, {
+      ok: false,
+      error: { code: 'bad-request', message: error instanceof Error ? error.message : String(error) },
+    })
+    return
+  }
+  let rootInfo
+  try {
+    rootInfo = await stat(root)
+  } catch (error) {
+    writeJson(res, 404, {
+      ok: false,
+      error: { code: 'not-found', message: `no workspace root at "${root}"` },
+    })
+    return
+  }
+  if (!rootInfo.isDirectory()) {
+    writeJson(res, 400, { ok: false, error: { code: 'not-a-directory', message: `"${root}" is not a directory` } })
+    return
+  }
+  const executable = await resolveRipgrep()
+  res.writeHead(200, {
+    'content-type': 'application/x-ndjson; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-accel-buffering': 'no',
+  })
+  const write = (payload) => {
+    if (res.writableEnded || res.destroyed) return false
+    try {
+      res.write(`${JSON.stringify(payload)}\n`)
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (executable === undefined) {
+    write({ type: 'error', code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' })
+    res.end()
+    return
+  }
+
+  const matchesQuery = nameMatcher(query)
+  const seen = new Set()
+  const visibleAncestors = new Set()
+  const allAncestors = new Set()
+  let sent = 0
+  let batch = []
+  let lastFlush = Date.now()
+  let finished = false
+  let stopped = false
+  const children = new Set()
+
+  const flush = () => {
+    if (batch.length === 0) return
+    const payload = batch
+    batch = []
+    lastFlush = Date.now()
+    write({ type: 'batch', matches: payload })
+  }
+  const pushMatch = (match) => {
+    if (seen.has(match.path)) return
+    seen.add(match.path)
+    batch.push(match)
+    sent += 1
+    if (batch.length >= NAME_BATCH_SIZE) flush()
+  }
+  const timer = setInterval(flush, NAME_FLUSH_MS)
+  if (typeof timer.unref === 'function') timer.unref()
+
+  const stop = () => {
+    stopped = true
+    for (const child of children) {
+      try {
+        child.kill()
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  const finish = (payload) => {
+    if (finished) return
+    finished = true
+    clearInterval(timer)
+    flush()
+    if (payload !== undefined) write(payload)
+    if (!res.writableEnded) res.end()
+    stop()
+  }
+  const onClose = () => {
+    if (!finished) {
+      finished = true
+      clearInterval(timer)
+      stop()
+    }
+  }
+  // The web adapter's request is not an EventEmitter; the response is.
+  if (typeof res.on === 'function') res.on('close', onClose)
+  if (typeof req.on === 'function') req.on('close', onClose)
+
+  const control = {
+    stopped: () => stopped || finished || res.writableEnded || res.destroyed,
+    track: (child) => {
+      children.add(child)
+      child.on('close', () => children.delete(child))
+    },
+  }
+
+  const onVisibleFile = (target) => {
+    addPathAncestors(target, visibleAncestors)
+    if (matchesQuery(target)) pushMatch({ path: target, type: 'file' })
+    // Matching ancestor directories appear as soon as their first file is
+    // seen; the walk below only has to add empty/dir-only branches.
+    let at = target.lastIndexOf('/')
+    while (at > 0) {
+      const dir = target.slice(0, at)
+      if (matchesQuery(dir)) pushMatch({ path: dir, type: 'directory' })
+      at = dir.lastIndexOf('/')
+    }
+  }
+
+  // The pruning pass lists ignored+hidden files so directories that contain
+  // only those can be recognised without guessing at ignore patterns. It is
+  // unnecessary when the visible pass already saw everything.
+  const needsAll = respectGitignore || !includeHidden
+  const allTask = needsAll
+    ? spawnRgList(
+        executable,
+        root,
+        { hidden: true, ignore: false },
+        (target) => addPathAncestors(target, allAncestors),
+        control,
+      ).catch(() => ({ code: -1, stderr: '' }))
+    : Promise.resolve({ code: 0, stderr: '' })
+
+  let visibleResult
+  try {
+    visibleResult = await spawnRgList(
+      executable,
+      root,
+      { hidden: includeHidden, ignore: respectGitignore },
+      onVisibleFile,
+      control,
+    )
+  } catch (error) {
+    if (control.stopped()) return
+    finish({ type: 'error', code: 'rg-failed', message: error instanceof Error ? error.message : String(error) })
+    return
+  }
+  if (control.stopped()) return
+  if (visibleResult.code !== 0 && visibleResult.code !== 1 && visibleResult.code !== 2) {
+    finish({
+      type: 'error',
+      code: 'rg-failed',
+      message: visibleResult.stderr || `ripgrep exited ${String(visibleResult.code)}`,
+    })
+    return
+  }
+  const allResult = await allTask
+  if (control.stopped()) return
+
+  // A directory whose only files are ignored/hidden is pruned, exactly like
+  // its files. Every other directory is visited so empty leaves are found.
+  const ignoredOnly = new Set()
+  if (needsAll) {
+    for (const dir of allAncestors) {
+      if (!visibleAncestors.has(dir)) ignoredOnly.add(dir)
+    }
+  }
+  const rootAbs = resolve(root)
+  const queue = ['']
+  for (let head = 0; head < queue.length; head += 1) {
+    if (control.stopped()) return
+    const rel = queue[head]
+    let entries
+    try {
+      entries = await readdir(rel === '' ? rootAbs : join(rootAbs, ...rel.split('/')), { withFileTypes: true })
+    } catch {
+      // An unreadable directory contributes no entries; the rest of the
+      // workspace still searches (permission holes are not fatal).
+      continue
+    }
+    entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+    for (const entry of entries) {
+      if (control.stopped()) return
+      if (!entry.isDirectory()) continue
+      const name = entry.name
+      if (!includeHidden && name.startsWith('.')) continue
+      if (SEARCH_SKIP_DIR_SET.has(name)) continue
+      const child = rel === '' ? name : `${rel}/${name}`
+      if (ignoredOnly.has(child)) continue
+      queue.push(child)
+      if (matchesQuery(child)) pushMatch({ path: child, type: 'directory' })
+    }
+  }
+
+  const partial =
+    visibleResult.code === 2 ||
+    (needsAll && (allResult.code === 2 || allResult.code < 0))
+  finish({ type: 'done', total: sent, partial, truncated: false })
+}
+
 export const inject = ['connection', 'webServer', 'sessions', 'sessionPersistence']
 
 /** Register one effect; a failure is logged and never aborts the host boot. */

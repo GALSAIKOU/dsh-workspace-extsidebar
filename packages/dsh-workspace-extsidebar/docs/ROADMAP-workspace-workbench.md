@@ -91,7 +91,7 @@ HTML 沙箱预览；`.jsonl` 卡片；超大文件分页；子代理拓扑双模
 | 目录列举 | `remote.workspaceFiles.list(sessionId, path, signal)` | 返回 entries + truncated |
 | 文本读取 | `workspaceFiles.read` | 分页 + version 令牌 |
 | 字节读取 | `workspaceFiles.readBytes` | 二进制/大文件 |
-| 全局搜索 | `workspaceFiles.search` | 按名字/路径，exclude + gitignore |
+| 全局搜索 | `workspaceFiles.search`（宿主 API；名称搜索现由插件 `/workspace-region/res/names` 承接） | 宿主版有 512/100000 上限且不返回空目录；插件版流式、无总量上限、含空目录 |
 | 元数据 | `workspaceFiles.stat` | |
 | 目录 watch | `workspaceFiles.changes(sessionId, path, signal)` | `AsyncIterable<'ready'\|'change'>` |
 | 工作区注册表 | `ctx.workspaces.list` | 含 pinned / archived 集合 |
@@ -229,7 +229,7 @@ HTML 沙箱预览；`.jsonl` 卡片；超大文件分页；子代理拓扑双模
 |---|---|---|
 | 懒加载文件树 | `workspaceFiles.list` + 本地树缓存 | B1 |
 | watch 实时刷新 | `workspaceFiles.changes`，仅展开目录 + 可见时 | B1 |
-| 全局搜索 | `workspaceFiles.search` | B1 |
+| 全局搜索 | `/workspace-region/res/names`（插件流式路由；宿主 `workspaceFiles.search` 仅作参考） | B1 |
 | 文件树点击打开 | 两层页签的实例系统 | B1 |
 | 多 tab / 中键关闭 / 拖拽排序 | 二级实例条 | B1 |
 | 按会话持久化布局 | 按工作区持久化（已有键域，扩 `tabs` 字段） | B1 |

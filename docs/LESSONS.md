@@ -152,6 +152,25 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 - **已知残留**：面板内部 520px 阈值读的是座位 `props.width`（最终解算值），
   动画期间树/告警条会提前约 300ms 切换；要精确需按实测宽度或过渡结束再切。
 
+## 名称搜索：宿主 `workspaceFiles.search` 有硬上限，空目录不可见（2026-12-11）
+
+- **症状**：目录里明明有文件，按名称搜索却始终 0 命中；或命中数恰好停在 512；
+  空目录/只含空子目录的目录永远搜不到。
+- **根因**：名称搜索原样调用宿主 `workspaceFiles.search`。宿主默认
+  `search.maxResults=512`（匹配上限）、`search.maxEntries=100000`（参与匹配的文件
+  上限），超出只置 `truncated` / `incomplete`；插件当时只读 `truncated`，
+  `incomplete` 被静默吞掉。宿主内部用 `rg --files`，只产文件，目录是从文件路径
+  推导的祖先，因此空目录不可能出现。
+- **做法**：名称搜索改为插件 Host 的流式 `GET /workspace-region/res/names`。
+  可见文件仍由 ripgrep 列（ignore/hidden 语义与宿主一致）；目录用 BFS 遍历补齐，
+  用 `--no-ignore --hidden` 的目录集合减去可见集合，剪掉“文件全部不可见”的子树，
+  其余目录（含空目录）参与匹配。每 256 条 / 120ms 一帧，客户端只追加；无总量上限，
+  客户端断开才终止。符号链接/目录联接不跟随，VCS 元数据始终排除。
+- **验证**：host-smoke 600 命中多批 / 空目录 / 仅空子目录 / ignore 0-1 / hidden
+  0-1；真机 UI 600 行、空目录 1 命中、两个开关翻转；证据 `tmp/evidence/name-search-*`。
+- **边界**：`done.partial=true`（rg 退出码 2 或扫描被截断）目前只在协议里，UI 未
+  提示；目录联接/符号链接指向的内容仍搜不到，与宿主搜索一致。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入
