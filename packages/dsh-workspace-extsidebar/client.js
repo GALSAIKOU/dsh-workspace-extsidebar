@@ -396,6 +396,34 @@ window.__ModuleLoader__.load({
       "git.empty": "Git 页将在 B4 接入提交图、历史与 blame。",
       "tasks.empty": "任务页将在 B5 接入跨会话子代理拓扑与后台任务。",
       "terminal.empty": "终端页将在 B5 接入工作区各会话终端聚合。",
+      "terminal.landing": "在第四栏内运行工作区终端；关闭页签会终止进程，切走页签时进程保留。",
+      "terminal.new": "新建终端",
+      "terminal.newTab": "新建终端页签",
+      "terminal.unavailable": "宿主未提供终端服务，无法创建终端。",
+      "terminal.noSession": "当前工作区没有可用会话，无法创建终端。",
+      "terminal.existing": "可接入的终端",
+      "terminal.attach": "接入",
+      "terminal.loadingList": "正在读取终端…",
+      "terminal.loadFailed": "终端运行库加载失败。",
+      "terminal.missing": "该终端已不存在。",
+      "terminal.status.loading": "正在加载终端…",
+      "terminal.status.creating": "正在创建终端…",
+      "terminal.status.connecting": "正在连接…",
+      "terminal.status.disconnected": "连接已断开",
+      "terminal.status.closed": "终端已关闭",
+      "terminal.status.exited": "进程已退出（{code}）",
+      "terminal.status.failed": "终端不可用",
+      "terminal.status.readonly": "只读（另一个视图持有输入）",
+      "terminal.retry": "重试",
+      "terminal.reconnect": "重新连接",
+      "terminal.control": "接管输入",
+      "terminal.failedDetail": "终端操作失败：{message}",
+      "terminal.state.running": "运行中",
+      "terminal.state.exited": "已退出",
+      "terminal.state.failed": "不可用",
+      "terminal.close.confirm": "关闭终端将终止其进程。",
+      "terminal.close.confirmCount": "将终止 {count} 个终端进程。",
+      "terminal.close.terminate": "终止并关闭",
     };
     const en = {
       "footer.label": "Workspace Ext Sidebar",
@@ -665,6 +693,34 @@ window.__ModuleLoader__.load({
       "git.empty": "The Git page arrives in B4 with the commit graph, history, and blame.",
       "tasks.empty": "The tasks page arrives in B5 with the cross-session subagent topology and background jobs.",
       "terminal.empty": "The terminal page arrives in B5 with the per-session terminal aggregator.",
+      "terminal.landing": "Run workspace terminals inside the fourth column; closing a tab ends the process, switching away keeps it.",
+      "terminal.new": "New terminal",
+      "terminal.newTab": "New terminal tab",
+      "terminal.unavailable": "The host does not provide a terminal service, so no terminal can be created.",
+      "terminal.noSession": "This workspace has no session available to host a terminal.",
+      "terminal.existing": "Unattached terminals",
+      "terminal.attach": "Attach",
+      "terminal.loadingList": "Reading terminals…",
+      "terminal.loadFailed": "Could not load the terminal runtime.",
+      "terminal.missing": "This terminal no longer exists.",
+      "terminal.status.loading": "Loading terminal…",
+      "terminal.status.creating": "Creating terminal…",
+      "terminal.status.connecting": "Connecting…",
+      "terminal.status.disconnected": "Disconnected",
+      "terminal.status.closed": "Terminal closed",
+      "terminal.status.exited": "Process exited ({code})",
+      "terminal.status.failed": "Terminal unavailable",
+      "terminal.status.readonly": "Read-only (another view holds input)",
+      "terminal.retry": "Retry",
+      "terminal.reconnect": "Reconnect",
+      "terminal.control": "Take control",
+      "terminal.failedDetail": "Terminal failed: {message}",
+      "terminal.state.running": "Running",
+      "terminal.state.exited": "Exited",
+      "terminal.state.failed": "Unavailable",
+      "terminal.close.confirm": "Closing the terminal ends its process.",
+      "terminal.close.confirmCount": "{count} terminal process(es) will be ended.",
+      "terminal.close.terminate": "End and close",
     };
 
     /* ------------------------------------------------------------------ *
@@ -1131,9 +1187,30 @@ window.__ModuleLoader__.load({
       const instances = [];
       if (Array.isArray(value.instances)) {
         for (const row of value.instances) {
-          if (!row || typeof row.key !== "string" || typeof row.path !== "string") continue;
+          if (!row || typeof row.key !== "string") continue;
           if (!TAB_TYPES.includes(row.type)) continue;
           if (seen.has(row.key)) continue;
+          if (row.type === "terminal") {
+            // Terminal instances own no file path: they carry the host Session
+            // they belong to plus the content identity the host binding keys
+            // on (`dsh.terminal.binding.v1.*` is the host's own key domain).
+            if (typeof row.sessionId !== "string" || row.sessionId === "") continue;
+            if (typeof row.contentId !== "string" || row.contentId === "") continue;
+            seen.add(row.key);
+            instances.push({
+              key: row.key,
+              type: "terminal",
+              kind: "terminal",
+              path: typeof row.path === "string" ? row.path : "",
+              sessionId: row.sessionId,
+              contentId: row.contentId,
+              terminalId: typeof row.terminalId === "string" && row.terminalId !== "" ? row.terminalId : undefined,
+              name: typeof row.name === "string" && row.name !== "" ? row.name : "终端",
+              unread: row.unread === true,
+            });
+            continue;
+          }
+          if (typeof row.path !== "string") continue;
           seen.add(row.key);
           const external = row.external === true;
           instances.push({
@@ -1492,6 +1569,99 @@ window.__ModuleLoader__.load({
         ? tabs.instances
         : [...tabs.instances, { key, type: "changes", path, name: baseName(path) }];
       return { ...tabs, activeType: "changes", instances, active: { ...tabs.active, changes: key } };
+    }
+
+    /* ---- terminals (host webTerminals service, B5) --------------------- */
+
+    // The host binding key domain for our terminal occurrences. The host keys
+    // its recovery binding by (sessionId, contentId) in localStorage, so the
+    // namespace must never collide with the host sidebar's own content ids.
+    const TERMINAL_ID_NS = "dsh-workspace-region:terminal";
+
+    /**
+     * The host's browser terminal service, probed STRUCTURALLY (never injected):
+     * a deployment without the terminal controller must still activate this
+     * plugin, and the terminal page then degrades to a clear message.
+     */
+    function webTerminalsOf(ctx) {
+      const host = service(ctx, "webTerminals");
+      if (host === undefined || host === null) return undefined;
+      if (typeof host.view !== "function" || typeof host.close !== "function") return undefined;
+      return host;
+    }
+
+    let terminalIdSeq = 0;
+    /** A fresh content identity: the host allocates a terminal for it once. */
+    function newTerminalContentId() {
+      let id = "";
+      try {
+        if (typeof crypto !== "undefined" && crypto !== null && typeof crypto.randomUUID === "function") {
+          id = crypto.randomUUID();
+        }
+      } catch (_unavailable) {
+        /* fall through to the counter */
+      }
+      if (id === "") {
+        terminalIdSeq += 1;
+        id = `${Date.now().toString(36)}-${terminalIdSeq}`;
+      }
+      return `${TERMINAL_ID_NS}:${id}`;
+    }
+
+    /**
+     * Open (or focus) one fourth-column terminal. `contentId` is the instance's
+     * stable identity across reloads (the host re-adopts the saved process);
+     * `terminalId` is only set when attaching a terminal the host already owns.
+     */
+    function openTerminalInstance(tabs, options) {
+      const sessionId = options !== null && options !== undefined ? options.sessionId : undefined;
+      if (typeof sessionId !== "string" || sessionId === "") return tabs;
+      const contentId =
+        typeof options.contentId === "string" && options.contentId !== "" ? options.contentId : newTerminalContentId();
+      const key = `terminal:${sessionId}:${contentId}`;
+      if (tabs.instances.some((row) => row.key === key)) {
+        return { ...tabs, activeType: "terminal", active: { ...tabs.active, terminal: key } };
+      }
+      const name =
+        typeof options.name === "string" && options.name !== ""
+          ? options.name
+          : localized(undefined, "tab.terminal", "终端", "Terminal");
+      let instances = [
+        ...tabs.instances,
+        {
+          key,
+          type: "terminal",
+          kind: "terminal",
+          path: "",
+          sessionId,
+          contentId,
+          terminalId:
+            typeof options.terminalId === "string" && options.terminalId !== "" ? options.terminalId : undefined,
+          name,
+          unread: false,
+        },
+      ];
+      const same = instances.filter((row) => row.type === "terminal");
+      if (same.length > INSTANCES_PER_TYPE_MAX) {
+        const dropped = new Set(same.slice(0, same.length - INSTANCES_PER_TYPE_MAX).map((row) => row.key));
+        instances = instances.filter((row) => !dropped.has(row.key));
+      }
+      return { ...tabs, activeType: "terminal", instances, active: { ...tabs.active, terminal: key } };
+    }
+
+    /** Attach a host-owned terminal (survived a reload / opened elsewhere). */
+    function attachTerminalInstance(tabs, sessionId, info) {
+      const id = info !== null && info !== undefined && typeof info.id === "string" ? info.id : "";
+      if (typeof sessionId !== "string" || sessionId === "" || id === "") return tabs;
+      return openTerminalInstance(tabs, {
+        sessionId,
+        contentId: `${TERMINAL_ID_NS}:attach:${id}`,
+        terminalId: id,
+        name:
+          typeof info.title === "string" && info.title !== ""
+            ? info.title
+            : localized(undefined, "tab.terminal", "终端", "Terminal"),
+      });
     }
 
     function closeInstance(tabs, key) {
@@ -2477,6 +2647,26 @@ window.__ModuleLoader__.load({
         ".wsr-codeLines{flex:none;padding:0 8px 0 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));user-select:none;border-right:.5px solid var(--dsw-alias-border-l1);white-space:pre}",
         ".wsr-codeText{padding:0 12px;white-space:pre;min-width:0}",
         ".wsr-placeholder{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 16px;text-align:center;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}",
+        // Terminal page (B5): the vendored xterm.css sizes from `.xterm`'s own
+        // height, so the screen wrapper must be the flex child that fills.
+        ".wsr-term{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
+        ".wsr-termBar{flex:none;display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);min-width:0}",
+        ".wsr-termTitle{font-size:11px;line-height:14px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}",
+        ".wsr-termStatus{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0}",
+        ".wsr-termScreen{flex:1;min-height:0;min-width:0;overflow:hidden;padding:6px;background:var(--dsw-alias-bg-base)}",
+        ".wsr-termScreen .xterm{height:100%}",
+        ".wsr-termScreen .xterm-viewport{background:var(--dsw-alias-bg-base)}",
+        ".wsr-termNotice{flex:none;padding:6px 10px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);border-top:.5px solid var(--dsw-alias-border-l2);overflow-wrap:anywhere}",
+        ".wsr-termEmpty{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;gap:8px;padding:20px 16px;overflow:auto;text-align:center}",
+        ".wsr-termEmptyTitle{font-size:13px;line-height:18px;color:var(--dsw-alias-label-primary)}",
+        ".wsr-termEmptyText{max-width:34ch;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}",
+        ".wsr-termActions{display:flex;align-items:center;gap:6px}",
+        ".wsr-termList{width:100%;margin-top:8px;display:flex;flex-direction:column;gap:4px;text-align:left}",
+        ".wsr-termListTitle{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
+        ".wsr-termRow{display:flex;align-items:center;gap:8px;padding:5px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm)}",
+        ".wsr-termRowMain{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}",
+        ".wsr-termRowTitle{font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".wsr-termRowMeta{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
         ".wsr-previewActions{display:flex;align-items:center;gap:6px;flex:none}",
         ".wsr-editor{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-editorBody{flex:1;min-height:0;display:flex;overflow:hidden}",
@@ -4115,8 +4305,9 @@ window.__ModuleLoader__.load({
         const row = tabs.instances.find((item) => item.key === tabMenu.key);
         if (row === undefined) return [];
         const isTree = row.kind === "tree";
+        const isTerminal = row.type === "terminal";
         const items = [{ id: "open", label: localized(t, "tab.open", "打开", "Open") }];
-        if (!isTree) {
+        if (!isTree && !isTerminal) {
           items.push({ id: "duplicate", label: localized(t, "tab.duplicate", "再开一个相同页签", "Open another tab for this file") });
           items.push({ id: "open-with", label: localized(t, "file.openDefault", "用默认应用打开", "Open with default app") });
           items.push({ id: "copy-relative", label: localized(t, "tab.copyRelative", "复制相对路径", "Copy relative path") });
@@ -4243,7 +4434,12 @@ window.__ModuleLoader__.load({
             "data-active": row.key === activeKey || undefined,
             "data-dragging": dragKey === row.key || undefined,
             "aria-selected": row.key === activeKey,
-            title: row.kind === "tree" ? localized(t, "tab.tree", "文件树", "Files") : row.path || row.name,
+            title:
+              row.type === "terminal"
+                ? row.name
+                : row.kind === "tree"
+                  ? localized(t, "tab.tree", "文件树", "Files")
+                  : row.path || row.name,
             draggable: true,
             onKeyDown: (event) => {
               if (event.key === "Enter" || event.key === " ") {
@@ -4294,7 +4490,9 @@ window.__ModuleLoader__.load({
           },
           row.kind === "tree"
             ? h("span", { className: "wsr-instIcon", "aria-hidden": true }, h(WsrFolderIcon, { size: 11 }))
-            : h("span", { className: "wsr-instIcon", "aria-hidden": true }, h(WsrFileIcon, { size: 11 })),
+            : row.type === "terminal"
+              ? h("span", { className: "wsr-instIcon", "aria-hidden": true }, h(WsrTypeIcon, { type: "terminal", size: 11 }))
+              : h("span", { className: "wsr-instIcon", "aria-hidden": true }, h(WsrFileIcon, { size: 11 })),
           h("span", { className: "wsr-instName" }, row.kind === "tree" ? localized(t, "tab.tree", "文件树", "Files") : row.name || row.key),
           dirtyMap[row.key] === true
             ? h("span", {
@@ -4361,7 +4559,21 @@ window.__ModuleLoader__.load({
               },
               h(WsrPlusIcon, { size: 11 }),
             )
-          : null,
+          : type === "terminal"
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-instAdd",
+                  "aria-label": localized(t, "terminal.newTab", "新建终端页签", "New terminal tab"),
+                  title: localized(t, "terminal.newTab", "新建终端页签", "New terminal tab"),
+                  onClick: () => {
+                    if (typeof props.addTerminal === "function") props.addTerminal();
+                  },
+                },
+                h(WsrPlusIcon, { size: 11 }),
+              )
+            : null,
         dropdown
           ? h(
               "div",
@@ -5306,6 +5518,19 @@ window.__ModuleLoader__.load({
 
     function loadChunkScript(src) {
       return new Promise((resolve, reject) => {
+        // A non-browser environment (the render smoke harness) has no DOM to
+        // inject into; reject instead of throwing out of the effect.
+        if (
+          typeof document === "undefined" ||
+          document === null ||
+          typeof document.createElement !== "function" ||
+          document.head === undefined ||
+          document.head === null ||
+          typeof document.head.append !== "function"
+        ) {
+          reject(new Error("chunk environment unavailable: " + src));
+          return;
+        }
         const el = document.createElement("script");
         el.async = true;
         el.src = src;
@@ -5322,6 +5547,7 @@ window.__ModuleLoader__.load({
     }
 
     const chunkPromises = new Map();
+    const chunkStyles = new Map();
 
     /** Inject a chunk script once and read its export off the plugin global. */
     function loadChunk(name, read) {
@@ -5333,6 +5559,60 @@ window.__ModuleLoader__.load({
       chunkPromises.set(name, task);
       task.catch(() => chunkPromises.delete(name));
       return task;
+    }
+
+    /** Inject a chunk stylesheet once (the vendored xterm.css). */
+    function loadChunkStyle(name) {
+      if (chunkStyles.has(name)) return chunkStyles.get(name);
+      const task = new Promise((resolve, reject) => {
+        try {
+          if (typeof document === "undefined" || document === null) {
+            reject(new Error("stylesheet environment unavailable: " + name));
+            return;
+          }
+          if (typeof document.querySelector === "function" && document.querySelector(`link[data-wsr-chunk="${name}"]`) !== null) {
+            resolve();
+            return;
+          }
+          if (typeof document.createElement !== "function" || document.head === undefined || document.head === null) {
+            reject(new Error("stylesheet environment unavailable: " + name));
+            return;
+          }
+          const el = document.createElement("link");
+          el.rel = "stylesheet";
+          el.href = CHUNK_BASE + name;
+          el.setAttribute("data-wsr-chunk", name);
+          el.addEventListener("load", () => resolve(), { once: true });
+          el.addEventListener("error", () => {
+            el.remove();
+            reject(new Error("stylesheet load failed: " + name));
+          }, { once: true });
+          document.head.append(el);
+        } catch (error) {
+          reject(error);
+        }
+      });
+      chunkStyles.set(name, task);
+      task.catch(() => chunkStyles.delete(name));
+      return task;
+    }
+
+    /** The vendored xterm runtime (UMD globals) + its stylesheet, loaded once. */
+    function loadTerminalRuntime() {
+      return Promise.all([
+        loadChunk("xterm.js", () => (typeof window !== "undefined" ? window.Terminal : undefined)),
+        loadChunk("addon-fit.js", () => (typeof window !== "undefined" ? window.FitAddon : undefined)),
+        loadChunkStyle("xterm.css"),
+      ]).then(([Terminal, FitAddon]) => {
+        // The UMD globals differ: xterm's browser build exports the Terminal
+        // class directly, while addon-fit exposes `{ FitAddon }`. Accept both
+        // shapes so a vendor bump cannot silently disable the terminal.
+        const TerminalCtor = typeof Terminal === "function" ? Terminal : Terminal && Terminal.Terminal;
+        const FitAddonCtor = typeof FitAddon === "function" ? FitAddon : FitAddon && FitAddon.FitAddon;
+        return typeof TerminalCtor === "function" && typeof FitAddonCtor === "function"
+          ? { Terminal: TerminalCtor, FitAddon: FitAddonCtor }
+          : undefined;
+      });
     }
 
     function loadMarkdownRenderer() {
@@ -9191,6 +9471,505 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * Terminal page (B5): host webTerminals service + vendored xterm       *
+     * ------------------------------------------------------------------ */
+
+    /** Read one theme token off the column; the vendored xterm only takes colors. */
+    function terminalCssVar(node, name, fallback) {
+      try {
+        if (
+          node !== null &&
+          node !== undefined &&
+          typeof getComputedStyle === "function"
+        ) {
+          const value = getComputedStyle(node).getPropertyValue(name);
+          if (typeof value === "string" && value.trim() !== "") return value.trim();
+        }
+      } catch (_unavailable) {
+        /* fall through */
+      }
+      return fallback;
+    }
+
+    function terminalTheme(node) {
+      const background = terminalCssVar(node, "--dsw-alias-bg-base", "#1e1e1e");
+      const foreground = terminalCssVar(node, "--dsw-alias-label-primary", "#e6e6e6");
+      return {
+        background,
+        foreground,
+        cursor: foreground,
+        cursorAccent: background,
+        selectionBackground: terminalCssVar(node, "--dsw-alias-interactive-bg-active", "rgba(255,255,255,0.22)"),
+      };
+    }
+
+    function terminalFontStack(node) {
+      const mono = terminalCssVar(node, "--dsw-font-mono", "");
+      return (mono === "" ? "" : `${mono}, `) + "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    }
+
+    /** Fit the emulator to the visible screen and tell the host its grid size. */
+    function terminalFit(term, fit, model) {
+      try {
+        const state = model.state.getSnapshot();
+        if (state === undefined || state === null || state.phase !== "connected" || state.writable !== true) return;
+        const dimensions = fit.proposeDimensions();
+        const environment = state.environment;
+        if (dimensions === undefined || environment === undefined) return;
+        const cols = Math.min(dimensions.cols, environment.maxCols);
+        const rows = Math.min(dimensions.rows, environment.maxRows);
+        if (cols < 2 || rows < 1) return;
+        if (term.cols !== cols || term.rows !== rows) term.resize(cols, rows);
+        model.resize(cols, rows);
+      } catch (_unavailable) {
+        /* a detached or disposed emulator simply stops fitting */
+      }
+    }
+
+    /** One localized status line for the host's terminal view state. */
+    function terminalStatusText(t, state) {
+      if (state === undefined || state === null) return localized(t, "terminal.status.loading", "正在加载终端…", "Loading terminal…");
+      if (state.issue === "missingTerminal") return localized(t, "terminal.missing", "该终端已不存在。", "This terminal no longer exists.");
+      if (state.phase === "idle" || state.phase === "loading") return localized(t, "terminal.status.loading", "正在加载终端…", "Loading terminal…");
+      if (state.phase === "creating") return localized(t, "terminal.status.creating", "正在创建终端…", "Creating terminal…");
+      if (state.phase === "connecting") return localized(t, "terminal.status.connecting", "正在连接…", "Connecting…");
+      if (state.phase === "disconnected") return localized(t, "terminal.status.disconnected", "连接已断开", "Disconnected");
+      if (state.phase === "closed") return localized(t, "terminal.status.closed", "终端已关闭", "Terminal closed");
+      const info = state.info;
+      if (info !== undefined && info.state === "exited") {
+        return formatTemplate(
+          localized(t, "terminal.status.exited", "进程已退出（{code}）", "Process exited ({code})"),
+          { code: String(info.exitCode === null || info.exitCode === undefined ? "—" : info.exitCode) },
+        );
+      }
+      if (info !== undefined && info.state === "failed") return localized(t, "terminal.status.failed", "终端不可用", "Terminal unavailable");
+      if (state.phase === "failed") {
+        return state.error !== undefined && state.error !== ""
+          ? formatTemplate(localized(t, "terminal.failedDetail", "终端操作失败：{message}", "Terminal failed: {message}"), { message: state.error })
+          : localized(t, "terminal.status.failed", "终端不可用", "Terminal unavailable");
+      }
+      if (state.phase === "connected" && info !== undefined && info.state === "running" && state.writable !== true) {
+        return localized(t, "terminal.status.readonly", "只读（另一个视图持有输入）", "Read-only (another view holds input)");
+      }
+      return "";
+    }
+
+    /**
+     * One terminal occurrence rendered in the fourth column.
+     *
+     * The host owns the process: mounting attaches a frame stream, unmounting
+     * DETACHES but keeps the shell alive, and only the shell's confirmed close
+     * (`webTerminals.close`) ends it. A snapshot frame is a complete screen, so
+     * it resets the emulator; every frame is acknowledged after xterm parsed it.
+     */
+    function TerminalTabBody(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const row = props.row;
+      const [hostState, setHostState] = useState(undefined);
+      const [failure, setFailure] = useState(undefined);
+      const [retrySeq, setRetrySeq] = useState(0);
+      const screenRef = useRef(null);
+      const termRef = useRef(null);
+      const fitRef = useRef(null);
+      const viewRef = useRef(null);
+      const lastRevisionRef = useRef(0);
+      const focusedRef = useRef(false);
+      // A remount (HMR, tab switch back) can join a view whose snapshot was
+      // already consumed by the previous emulator. The protocol only sends a
+      // full screen at attach time, so a stream of `output` frames on a blank
+      // emulator means we missed it: reconnect once to get a fresh snapshot.
+      const wroteScreenRef = useRef(false);
+      const resyncedRef = useRef(false);
+
+      useEffect(() => {
+        let alive = true;
+        let detach = null;
+        let unsubscribe = null;
+        let observer = null;
+        let term = null;
+        setHostState(undefined);
+        setFailure(undefined);
+        focusedRef.current = false;
+        wroteScreenRef.current = false;
+        resyncedRef.current = false;
+        const host = webTerminalsOf(props.ctx);
+        if (host === undefined) {
+          setFailure("unavailable");
+          return undefined;
+        }
+        if (typeof row.sessionId !== "string" || row.sessionId === "") {
+          setFailure("no-session");
+          return undefined;
+        }
+        loadTerminalRuntime()
+          .then((runtime) => {
+            if (!alive) return;
+            const screen = screenRef.current;
+            if (runtime === undefined || screen === null || screen === undefined) {
+              setFailure("runtime");
+              return;
+            }
+            const model = host.view(row.sessionId, row.key, row.contentId, row.terminalId);
+            viewRef.current = model;
+            term = new runtime.Terminal({
+              cursorBlink: true,
+              fontFamily: terminalFontStack(screen),
+              fontSize: 12,
+              lineHeight: 1.2,
+              scrollback: 1000,
+              theme: terminalTheme(screen),
+            });
+            const fit = new runtime.FitAddon();
+            term.loadAddon(fit);
+            term.open(screen);
+            termRef.current = term;
+            fitRef.current = fit;
+            lastRevisionRef.current = 0;
+            // Publish a COPY of the model's current state. On a StrictMode/HMR effect
+// re-run the state VALUE is unchanged, so a plain set would bail out and the
+// frame effect would never write the retained snapshot into the new emulator.
+            const initial = model.state.getSnapshot();
+            setHostState(initial === undefined || initial === null ? initial : { ...initial });
+            term.onData((data) => {
+              try {
+                model.write(data);
+              } catch (error) {
+                reportClientError("terminal-write", error);
+              }
+            });
+            unsubscribe = model.state.subscribe(() => {
+              if (!alive) return;
+              const state = model.state.getSnapshot();
+              setHostState(state);
+              if (
+                state !== undefined &&
+                state !== null &&
+                state.phase === "connected" &&
+                state.render !== undefined &&
+                state.render.frame.type === "output" &&
+                wroteScreenRef.current !== true &&
+                resyncedRef.current !== true
+              ) {
+                resyncedRef.current = true;
+                model.connect();
+              }
+              if (
+                state !== undefined &&
+                state !== null &&
+                state.phase === "connected" &&
+                state.writable === true &&
+                focusedRef.current !== true
+              ) {
+                focusedRef.current = true;
+                try {
+                  term.focus();
+                } catch (_unavailable) {
+                  /* focus is cosmetic */
+                }
+              }
+            });
+            if (typeof ResizeObserver === "function") {
+              observer = new ResizeObserver(() => terminalFit(term, fit, model));
+              observer.observe(screen);
+            }
+            detach = model.mount();
+            terminalFit(term, fit, model);
+            // The view may already have been attached elsewhere (remount): an
+            // output frame with no snapshot in this emulator means reconnect
+            // once, now that mount() has made the view attachable.
+            const mountedState = model.state.getSnapshot();
+            if (
+              mountedState !== undefined &&
+              mountedState !== null &&
+              mountedState.phase === "connected" &&
+              mountedState.render !== undefined &&
+              mountedState.render.frame.type === "output" &&
+              wroteScreenRef.current !== true &&
+              resyncedRef.current !== true
+            ) {
+              resyncedRef.current = true;
+              model.connect();
+            }
+          })
+          .catch((error) => {
+            if (!alive) return;
+            setFailure("runtime");
+            reportClientError("terminal-runtime", error);
+          });
+        return () => {
+          alive = false;
+          if (unsubscribe !== null) {
+            try {
+              unsubscribe();
+            } catch (_unavailable) {
+              /* already detached */
+            }
+          }
+          if (observer !== null) {
+            try {
+              observer.disconnect();
+            } catch (_unavailable) {
+              /* already disconnected */
+            }
+          }
+          if (detach !== null) {
+            try {
+              detach();
+            } catch (_unavailable) {
+              /* the host stream already ended */
+            }
+          }
+          if (term !== null) {
+            try {
+              term.dispose();
+            } catch (_unavailable) {
+              /* already disposed */
+            }
+          }
+          termRef.current = null;
+          fitRef.current = null;
+          viewRef.current = null;
+        };
+      }, [props.ctx, row.key, row.contentId, row.sessionId, row.terminalId, retrySeq]);
+
+      // Apply one screen frame. Only the newest revision is written; the host
+      // withholds the next frame until `acknowledge` releases this one.
+      useEffect(() => {
+        const term = termRef.current;
+        const model = viewRef.current;
+        const render = hostState !== undefined && hostState !== null ? hostState.render : undefined;
+        if (term === null || model === null || render === undefined) return;
+        if (render.revision <= lastRevisionRef.current) return;
+        lastRevisionRef.current = render.revision;
+        const frame = render.frame;
+        try {
+          if (frame.type === "snapshot") {
+            wroteScreenRef.current = true;
+            term.reset();
+            term.resize(frame.info.cols, frame.info.rows);
+          }
+          term.write(frame.type === "snapshot" ? frame.screen : frame.data, () => {
+            try {
+              model.acknowledge(render.revision);
+            } catch (error) {
+              reportClientError("terminal-ack", error);
+            }
+          });
+        } catch (error) {
+          reportClientError("terminal-frame", error);
+        }
+      }, [hostState]);
+
+      const writable = hostState !== undefined && hostState !== null && hostState.writable === true;
+      const phase = hostState !== undefined && hostState !== null ? hostState.phase : undefined;
+      const infoCols = hostState !== undefined && hostState !== null && hostState.info !== undefined ? hostState.info.cols : undefined;
+      const infoRows = hostState !== undefined && hostState !== null && hostState.info !== undefined ? hostState.info.rows : undefined;
+
+      useEffect(() => {
+        const term = termRef.current;
+        if (term !== null) term.options.disableStdin = writable !== true;
+      }, [writable]);
+
+      useEffect(() => {
+        if (writable !== true || termRef.current === null || fitRef.current === null || viewRef.current === null) return;
+        terminalFit(termRef.current, fitRef.current, viewRef.current);
+      }, [writable, phase, infoCols, infoRows]);
+
+      const statusText = terminalStatusText(t, hostState);
+      const info = hostState !== undefined && hostState !== null ? hostState.info : undefined;
+      const ended = info !== undefined && info.state === "exited";
+      const missing = hostState !== undefined && hostState !== null && hostState.issue === "missingTerminal";
+      const retry =
+        hostState !== undefined && hostState !== null && (hostState.phase === "failed" || hostState.phase === "disconnected");
+      const rowLabel = row.name || localized(t, "terminal.new", "终端", "Terminal");
+      const reconnect = () => {
+        const model = viewRef.current;
+        if (model === null) {
+          setRetrySeq((value) => value + 1);
+          return;
+        }
+        if (hostState !== undefined && hostState !== null && hostState.phase === "disconnected") model.connect();
+        else void model.refresh();
+      };
+      const notice =
+        failure === "unavailable"
+          ? localized(t, "terminal.unavailable", "宿主未提供终端服务，无法创建终端。", "The host does not provide a terminal service, so no terminal can be created.")
+          : failure === "no-session"
+            ? localized(t, "terminal.noSession", "当前工作区没有可用会话，无法创建终端。", "This workspace has no session available to host a terminal.")
+            : failure !== undefined
+              ? localized(t, "terminal.loadFailed", "终端运行库加载失败。", "Could not load the terminal runtime.")
+              : undefined;
+      return h(
+        "div",
+        { className: "wsr-term", "data-status": phase },
+        h(
+          "div",
+          { className: "wsr-termBar" },
+          h("span", { className: "wsr-termTitle", title: rowLabel }, rowLabel),
+          statusText !== "" ? h("span", { className: "wsr-termStatus", title: statusText }, statusText) : null,
+          (missing || ended) && typeof props.onNewTerminal === "function"
+            ? h(
+                "button",
+                { type: "button", className: "wsr-inlineBtnGhost", onClick: props.onNewTerminal },
+                localized(t, "terminal.new", "新建终端", "New terminal"),
+              )
+            : null,
+          retry
+            ? h(
+                "button",
+                { type: "button", className: "wsr-inlineBtnGhost", onClick: reconnect },
+                hostState.phase === "disconnected"
+                  ? localized(t, "terminal.reconnect", "重新连接", "Reconnect")
+                  : localized(t, "terminal.retry", "重试", "Retry"),
+              )
+            : null,
+          hostState !== undefined &&
+          hostState !== null &&
+          hostState.phase === "connected" &&
+          info !== undefined &&
+          info.state === "running" &&
+          !writable
+            ? h(
+                "button",
+                { type: "button", className: "wsr-inlineBtnGhost", onClick: () => viewRef.current !== null && viewRef.current.connect() },
+                localized(t, "terminal.control", "接管输入", "Take control"),
+              )
+            : null,
+        ),
+        h("div", { className: "wsr-termScreen", ref: screenRef }),
+        notice !== undefined ? h("div", { className: "wsr-termNotice", role: "alert" }, notice) : null,
+      );
+    }
+
+    /**
+     * The terminal page with no instance open: mint one, or adopt a terminal the
+     * host still retains (a page reload detaches views but never kills them).
+     */
+    function TerminalLanding(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const [existing, setExisting] = useState(null);
+      const [error, setError] = useState(undefined);
+      const host = webTerminalsOf(props.ctx);
+      const hasSession = typeof props.sessionId === "string" && props.sessionId !== "";
+      const available = host !== undefined && hasSession;
+      useEffect(() => {
+        let alive = true;
+        setExisting(null);
+        setError(undefined);
+        if (!available || typeof host.recover !== "function") {
+          setExisting([]);
+          return undefined;
+        }
+        host
+          .recover(props.sessionId)
+          .then((rows) => {
+            if (alive) setExisting(Array.isArray(rows) ? rows : []);
+          })
+          .catch((reason) => {
+            if (!alive) return;
+            setExisting([]);
+            setError(errorMessage(reason));
+          });
+        return () => {
+          alive = false;
+        };
+      }, [props.ctx, props.sessionId, available]);
+      const stateLabel = (state) =>
+        state === "running"
+          ? localized(t, "terminal.state.running", "运行中", "Running")
+          : state === "exited"
+            ? localized(t, "terminal.state.exited", "已退出", "Exited")
+            : localized(t, "terminal.state.failed", "不可用", "Unavailable");
+      return h(
+        "div",
+        { className: "wsr-termEmpty" },
+        h("div", { className: "wsr-termEmptyTitle" }, localized(t, "tab.terminal", "终端", "Terminal")),
+        h(
+          "div",
+          { className: "wsr-termEmptyText" },
+          localized(
+            t,
+            "terminal.landing",
+            "在第四栏内运行工作区终端；关闭页签会终止进程，切走页签时进程保留。",
+            "Run workspace terminals inside the fourth column; closing a tab ends the process, switching away keeps it.",
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-termActions" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-inlineBtn",
+              disabled: !available,
+              onClick: () => props.addTerminal(),
+            },
+            localized(t, "terminal.new", "新建终端", "New terminal"),
+          ),
+        ),
+        host === undefined
+          ? h(
+              "div",
+              { className: "wsr-termNotice", role: "alert" },
+              localized(t, "terminal.unavailable", "宿主未提供终端服务，无法创建终端。", "The host does not provide a terminal service, so no terminal can be created."),
+            )
+          : hasSession
+            ? null
+            : h(
+                "div",
+                { className: "wsr-termNotice", role: "alert" },
+                localized(t, "terminal.noSession", "当前工作区没有可用会话，无法创建终端。", "This workspace has no session available to host a terminal."),
+              ),
+        available && existing === null
+          ? h("div", { className: "wsr-termEmptyText" }, localized(t, "terminal.loadingList", "正在读取终端…", "Reading terminals…"))
+          : null,
+        available && existing !== null && existing.length > 0
+          ? h(
+              "div",
+              { className: "wsr-termList" },
+              h("div", { className: "wsr-termListTitle" }, localized(t, "terminal.existing", "可接入的终端", "Unattached terminals")),
+              existing.map((info) =>
+                h(
+                  "div",
+                  { key: info.id, className: "wsr-termRow" },
+                  h(
+                    "div",
+                    { className: "wsr-termRowMain" },
+                    h(
+                      "span",
+                      { className: "wsr-termRowTitle", title: info.title || info.id },
+                      info.title || info.id,
+                    ),
+                    h(
+                      "span",
+                      { className: "wsr-termRowMeta" },
+                      [stateLabel(info.state), info.cwd].filter((part) => typeof part === "string" && part !== "").join(" · "),
+                    ),
+                  ),
+                  h(
+                    "button",
+                    { type: "button", className: "wsr-inlineBtnGhost", onClick: () => props.attachTerminal(info) },
+                    localized(t, "terminal.attach", "接入", "Attach"),
+                  ),
+                ),
+              ),
+            )
+          : null,
+        error !== undefined
+          ? h(
+              "div",
+              { className: "wsr-termNotice", role: "alert" },
+              formatTemplate(
+                localized(t, "terminal.failedDetail", "终端操作失败：{message}", "Terminal failed: {message}"),
+                { message: error },
+              ),
+            )
+          : null,
+      );
+    }
+
+    /* ------------------------------------------------------------------ *
      * Components: placeholder bodies for later batches                     *
      * ------------------------------------------------------------------ */
 
@@ -9565,6 +10344,9 @@ window.__ModuleLoader__.load({
       // Tab context menu state: hooks must be unconditional, so these live
       // above the early returns (the closed/conceded render calls them too).
       const [closeKeysConfirm, setCloseKeysConfirm] = useState(null);
+      // A terminal tab IS a process: every close path confirms first, then the
+      // host's own close releases the shell (ROADMAP §3.3e).
+      const [terminalClose, setTerminalClose] = useState(null); // { keys: string[] }
       const [tabNotice, setTabNotice] = useState(null);
       // The settings sheet is a column-level surface: it replaces the body
       // while open and never becomes a tab of its own.
@@ -9647,6 +10429,11 @@ window.__ModuleLoader__.load({
 
       /** Close one instance, confirming first when its editor is dirty. */
       const requestClose = (key) => {
+        const row = tabs.instances.find((item) => item.key === key);
+        if (row !== undefined && row.type === "terminal") {
+          setTerminalClose({ keys: [key] });
+          return;
+        }
         if (dirtyMap[key] === true) {
           setCloseConfirmKey(key);
           return;
@@ -9678,6 +10465,13 @@ window.__ModuleLoader__.load({
        * live draft silently).
        */
       const requestCloseType = (type) => {
+        if (type === "terminal") {
+          const rows = tabs.instances.filter((row) => row.type === "terminal");
+          if (rows.length > 0) {
+            setTerminalClose({ keys: rows.map((row) => row.key) });
+            return;
+          }
+        }
         const dirtyCount = tabs.instances.filter(
           (row) => row.type === type && dirtyMap[row.key] === true,
         ).length;
@@ -9705,8 +10499,47 @@ window.__ModuleLoader__.load({
           window.setTimeout(() => setTabNotice(null), 3000);
         }
       };
+      /**
+       * A terminal belongs to a Host Session, so a new fourth-column terminal is
+       * minted on the workspace's carrier Session (the same one file reads use).
+       */
+      const addTerminal = () => {
+        if (carrier === null || carrier === undefined) {
+          notify("error", localized(t, "terminal.noSession", "当前工作区没有可用会话，无法创建终端。", "This workspace has no session available to host a terminal."));
+          return;
+        }
+        commit(
+          openTerminalInstance(tabs, {
+            sessionId: carrier,
+            name: localized(t, "tab.terminal", "终端", "Terminal"),
+          }),
+        );
+      };
+      /** Confirmed terminal close: release the host process, then drop the rows. */
+      const terminateTerminals = (keys) => {
+        const host = webTerminalsOf(props.ctx);
+        for (const key of keys) {
+          const row = tabs.instances.find((item) => item.key === key);
+          if (row === undefined || row.type !== "terminal") continue;
+          try {
+            if (host !== undefined) host.close(row.sessionId, row.key, row.contentId, row.terminalId);
+          } catch (error) {
+            reportClientError("terminal-close", error);
+          }
+        }
+        setTerminalClose(null);
+        commit(closeMany(tabs, keys));
+      };
       const requestCloseKeys = (keys) => {
         if (keys.length === 0) return;
+        const hasTerminal = keys.some((key) => {
+          const row = tabs.instances.find((item) => item.key === key);
+          return row !== undefined && row.type === "terminal";
+        });
+        if (hasTerminal) {
+          setTerminalClose({ keys: keys.slice() });
+          return;
+        }
         const dirtyCount = keys.filter((key) => dirtyMap[key] === true).length;
         if (dirtyCount > 0) {
           setCloseKeysConfirm({ keys, count: dirtyCount });
@@ -9810,6 +10643,26 @@ window.__ModuleLoader__.load({
                   setSearchPresets: (presets) => commitPrefs({ searchPresets: presets }),
                   commitTabs: commit,
                 })
+              : tabs.activeType === "terminal"
+              ? (() => {
+                  const activeKey = tabs.active.terminal;
+                  const activeRow = tabs.instances.find((row) => row.key === activeKey && row.type === "terminal");
+                  if (activeRow !== undefined) {
+                    return h(TerminalTabBody, {
+                      ctx: props.ctx,
+                      t: t,
+                      row: activeRow,
+                      onNewTerminal: addTerminal,
+                    });
+                  }
+                  return h(TerminalLanding, {
+                    ctx: props.ctx,
+                    t: t,
+                    sessionId: carrier,
+                    addTerminal: addTerminal,
+                    attachTerminal: (info) => commit(attachTerminalInstance(tabs, carrier, info)),
+                  });
+                })()
               : h(PlaceholderBody, { t: t });
       /**
        * The column's two configurable shortcuts. They are matched HERE, not in
@@ -9904,6 +10757,7 @@ window.__ModuleLoader__.load({
                 closeType: (type) => requestCloseType(type),
                 move: (key, offset) => commit(moveInstance(tabs, key, offset)),
                 addTree: () => commit(openTreeInstance(tabs)),
+                addTerminal: addTerminal,
                 activate: (key) => {
                   const next = activateInstance(tabs, key);
                   commit(paneCountOf(tabs) >= 2 ? focusPaneWithKey(next, key) : next);
@@ -9935,6 +10789,32 @@ window.__ModuleLoader__.load({
                   )
                 : null,
             ),
+        terminalClose !== null
+          ? h(
+              "div",
+              { className: "wsr-confirmBar" },
+              h(
+                "span",
+                { className: "wsr-confirmText" },
+                terminalClose.keys.length > 1
+                  ? formatTemplate(
+                      localized(t, "terminal.close.confirmCount", "将终止 {count} 个终端进程。", "{count} terminal process(es) will be ended."),
+                      terminalClose.keys.length,
+                    )
+                  : localized(t, "terminal.close.confirm", "关闭终端将终止其进程。", "Closing the terminal ends its process."),
+              ),
+              h(
+                "button",
+                { type: "button", className: "wsr-inlineBtn wsr-danger", onClick: () => terminateTerminals(terminalClose.keys) },
+                localized(t, "terminal.close.terminate", "终止并关闭", "End and close"),
+              ),
+              h(
+                "button",
+                { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setTerminalClose(null) },
+                localized(t, "cancel", "取消", "Cancel"),
+              ),
+            )
+          : null,
         closeKeysConfirm !== null
           ? h(
               "div",

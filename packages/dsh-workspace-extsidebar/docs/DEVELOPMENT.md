@@ -54,8 +54,11 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   `{shown, width, tabs}`。`tabs` = `{activeType, instances[], active{type:key|null}}`。
 - **绝不读写**：`dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
 - 落盘只写 `preference`（拖拽/回放），**不落求解 `width`**。
-- 实例去重键：文件 = `file:<工作区相对路径>`；Git/任务为单实例；终端预留
-  `terminal:<sessionId>:<terminalId>`。文件实例字段：`{key,type,path,name,cursorLine}`。
+- 实例去重键：文件 = `file:<工作区相对路径>`；Git/任务为单实例；终端 =
+  `terminal:<sessionId>:<contentId>`。文件实例字段：`{key,type,path,name,cursorLine}`；
+  终端实例字段：`{key,type:"terminal",sessionId,contentId,terminalId?,name}`，
+  其中 `contentId` 是宿主 `webTerminals` 的恢复绑定键（`dsh.terminal.binding.v1.*`，
+  宿主自有键域，本插件只经 `view(sessionId,key,contentId,terminalId?)` 间接使用）。
 - 切换工作区：`rebind` 用新工作区的 `tabs` 覆盖 `tabsSource`，并清空树缓存。
 
 ### 2.3 只读文件面（宿主 `remote.workspaceFiles`）
@@ -85,17 +88,23 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - 结果落地前统一做**工作区守卫**：调用时记下 `region.workspaceId`，落地前比对，
   防慢请求串工作区。搜索另有单调 `requestId` 防旧查询覆盖新查询。
 
-### 2.4 lazy chunk（B2）
+### 2.4 lazy chunk（B2 / B5）
 
-- 路由：`GET/HEAD /workspace-region/bundle/<name>`，`<name>` 仅 `markdown.js` /
-  `mermaid.min.js` 白名单；`index.js` 注入 `connection` + `webServer`，
+- 路由：`GET/HEAD /workspace-region/bundle/<name>`，`<name>` 仅
+  `markdown.js` / `mermaid.min.js` / `xterm.js` / `addon-fit.js` / `xterm.css`
+  白名单；`index.js` 注入 `connection` + `webServer`，
   fence 用 `ctx.connection.requestRejection(req) === undefined`。
 - 缓存：响应 `cache-control: no-cache` + ETag（sha1 前 12 位，按 mtime/size 记忆），
-  支持 `If-None-Match` → 304。
+  支持 `If-None-Match` → 304。内容类型按扩展名：`.css` → `text/css`，其余 JS。
 - 客户端：`loadChunk(name, read)` 注入 `<script>` 一次并缓存 promise；
   `chunks/markdown.js` 注册 `window.__wsrChunks__.markdown`，
-  `mermaid.min.js`（UMD）挂 `window.mermaid`。
-- 主 `client.js` **不内联** markdown 渲染器；查看器首开才注入。
+  `mermaid.min.js`（UMD）挂 `window.mermaid`；
+  `loadChunkStyle(name)` 以 `<link data-wsr-chunk>` 注入样式表一次。
+- xterm 6.0.0 + `@xterm/addon-fit` 0.11.0（MIT，vendor 自本机宿主 profile 的
+  `@xterm/*` 包到 `chunks/`，不手改；许可证见 `chunks/xterm.LICENSE.txt`）。
+  UMD 全局形态不同：`window.Terminal` 是类，`window.FitAddon` 是 `{FitAddon}`，
+  读取时两种都接受。终端体首开才加载，首屏不受约 490 KB 影响。
+- 主 `client.js` **不内联** markdown 渲染器与 xterm；查看器/终端体首开才注入。
 - Host 半改动需重建 fiber（见 §1）；chunk 文件改动需刷新页面。
 
 ### 2.5 禁止清单（任何版本不得出现）

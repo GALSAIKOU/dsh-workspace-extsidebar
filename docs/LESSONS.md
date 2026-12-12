@@ -171,6 +171,28 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 - **边界**：`done.partial=true`（rg 退出码 2 或扫描被截断）目前只在协议里，UI 未
   提示；目录联接/符号链接指向的内容仍搜不到，与宿主搜索一致。
 
+## CDP 真机验证：窗口不可见时 xterm 会“假空白”（2026-12-11）
+
+- 现象：CDP 读 `.xterm-rows` 全为空白、xterm 内部 buffer 却有完整屏幕；组件 hook
+  显示 `hostState.render` 有快照、`lastRevision` 已推进、`wroteScreen=true`。
+- 根因：窗口被遮挡/最小化时 `document.visibilityState === "hidden"`，
+  `requestAnimationFrame` 不跑，xterm 的 DOM renderer 只更新 buffer、不刷 DOM。
+  数据链路完全正常，截图和 `innerText` 都会误报空白。
+- 做法：真机验证前让 DSH 窗口可见且 `document.hasFocus()`；判断“终端是否工作”
+  优先读 xterm 内部 buffer 或宿主 `view.state`，不要只看 `.xterm-rows`；
+  证据截图必须在窗口前台时拍。
+
+## 跨版本共用一个 profile 会剥掉新实例字段（2026-12-11）
+
+- 现象：worktree 里新增的 terminal 实例在切到 main 版本启动后被清掉；再切回
+  worktree 版本时实例消失。
+- 根因：旧版 `normalizeTabs` 只保留文件字段（`key/type/path/name/...`），提交时
+  把磁盘上的 `tabs` 重写一遍，terminal 行新增的 `sessionId/contentId` 被剥掉；
+  新版归一化看到缺字段就丢弃该行。
+- 做法：多个版本共用 `~/.dsh` 时，验证/切换前后重新 `install.ps1 -Dev` 并硬刷新
+  （`Page.reload ignoreCache`）绕过客户端 bundle 缓存；实例模型新增必填字段时
+  在归一化里对“老行”宽容（能修则修，不能修才丢）。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入

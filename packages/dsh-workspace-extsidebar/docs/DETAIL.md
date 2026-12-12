@@ -31,8 +31,13 @@
   Git 读走系统 `git` CLI 与自建 `/workspace-region/git/*` 路由。
 - **Git 页（B4）**：「Git」页签名含**变更 / 历史 / 提交图**三个视图（单实例内切换）；
   历史可点开提交详情，提交图为 ASCII 图。写操作（stage/commit/…）与打包下载待续。
-- **按需加载**：markdown 渲染器与 mermaid 运行时（约 3.5 MB）放在独立 chunk，
-  首次打开对应类型时经 `/workspace-region/bundle/*` 注入，首屏不受重库影响。
+- **终端页（B5）**：内建真实终端（宿主 `webTerminals` + 懒加载 xterm 6.0.0），
+  多实例、键盘输入、自动 resize、滚轮回溯；切换页签只 detach，关闭页签才提示终止进程；
+  刷新/重启后按 `contentId` 重连同一宿主进程并回放屏幕，绑定失效时提示新建。
+  空态可接入该会话中未被持有的宿主终端。
+- **按需加载**：markdown 渲染器与 mermaid 运行时（约 3.5 MB）、xterm 终端运行库
+  （约 490 KB）放在独立 chunk，首次打开对应类型时经 `/workspace-region/bundle/*` 注入，
+  首屏不受重库影响。
 - **三种入口**：左侧栏底部开关行（加法性座位 `sidebar.footer.action`）、列头折叠按钮、
   快捷键 `sidebar.workspace.toggle`（桌面 `Alt+W` / 浏览器 `Ctrl+Shift+W`，macOS 主键为 ⌘）。
 - **按工作区记忆**：展开状态与列宽（最小 300px）按工作区独立持久化。
@@ -55,5 +60,5 @@ per-session 键。会话侧边栏的行为与未安装本插件时完全一致�
 ## 批次路线
 
 B1（骨架 + 两层页签 + 只读文件页）、B2（预览器与大文件 + lazy chunk）、
-B3（文件写 + 编辑器 + 多选 + 上传）已完成；B4 Git 全能力与改动页、B5 任务与终端、
-B6 收尾与分栏按 `docs/ROADMAP-workspace-workbench.md` 推进。
+B3（文件写 + 编辑器 + 多选 + 上传）、B4（Git 全能力与改动页）、
+B5 终端页已完成；任务页与 B6 收尾/分栏按 `docs/ROADMAP-workspace-workbench.md` 推进。

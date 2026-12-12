@@ -12,8 +12,9 @@
 
 当前版本已落地：工作区头、两层页签（类型 / 实例）、实例按工作区持久化、
 只读文件页（懒加载树 + watch + 搜索 + 整文件滚动预览）、查看器（markdown + 浮动目录 +
-Mermaid、html 沙箱、jsonl 卡片、图片内联）与 lazy chunk；内容分屏支持拖拽调尺寸、
-拖页签入窗格与同文件多开。改动 / Git / 任务 / 终端页签名已就位，
+Mermaid、html 沙箱、jsonl 卡片、图片内联）与 lazy chunk；改动 / Git 页；
+**终端页内建真实终端**（宿主 `webTerminals` + 懒加载 xterm，刷新重连、关闭确认）；
+内容分屏支持拖拽调尺寸、拖页签入窗格与同文件多开。任务页签名已就位，
 能力按规划批次接入（见 `docs/ROADMAP-workspace-workbench.md`）。
 
 ## 与现有右侧会话侧边栏的关系

@@ -23,6 +23,7 @@
 - 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内搜索快捷键为插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索，仅焦点在第四栏时生效）
 - 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换
 - 名称搜索：插件路由 `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，流式 NDJSON（256 条 / 120ms 一帧）；ripgrep 列文件 + BFS 补目录，无总量上限、含空目录；ignore/hidden 语义不变；符号链接/目录联接不跟随
+- 终端页（B5）：宿主 `webTerminals` 服务（`view/close/recover`，结构化探测、不 inject）+ vendor xterm 6.0.0/addon-fit（`chunks/xterm.js` 等，懒加载）；实例键 `terminal:<sessionId>:<contentId>`，`contentId` = 宿主 `dsh.terminal.binding.v1.*` 恢复绑定；切页签只 detach、关页签确认后终止进程；xterm 快照帧 `reset`+写入、写后 `acknowledge`
 - 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取
 - 插件日志：`~/.dsh/logs/dsh-workspace-extsidebar.log`（宿主初始化/路由与客户端错误共用）
 - 仓库安装形态：`profile\bundles\<name>`（复制或 junction） + `profile\node_modules\<name>` junction + `dsh.profile.bundles` 登记 + `link:./bundles/<name>` 依赖

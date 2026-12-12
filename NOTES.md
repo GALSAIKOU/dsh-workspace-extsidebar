@@ -4,7 +4,7 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；2026-12-12 终端页内建真实终端（worktree `feat/terminal-b5`）；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
@@ -17,6 +17,7 @@
 - [ ] 2026-12-12 真机验收问题：完整路径打开的外部页签编辑后自动保存失败（`path is required`）；工作区相对路径页签正常
 
 - [x] 2026-12-11 名称搜索取消总量上限 + 空目录：名称搜索从宿主 `workspaceFiles.search`（512 条 / 100000 文件上限、无空目录）改为插件 Host 流式 `GET /workspace-region/res/names`。ripgrep 列可见文件，BFS 补目录（含空目录），每 256 条 / 120ms 一帧追加，无总量上限；ignore/hidden 开关语义不变。host-smoke 新增 5 项、render-smoke `name-run` 通过；真机 600 命中 / 空目录 / ignore 0→1 / hidden 0→1，证据 `tmp/evidence/name-search-*`（见 `notes/dsh-extsidebar.md`）
+- [x] 2026-12-11 第四栏终端页（B5 内建终端）：worktree `feat/terminal-b5`（基线 `b73f305`）中接入宿主 `webTerminals` + vendor xterm 6.0.0；多实例、输入、resize、关闭确认、刷新重连、空态接入未持有终端；Host chunk 路由加 xterm 白名单与 CSS 类型。render-smoke 34/34、run-all 5 步全过；真机验证新建/输入/双实例/切类型/整页刷新重连/关闭全部/宿主重启缺终端，证据 `tmp/evidence/terminal-*`（见 `notes/dsh-extsidebar.md`）。遗留：跨会话聚合列表、跨版本共用 profile 会剥掉 terminal 字段、HMR 二次挂载偶发空白
 
 - [x] 2026-12-11 第四栏宽度随轨道缓动：会话切换 / 手动开关右栏时，第四栏面板不再瞬间跳到新解算宽度。fork 在 `[data-animating]` 时给 workspace 座位占用者根节点加 `width` 过渡（需穿透 `[data-slot="workspacebar"]` 的 `display:contents` 包装层），拖拽 / 右栏 fullscreen / instant / reduced-motion 关闭。全量门禁 6 步 + render-smoke 33/33；真机 CDP 采样 300→600 与 600→300 面板宽与列宽逐帧一致，拖拽无过渡、reduced-motion 瞬时；证据 `tmp/evidence/anim-*`。遗留：面板内部 520px 阈值读最终解算宽度，动画期间树/告警条约提前 300ms 切换（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 文件树显隐与内容分屏解耦：`withPanes` / 归一化不再把分屏强制成 `side`，`showSide` 只看树开关；工具栏开关只切树、保留窗格；搜索自动开树但不清分屏。render-smoke 33/33（新增「树隐藏时的分屏」），真机 CDP 验证拖拽后 `layout=stacked`、树保持隐藏且 2 窗格，开关两次仍 2 窗格，证据 `tmp/evidence/tree-split-decouple-*`（见 `notes/dsh-extsidebar.md`）

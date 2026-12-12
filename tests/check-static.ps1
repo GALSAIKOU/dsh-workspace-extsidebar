@@ -31,8 +31,8 @@ if (-not $node) {
       Add-Pass "node --check $($file.FullName.Substring($repo.Length + 1))"
     }
   }
-  # chunks 只做存在性检查（mermaid 为第三方浏览器构建，语法检查代价大）
-  foreach ($chunk in @('chunks\markdown.js', 'chunks\mermaid.min.js')) {
+  # chunks 只做存在性检查（mermaid / xterm 为第三方浏览器构建，语法检查代价大）
+  foreach ($chunk in @('chunks\markdown.js', 'chunks\mermaid.min.js', 'chunks\xterm.js', 'chunks\addon-fit.js', 'chunks\xterm.css', 'chunks\xterm.LICENSE.txt')) {
     if (Test-Path -LiteralPath (Join-Path $pluginDir $chunk)) {
       Add-Pass "chunk 存在 $chunk"
     } else {

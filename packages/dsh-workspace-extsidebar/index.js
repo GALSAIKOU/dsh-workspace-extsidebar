@@ -3,7 +3,8 @@
  *
  * Two route groups:
  *  - `/workspace-region/bundle/*`  — lazy client chunks (markdown renderer,
- *    mermaid). Allowlisted names, Connection browser-trust fence, ETag.
+ *    mermaid, xterm terminal runtime). Allowlisted names, Connection
+ *    browser-trust fence, ETag.
  *  - `/workspace-region/fs/*`      — workspace file writes (B3): createFile /
  *    mkdir / rename / remove. Same fence, plus a strict workspace-containment
  *    check (a lexical resolve under the Session's workspace root; `..` and
@@ -81,7 +82,12 @@ function logPluginError(scope, error) {
 }
 
 /** The chunk files the client may request. */
-const CHUNK_FILES = new Set(['markdown.js', 'mermaid.min.js'])
+const CHUNK_FILES = new Set(['markdown.js', 'mermaid.min.js', 'xterm.js', 'addon-fit.js', 'xterm.css'])
+// Chunks are scripts except the vendored xterm stylesheet; the client injects
+// it as a <link>, so the route must serve it as CSS.
+function chunkContentType(name) {
+  return name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+}
 const CHUNK_DIR = (() => {
   try {
     return join(dirname(fileURLToPath(import.meta.url)), 'chunks')
@@ -307,7 +313,7 @@ async function handleChunk(req, res, fence) {
   }
   try {
     const body = await readFile(join(CHUNK_DIR, name))
-    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', etag })
+    res.writeHead(200, { 'content-type': chunkContentType(name), 'cache-control': 'no-cache', etag })
     res.end(body)
   } catch {
     res.writeHead(404)

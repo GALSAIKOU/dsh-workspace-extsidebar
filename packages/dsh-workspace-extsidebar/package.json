@@ -32,6 +32,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "chunks/*.js",
+    "chunks/*.css",
+    "chunks/*.txt",
     "icon.svg",
     "README.md",
     "docs/DETAIL.md",

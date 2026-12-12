@@ -663,6 +663,25 @@ scenario("changes type", () => base(undefined, { activeType: "changes" }));
 scenario("git type", () => base(undefined, { activeType: "git" }));
 scenario("tasks type", () => base(undefined, { activeType: "tasks" }));
 scenario("terminal type", () => base(undefined, { activeType: "terminal" }));
+// A terminal instance executes the terminal body (not just the landing page).
+// The harness has no host terminal service, so this is the degraded branch:
+// the body must still render and report that the service is absent.
+scenario("terminal instance open", () =>
+  base(undefined, {
+    activeType: "terminal",
+    instances: [
+      {
+        key: "terminal:s1:t1",
+        type: "terminal",
+        kind: "terminal",
+        path: "",
+        sessionId: "s1",
+        contentId: "dsh-workspace-region:terminal:t1",
+        name: "Terminal",
+      },
+    ],
+    active: { file: null, changes: null, git: null, tasks: null, terminal: "terminal:s1:t1" },
+  }));
 scenario("file bar collapsed", () => base(undefined, { fileBarCollapsed: true }));
 scenario("type bar collapsed", () => base(undefined, { typeBarCollapsed: true }));
 scenario("search running (content mode)", () => base(undefined, { search: searchContent("loading") }));

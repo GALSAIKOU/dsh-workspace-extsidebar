@@ -669,3 +669,58 @@ S6–S10（自动保存、Ctrl+F、Ctrl+Shift+F、快捷键设置、日志无新
   F12 打包下载已按产品决策移除（手册该条过期）。
 - S10：日志最后一次写入是 2026-12-11 20:56:59（旧 `-terminal` 构建的 `loadChunk`
   错误），本轮重启后无新条目。
+
+## 2026-12-11 第四栏终端页（B5 内建终端，临时 worktree）
+
+任务线：在隔离 worktree `E:\work\AIDev\dsh-workspace-extsidebar-terminal`
+（分支 `feat/terminal-b5`，基线 `b73f305`）推进终端能力，不动 main 工作区。
+
+做了什么：
+
+- 第四栏「终端」页从占位换成**内建真实终端**：客户端半结构化探测宿主
+  `webTerminals` 服务（`view/close/recover`，不写 inject，缺失时降级为提示），
+  用宿主会话作用域终端 + vendor 的 xterm 6.0.0 / addon-fit 渲染。
+- 实例模型扩展：新增 `type:"terminal"` 行
+  `{key,sessionId,contentId,terminalId?,name}`；`normalizeTabs` 接受并按
+  `terminal:<sessionId>:<contentId>` 去重。新建终端走工作区载体会话（`carrier`），
+  `contentId` 是宿主恢复绑定键，刷新/重开后重认同一进程。
+- 终端体：快照帧 `reset` + 写入完整屏幕，输出帧追加，xterm 写完后
+  `acknowledge(revision)` 放行下一帧；`ResizeObserver` + fit 同步宿主网格；
+  主题取 `--dsw-alias-*`；输入走 `term.onData → view.write`。
+- 生命周期：切换页签/切类型只 detach（进程保留）；关页签、中键、关闭其他/右侧/全部
+  全部先弹确认条（单个「关闭终端将终止其进程。」，多个「将终止 N 个终端进程。」），
+  确认后 `webTerminals.close` 再移除实例。空态列 `recover` 到的未持有终端并可接入。
+- Host 半：chunk 路由白名单加 `xterm.js` / `addon-fit.js` / `xterm.css`，按扩展名
+  返回 `text/css`；package.json `files` 加 `chunks/*.css`、`chunks/*.txt`。
+- 客户端修复（真机发现）：`loadChunk` 被整段替换时漏回定义，markdown 预览
+  `ReferenceError`；UMD 全局 `Terminal` 是类、`FitAddon` 是 `{FitAddon}`，两种都接受；
+  终端体等 emulator 建好后再 `setHostState`，且发布状态副本，避免 StrictMode/
+  HMR 重跑 effect 时持有旧状态导致快照不落屏。
+
+验证：
+
+- `node --check` client/index；`check-static.ps1` 47 项；`check-pii.ps1` 12 项；
+  `render-smoke.mjs` **34/34**（新增「terminal instance open」）；`run-all.ps1`
+  5 步全过（组合校验 6 项）。
+- 真机（-Dev junction 指向 worktree，`--remote-debugging-port=9222`，窗口
+  633,285–1928,1114）：新建终端出现 cmd 提示符；输入
+  `echo WSR_TERM_OK` 回显；开第二个终端后两实例独立（FIRST_TERM/SECOND_TERM
+  互不串）；切到文件页再切回终端，屏幕保留；整页刷新后按 `contentId` 重连同一
+  进程并回放屏幕快照；关页签确认条可取消/确认，确认后回空态；`▾ → 关闭全部`
+  对两个实例显示「将终止 2 个终端进程。」并全部终止；宿主重启后旧绑定提示
+  「该终端已不存在」并可新建。窗口加高 950 后宿主 rows 38→45，恢复后 45→38。
+  证据 `tmp/evidence/terminal-{live,input,two-tabs,close-confirm,close-all-confirm,
+  closed-landing,reattach-after-reload}.png`。
+- 注意：CDP 自动化的窗口若被遮挡/最小化，`document.visibilityState=hidden` 时
+  rAF 不跑，xterm 内部 buffer 有内容但 `.xterm-rows` 文本为空；验证前必须让窗口
+  可见，否则会误判成终端空白（本轮曾误判）。
+
+遗留：
+
+- 跨会话聚合列表（工作区所有会话的终端一屏列出）未做；实例已带 `sessionId`，
+  后续在空态/顶部加分组即可。
+- 不同版本客户端共用同一 profile 时，旧版 `normalizeTabs` 会剥掉 terminal 行新增
+  字段，切回新版后实例被丢弃。验证或日常开发切换版本前应重装并用硬刷新
+  （`Page.reload ignoreCache`）绕过客户端 bundle 缓存。
+- HMR 的 effect 二次挂载偶尔仍可能空白（宿主 view 已连接、旧 detach 后到）；
+  生产路径（整页刷新/切页签/切类型）已验证正常。

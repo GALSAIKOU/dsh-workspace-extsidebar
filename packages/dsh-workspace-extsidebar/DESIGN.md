@@ -233,9 +233,15 @@ docs/DETAIL.md        # 插件详情页
    - **文件页（只读 + 查看器）**：宿主 `remote.workspaceFiles` 的
      `list/read/search/changes`；懒加载树 + 展开态 + 目录 watch + 全局搜索 + 紧凑模式，
      查看器按扩展名分发（markdown / html 沙箱 / jsonl 卡片 / 文本分页）。
-     markdown 渲染器与 mermaid 走 lazy chunk（host 路由 `/workspace-region/bundle/*`）。
+     markdown 渲染器、mermaid 与 xterm 终端运行库走 lazy chunk（host 路由 `/workspace-region/bundle/*`）。
      载体会话 = 工作区最近活跃且 cwd 匹配的会话（工作区作用域无 Session 的兜底，见 §5 风险 1）。
-   - 改动 / Git / 任务 / 终端页签名先就位（占位），能力按 ROADMAP 批次接入。
+   - **终端页（B5，内建终端）**：宿主 `webTerminals` 服务（`view/close/recover`，结构化
+     探测，不声明 inject，缺失时降级提示）；终端体为懒加载 xterm 6.0.0 + addon-fit。
+     快照帧 = 完整屏幕（`reset` 后写入），输出帧追加，写入完成后 `acknowledge(revision)`
+     放行下一帧；卸载只 detach（进程保留），关闭页签才 `close` 终止进程（需确认）。
+     每个实例绑定一个 Session（新建走载体会话），`contentId` 是宿主恢复绑定键，刷新后
+     重认同一进程；宿主重启后绑定失效则显示「该终端已不存在」并提供新建。
+   - 任务页签名先就位（占位），能力按 ROADMAP B5 接入；改动 / Git 已落地。
 6. **设置**：`settings.general.item` 一个开关行（启用/停用第四栏）+ 说明文案（文案里写明需要四栏布局 fork）。
 7. **主题与无障碍**：全部颜色走 `--dsw-alias-*` token；文案走 `ctx.locale`（`workspaceRegion` 命名空间，zh/en）；不引入宿主原语包依赖（自绘控件，复制宿主 markup/CSS 模式）。
 8. **Host 半**：B1 为空（`apply(){}` 占位）。B3 起承载自建写路由（fs/git/archive），届时用 `webServer.register` + Host 头围栏 + 路径包含检查，并把契约写入 `docs/DEVELOPMENT.md`。
