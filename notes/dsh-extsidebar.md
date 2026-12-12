@@ -788,3 +788,91 @@ S6–S10（自动保存、Ctrl+F、Ctrl+Shift+F、快捷键设置、日志无新
   证据 `tmp/evidence/compact-chain-{expanded,collapsed}.png`。
 - 收尾：`zz-chain` 与 `inner.txt` 已删除，标签页关闭，第四栏回到终端页签、
   3 个实例、600 宽。
+
+## 2026-12-12 终端关闭确认改为居中弹窗
+
+用户报告「终端功能下，已打开的终端页签无法关闭」。真机实测所有关闭路径（单个 ×、
+悬停非激活页签、刷新后恢复的页签、接入的宿主终端、两个实例的关闭全部）都能正常
+移除页签并终止进程，问题在**确认条不可见**：它贴在第四栏最底部，用户根本注意不到，
+看起来就像点了 × 没反应。
+
+修复（`packages/dsh-workspace-extsidebar/client.js`）：
+
+- `terminalClose` 不再渲染 `.wsr-confirmBar`，改为新的 `TerminalCloseDialog`：
+  `.wsr-overlay` 遮罩 + 居中 `.wsr-overlayCard.wsr-overlayDanger`（警告图标、危险色
+  边框），标题「关闭终端？」；单个实例显示「关闭终端将终止其进程。」，多个显示
+  「将终止 {count} 个终端进程。」。
+- 安全默认：焦点落在「取消」；`Esc` 与点遮罩都取消；确认按钮保持危险色。所有关闭
+  入口（× / 中键 / Delete / 右键关闭、关闭其他、关闭右侧、关闭全部、▾ 关闭全部）
+  共用同一个 `terminalClose` 状态与弹窗。
+- 新增 `terminal.close.title` zh/en 词典；`WsrWarnIcon`；`.wsr-overlayText` /
+  `.wsr-overlayTitleRow` / `.wsr-overlayTitleIcon` / `.wsr-overlayDanger` 样式。
+  文件/Git 等非终端确认仍用原内联确认条（未改）。
+
+回归（`verify/render-smoke.mjs`）：新增 `terminal-close` 聚焦检查——点实例 × 后必须
+渲染 `TerminalCloseDialog`，取消按钮必须带 `autoFocus`；取消后弹窗消失且页签保留；
+再次确认后 `commitTabs` 的实例列表与 `active.terminal` 都不再包含该终端。
+
+验证：
+
+- `node --check client.js`；`render-smoke` 34/34 场景 + `terminal-close ok`；
+  `run-all.ps1` 5 步全过（静态 / PII / 渲染 / host-smoke / 组合校验）。
+- 真机（运行中的 DSH，HMR 生效，CDP 真实鼠标/键盘事件）：新建终端 → 点 × →
+  居中弹窗出现（标题「关闭终端？」、取消默认聚焦）；`Esc` 取消后页签保留；
+  再次 × → 点「终止并关闭」→ 页签消失、宿主 `recover` 列表无残留进程；
+  两个终端点 `▾ → 关闭全部` 显示「将终止 2 个终端进程。」并全部关闭；点遮罩取消
+  也验证通过。证据 `tmp/evidence/terminal-close-dialog-{open,multi,closed}.png`。
+- 收尾：测试终端都已关闭，第四栏停在终端页空态；未改 DSH 启动参数（会话开始时
+  已带 `--remote-debugging-port=9222`）。
+
+## 2026-12-12 全部确认条改为居中确认弹窗
+
+用户要求：终端之外的确认条也全部改成弹窗，不再使用顶部/底部内联确认条。
+
+重构（`packages/dsh-workspace-extsidebar/client.js`）：
+
+- 新增通用 `ConfirmDialog`（在 FileTree 段之前）：全窗遮罩 + 居中卡片，`tone:"danger"`
+  时带警告图标与危险色边框；`actions` 数组按顺序渲染在「取消」右侧，取消默认聚焦；
+  `Esc` / 点遮罩取消；`busy` 时取消与动作都禁用、弹窗不可关闭。
+- 转换 7 处确认条：
+  1. `WorkspaceBarRoot` 单个脏页签关闭（保存并关闭 / 丢弃并关闭 / 取消）；
+  2. `WorkspaceBarRoot` 关闭其他 / 关闭右侧的脏文件汇总；
+  3. `WorkspaceBarRoot` 关闭全部（脏文件汇总）；
+  4. `FileTabBody` 单个删除（树行删除）；
+  5. `FileTabBody` 批量删除（多选菜单）；
+  6. `FileTabBody` 预览重新载入（脏编辑）；
+  7. `ChangesTabBody` Git 丢弃 / 提交 / 拉取 / 推送（标题与动作随 kind）。
+- `TerminalCloseDialog` 改为复用 `ConfirmDialog`（组件名保留，渲染冒烟依赖它）。
+- 删除已无引用的 `.wsr-confirmBar` / `.wsr-confirmText` / `.wsr-bottomBar` /
+  `.wsr-inline` / `.wsr-inlineLabel` 样式；新增 `file.close.title(.titleMany)`、
+  `file.remove.title`、`file.removeMany.title`、`file.reload.title`、
+  `git.confirm.title.{discard,commit,pull,push}` zh/en 文案。
+- 顺带修复：单个删除与 Git 丢弃的确认文案里 `{name}` 从未被替换（旧代码把文件名当
+  纯字符串传给 `formatTemplate`，该分支只替换 `{count}`）；改为 `{ name: ... }`。
+
+回归（`verify/render-smoke.mjs`）：新增 `confirm-dialogs`——脏文件关闭弹窗含
+保存/丢弃/取消且取消保留页签、丢弃后提交移除页签；顺带驱动批量删除（树多选菜单 →
+`ConfirmDialog`，取消关闭）与改动页拉取（`ConfirmDialog`，动作存在）。`__test` 注入
+`editorDirtySource`。终端关闭回归同步断言 `ConfirmDialog`。
+
+验证：
+
+- `node --check`；`run-all.ps1` 5 步全过（静态 / PII / 渲染 34 场景 + 26 项检查 /
+  host-smoke / 组合校验）。
+- 真机（运行中的 DSH，HMR，CDP 真实鼠标/键盘；第四栏工作区 `E:\work\dsh-plugin`）：
+  - 单个脏文件关闭弹窗：标题「关闭文件？」、三动作、取消默认聚焦；取消后页签与脏标记
+    保留，`丢弃并关闭` 移除页签；证据 `tmp/evidence/confirm-dialog-file-close.png`。
+  - 预览重新载入弹窗：标题「重新载入文件？」、取消/重新载入；取消后编辑态与脏标记保留；
+    证据 `tmp/evidence/confirm-dialog-reload.png`。
+  - 单个删除弹窗：文案显示真实文件名；确认后删除；证据
+    `tmp/evidence/confirm-dialog-remove.png`。
+  - 批量删除弹窗：显示「删除选中的 2 项」；确认后两个探针文件都删除；证据
+    `tmp/evidence/confirm-dialog-bulk-remove.png`。
+  - Git 拉取弹窗（非危险样式）与丢弃弹窗（危险样式，显示真实路径）；证据
+    `tmp/evidence/confirm-dialog-git.png`、`confirm-dialog-git-discard.png`。
+  - 探针文件 `zz-confirm-probe*.txt` 已全部删除；自动保存开关已恢复开启。
+- 备注：第一次真机验证脏关闭时页签直接关闭、没有弹窗，排查后确认是**自动保存**在
+  停止输入 800ms 后已把草稿写盘、脏标记归零——不是关闭逻辑问题。验证脏状态前需临时
+  关闭「自动保存」，本轮结束后已恢复。
+- 终端关闭弹窗复用 `ConfirmDialog` 后再次真机验证：标题「关闭终端？」、进程提示、
+  取消默认聚焦；确认后回终端空态。

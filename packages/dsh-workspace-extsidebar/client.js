@@ -233,6 +233,8 @@ window.__ModuleLoader__.load({
       "file.selected.copy": "复制路径（{count} 项）",
       "file.removeSelected": "删除所选",
       "file.viewChanges": "查看改动",
+      "file.close.title": "关闭文件？",
+      "file.close.titleMany": "关闭文件？",
       "file.close.all.dirty": "{count} 个文件有未保存的修改。",
       "file.close.all.discard": "丢弃并关闭全部",
       "file.edit": "编辑",
@@ -246,6 +248,7 @@ window.__ModuleLoader__.load({
       "file.close.discard": "丢弃并关闭",
       "file.close.save": "保存并关闭",
       "file.preview.refresh": "刷新预览",
+      "file.reload.title": "重新载入文件？",
       "file.reload.confirm": "该文件有未保存的修改；刷新将丢弃这些修改。",
       "file.reload.apply": "重新载入",
       "file.new.file": "新建文件",
@@ -261,6 +264,7 @@ window.__ModuleLoader__.load({
       "file.create": "创建",
       "file.rename.apply": "重命名",
       "file.remove.confirm": "删除",
+      "file.remove.title": "删除项目？",
       "file.remove.message": "确定删除 {name} 吗？此操作不可撤销。",
       "file.action.failed": "操作失败：{message}",
       "file.action.done": "已完成。",
@@ -272,6 +276,7 @@ window.__ModuleLoader__.load({
       "file.reveal": "在文件管理器中显示",
       "file.openExternal.unavailable": "当前环境不支持用系统程序打开。",
       "file.removeMany.message": "确定删除选中的 {count} 项吗？此操作不可撤销。",
+      "file.removeMany.title": "删除选中的项目？",
       "file.removeMany.done": "已删除 {count} 项。",
       "git.notRepo": "该工作区不是 Git 仓库。",
       "changes.notRepo": "该工作区不是 Git / SVN 工作副本。",
@@ -384,6 +389,10 @@ window.__ModuleLoader__.load({
       "git.confirm.commit": "确定提交当前已暂存的改动吗？",
       "git.confirm.pull": "确定从上游拉取吗？（仅快进）",
       "git.confirm.push": "确定推送到上游吗？",
+      "git.confirm.title.discard": "丢弃改动？",
+      "git.confirm.title.commit": "提交改动？",
+      "git.confirm.title.pull": "拉取改动？",
+      "git.confirm.title.push": "推送改动？",
       "git.busy": "正在执行…",
       "git.done": "已完成。",
       "file.exists": "同名条目已存在。",
@@ -421,6 +430,7 @@ window.__ModuleLoader__.load({
       "terminal.state.running": "运行中",
       "terminal.state.exited": "已退出",
       "terminal.state.failed": "不可用",
+      "terminal.close.title": "关闭终端？",
       "terminal.close.confirm": "关闭终端将终止其进程。",
       "terminal.close.confirmCount": "将终止 {count} 个终端进程。",
       "terminal.close.terminate": "终止并关闭",
@@ -530,6 +540,8 @@ window.__ModuleLoader__.load({
       "file.selected.copy": "Copy paths ({count})",
       "file.removeSelected": "Delete selected",
       "file.viewChanges": "View changes",
+      "file.close.title": "Close file?",
+      "file.close.titleMany": "Close files?",
       "file.close.all.dirty": "{count} file(s) have unsaved changes.",
       "file.close.all.discard": "Discard and close all",
       "file.edit": "Edit",
@@ -543,6 +555,7 @@ window.__ModuleLoader__.load({
       "file.close.discard": "Discard and close",
       "file.close.save": "Save and close",
       "file.preview.refresh": "Refresh preview",
+      "file.reload.title": "Reload file?",
       "file.reload.confirm": "This file has unsaved changes; reloading discards them.",
       "file.reload.apply": "Reload",
       "file.new.file": "New file",
@@ -558,6 +571,7 @@ window.__ModuleLoader__.load({
       "file.create": "Create",
       "file.rename.apply": "Rename",
       "file.remove.confirm": "Delete",
+      "file.remove.title": "Delete item?",
       "file.remove.message": "Delete {name}? This cannot be undone.",
       "file.action.failed": "Action failed: {message}",
       "file.action.done": "Done.",
@@ -569,6 +583,7 @@ window.__ModuleLoader__.load({
       "file.reveal": "Reveal in file manager",
       "file.openExternal.unavailable": "Opening with the system app is unavailable here.",
       "file.removeMany.message": "Delete the {count} selected item(s)? This cannot be undone.",
+      "file.removeMany.title": "Delete selected items?",
       "file.removeMany.done": "Deleted {count} item(s).",
       "git.notRepo": "This workspace is not a Git repository.",
       "changes.notRepo": "This workspace is not a Git or SVN working copy.",
@@ -681,6 +696,10 @@ window.__ModuleLoader__.load({
       "git.confirm.commit": "Commit the staged changes?",
       "git.confirm.pull": "Pull from upstream? (fast-forward only)",
       "git.confirm.push": "Push to upstream?",
+      "git.confirm.title.discard": "Discard changes?",
+      "git.confirm.title.commit": "Commit changes?",
+      "git.confirm.title.pull": "Pull changes?",
+      "git.confirm.title.push": "Push changes?",
       "git.busy": "Working…",
       "git.done": "Done.",
       "file.exists": "An entry with that name already exists.",
@@ -718,6 +737,7 @@ window.__ModuleLoader__.load({
       "terminal.state.running": "Running",
       "terminal.state.exited": "Exited",
       "terminal.state.failed": "Unavailable",
+      "terminal.close.title": "Close terminal?",
       "terminal.close.confirm": "Closing the terminal ends its process.",
       "terminal.close.confirmCount": "{count} terminal process(es) will be ended.",
       "terminal.close.terminate": "End and close",
@@ -2059,7 +2079,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Save handlers keyed by instance, so the close-confirm bar can ask the
+     * Save handlers keyed by instance, so the close-confirm dialog can ask the
      * mounted editor to save before the tab goes away (three-option close:
      * save / discard / cancel). A viewer registers on mount and clears on
      * unmount, so a stale handler can never save a closed file.
@@ -2720,8 +2740,6 @@ window.__ModuleLoader__.load({
         ".wsr-jsonlSummary{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace)}",
         ".wsr-jsonlRowError{color:var(--dsw-alias-label-danger,#dc2626)}",
         ".wsr-htmlFrame{flex:1;min-height:0;width:100%;border:0;background:#fff}",
-        ".wsr-inline{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent)}",
-        ".wsr-inlineLabel{font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".wsr-inlineInput{flex:1;min-width:0;height:26px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;outline:none}",
         ".wsr-inlineInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-inlineBtn{appearance:none;-webkit-appearance:none;height:26px;padding:0 10px;border:0;border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-state-business-primary,#2563eb);color:#fff;font:inherit;font-size:12px;cursor:pointer}",
@@ -2740,7 +2758,6 @@ window.__ModuleLoader__.load({
         ".wsr-menuArrow{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-menuDanger{color:var(--dsw-alias-label-danger,#dc2626)}",
         ".wsr-menuSep{height:.5px;background:var(--dsw-alias-border-l2);margin:4px 0}",
-        ".wsr-bottomBar{display:flex;align-items:center;gap:6px;padding:6px 10px;border-top:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
         ".wsr-git{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-gitTabs{display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);flex:none}",
         ".wsr-gitTab{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;padding:5px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer}",
@@ -2785,8 +2802,10 @@ window.__ModuleLoader__.load({
         ".wsr-overlayFill{height:100%;background:var(--dsw-alias-state-business-primary,#2563eb);transition:width .12s ease}",
         ".wsr-overlayMeta{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);margin:6px 0}",
         ".wsr-overlayError{font-size:11px;line-height:16px;color:var(--dsw-alias-label-danger,#dc2626);margin:2px 0}",
-        ".wsr-confirmBar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent)}",
-        ".wsr-confirmText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+        ".wsr-overlayCard.wsr-overlayDanger{border-color:color-mix(in srgb,var(--dsw-alias-state-danger,#dc2626) 55%,var(--dsw-alias-border-l2) 45%)}",
+        ".wsr-overlayTitleRow{display:flex;align-items:center;gap:6px}",
+        ".wsr-overlayTitleIcon{display:flex;flex:none;color:var(--dsw-alias-state-danger,#dc2626)}",
+        ".wsr-overlayText{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);margin:4px 0 10px}",
         ".wsr-srOnly{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}",
       ].join("\n");
     }
@@ -2873,6 +2892,16 @@ window.__ModuleLoader__.load({
         "svg",
         { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
         h("path", { d: "M4 4 12 12M12 4 4 12", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round" }),
+      );
+    }
+
+    function WsrWarnIcon(props) {
+      const size = props && props.size ? props.size : 14;
+      return h(
+        "svg",
+        { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
+        h("path", { d: "M8 2.6 14 13H2L8 2.6Z", stroke: "currentColor", "stroke-width": "1.3", "stroke-linejoin": "round" }),
+        h("path", { d: "M8 6.6v3.1M8 11.6v.5", stroke: "currentColor", "stroke-width": "1.3", "stroke-linecap": "round" }),
       );
     }
 
@@ -4799,6 +4828,89 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ *
+     * Components: confirmation dialog (fixed, portal-free)                 *
+     * ------------------------------------------------------------------ */
+
+    /**
+     * The one confirmation surface in the column. Destructive or state-losing
+     * actions ask in a CENTERED dialog instead of an inline bar: a bar docked
+     * to the top/bottom of a pane is easy to miss, which reads as "the action
+     * did nothing" (the terminal close was reported exactly that way).
+     *
+     * `actions` render left-to-right after Cancel; each entry is
+     * `{ label, onClick, tone: "danger" | "primary", disabled }`. Cancel is the
+     * focused default so Enter never fires the destructive action, and a busy
+     * dialog cannot be dismissed (Escape / scrim) while its action runs.
+     */
+    function ConfirmDialog(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const busy = props.busy === true;
+      const danger = props.tone === "danger";
+      const actions = Array.isArray(props.actions) ? props.actions : [];
+      const onCancel = typeof props.onCancel === "function" ? props.onCancel : () => {};
+      const cancel = () => {
+        if (busy) return;
+        onCancel();
+      };
+      return h(
+        "div",
+        {
+          className: "wsr-overlay",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": props.title,
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) cancel();
+          },
+          onKeyDown: (event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+          },
+        },
+        h(
+          "div",
+          { className: danger ? "wsr-overlayCard wsr-overlayDanger" : "wsr-overlayCard" },
+          h(
+            "div",
+            { className: "wsr-overlayTitleRow" },
+            danger ? h("span", { className: "wsr-overlayTitleIcon", "aria-hidden": true }, h(WsrWarnIcon, { size: 14 })) : null,
+            h("div", { className: "wsr-overlayTitle" }, props.title),
+          ),
+          props.message !== undefined && props.message !== null && props.message !== ""
+            ? h("div", { className: "wsr-overlayText" }, props.message)
+            : null,
+          h(
+            "div",
+            { className: "wsr-filterFoot" },
+            h(
+              "button",
+              { type: "button", className: "wsr-inlineBtnGhost", autoFocus: true, disabled: busy, onClick: cancel },
+              props.cancelLabel !== undefined ? props.cancelLabel : localized(t, "cancel", "取消", "Cancel"),
+            ),
+            actions.map((action, index) =>
+              h(
+                "button",
+                {
+                  key: index,
+                  type: "button",
+                  className: action.tone === "danger" ? "wsr-inlineBtn wsr-danger" : "wsr-inlineBtn",
+                  disabled: busy || action.disabled === true,
+                  onClick: () => {
+                    if (busy) return;
+                    if (typeof action.onClick === "function") action.onClick();
+                  },
+                },
+                action.label,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    /* ------------------------------------------------------------------ *
      * Components: file tree                                                *
      * ------------------------------------------------------------------ */
 
@@ -6047,7 +6159,7 @@ window.__ModuleLoader__.load({
         setDraft(next);
       };
 
-      // The close-confirm bar asks through this handler (ref-kept so the
+      // The close-confirm dialog asks through this handler (ref-kept so the
       // registration itself does not churn every render).
       const saveRef = useRef(save);
       saveRef.current = save;
@@ -7907,16 +8019,26 @@ window.__ModuleLoader__.load({
       };
 
       // Multi-selection actions live in the row context menu (the menu's
-      // `bulk:*` branch) instead of a bottom action strip. The only bottom bar
-      // left is the destructive confirmation for a batch delete.
+      // `bulk:*` branch). The batch delete asks in the shared dialog.
       const bulkConfirmBar = bulkConfirm
-        ? h(
-            "div",
-            { className: "wsr-bottomBar wsr-confirm" },
-            h("span", { className: "wsr-inlineLabel" }, formatTemplate(localized(t, "file.removeMany.message", "确定删除选中的 {count} 项吗？此操作不可撤销。", "Delete the {count} selected item(s)? This cannot be undone."), selectedPaths.length)),
-            h("button", { type: "button", className: "wsr-inlineBtn wsr-danger", disabled: bulkBusy, onClick: removeSelected }, localized(t, "file.remove.confirm", "删除", "Delete")),
-            h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setBulkConfirm(false), disabled: bulkBusy }, localized(t, "cancel", "取消", "Cancel")),
-          )
+        ? h(ConfirmDialog, {
+            t: t,
+            tone: "danger",
+            title: localized(t, "file.removeMany.title", "删除选中的项目？", "Delete selected items?"),
+            message: formatTemplate(
+              localized(t, "file.removeMany.message", "确定删除选中的 {count} 项吗？此操作不可撤销。", "Delete the {count} selected item(s)? This cannot be undone."),
+              selectedPaths.length,
+            ),
+            busy: bulkBusy,
+            onCancel: () => setBulkConfirm(false),
+            actions: [
+              {
+                tone: "danger",
+                label: localized(t, "file.remove.confirm", "删除", "Delete"),
+                onClick: removeSelected,
+              },
+            ],
+          })
         : null;
 
       // Downloading workspace files (single and archive) was removed by
@@ -8517,21 +8639,27 @@ window.__ModuleLoader__.load({
         h("span", null, localized(t, "file.bar.expandShort", "文件搜索", "Search")),
       );
 
-      // Only the destructive confirmation stays as a page-level bar; creation
-      // and rename are row-inline editors inside the tree (DESIGN-files-
-      // interaction §6.3).
+      // The delete confirmation is the shared dialog; creation and rename stay
+      // as row-inline editors inside the tree (DESIGN-files-interaction §6.3).
       const inline = removing
-        ? h(
-            "div",
-            { className: "wsr-inline wsr-confirm" },
-            h(
-              "span",
-              { className: "wsr-inlineLabel" },
-              formatTemplate(localized(t, "file.remove.message", "确定删除 {name} 吗？此操作不可撤销。", "Delete {name}? This cannot be undone."), removing.name),
+        ? h(ConfirmDialog, {
+            t: t,
+            tone: "danger",
+            title: localized(t, "file.remove.title", "删除项目？", "Delete item?"),
+            message: formatTemplate(
+              localized(t, "file.remove.message", "确定删除 {name} 吗？此操作不可撤销。", "Delete {name}? This cannot be undone."),
+              { name: removing.name },
             ),
-            h("button", { type: "button", className: "wsr-inlineBtn wsr-danger", disabled: busy, onClick: submitRemove }, localized(t, "file.remove.confirm", "删除", "Delete")),
-            h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setRemoving(null) }, localized(t, "cancel", "取消", "Cancel")),
-          )
+            busy: busy,
+            onCancel: () => setRemoving(null),
+            actions: [
+              {
+                tone: "danger",
+                label: localized(t, "file.remove.confirm", "删除", "Delete"),
+                onClick: submitRemove,
+              },
+            ],
+          })
         : null;
       const noticeRow = notice
         ? h("div", { className: notice.kind === "error" ? "wsr-notice wsr-noticeError" : "wsr-notice" }, notice.text)
@@ -9020,17 +9148,20 @@ window.__ModuleLoader__.load({
               })
             : null;
       const reloadConfirmBar = reloadConfirm
-        ? h(
-            "div",
-            { className: "wsr-bottomBar wsr-confirm" },
-            h(
-              "span",
-              { className: "wsr-confirmText" },
-              localized(t, "file.reload.confirm", "该文件有未保存的修改；刷新将丢弃这些修改。", "This file has unsaved changes; reloading discards them."),
-            ),
-            h("button", { type: "button", className: "wsr-inlineBtn", onClick: doReload }, localized(t, "file.reload.apply", "重新载入", "Reload")),
-            h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setReloadConfirm(false) }, localized(t, "cancel", "取消", "Cancel")),
-          )
+        ? h(ConfirmDialog, {
+            t: t,
+            tone: "danger",
+            title: localized(t, "file.reload.title", "重新载入文件？", "Reload file?"),
+            message: localized(t, "file.reload.confirm", "该文件有未保存的修改；刷新将丢弃这些修改。", "This file has unsaved changes; reloading discards them."),
+            onCancel: () => setReloadConfirm(false),
+            actions: [
+              {
+                tone: "danger",
+                label: localized(t, "file.reload.apply", "重新载入", "Reload"),
+                onClick: doReload,
+              },
+            ],
+          })
         : null;
 
       return h(
@@ -9196,7 +9327,7 @@ window.__ModuleLoader__.load({
         confirming === null
           ? null
           : confirming.kind === "discard"
-            ? formatTemplate(localized(t, "git.confirm.discard", "确定丢弃 {name} 的改动吗？未提交的改动将丢失。", "Discard the changes in {name}? Uncommitted work will be lost."), confirming.path)
+            ? formatTemplate(localized(t, "git.confirm.discard", "确定丢弃 {name} 的改动吗？未提交的改动将丢失。", "Discard the changes in {name}? Uncommitted work will be lost."), { name: confirming.path })
             : confirming.kind === "commit"
               ? localized(t, "git.confirm.commit", "确定提交当前已暂存的改动吗？", "Commit the staged changes?")
               : confirming.kind === "pull"
@@ -9354,28 +9485,35 @@ window.__ModuleLoader__.load({
           : h("div", { className: notice.kind === "error" ? "wsr-notice wsr-noticeError" : "wsr-notice" }, notice.text),
         confirming === null
           ? null
-          : h(
-              "div",
-              { className: "wsr-inline wsr-confirm" },
-              h("span", { className: "wsr-inlineLabel" }, confirmCopy),
-              h(
-                "button",
+          : h(ConfirmDialog, {
+              t: t,
+              tone: confirming.kind === "discard" ? "danger" : undefined,
+              title:
+                confirming.kind === "discard"
+                  ? localized(t, "git.confirm.title.discard", "丢弃改动？", "Discard changes?")
+                  : confirming.kind === "commit"
+                    ? localized(t, "git.confirm.title.commit", "提交改动？", "Commit changes?")
+                    : confirming.kind === "pull"
+                      ? localized(t, "git.confirm.title.pull", "拉取改动？", "Pull changes?")
+                      : localized(t, "git.confirm.title.push", "推送改动？", "Push changes?"),
+              message: confirmCopy,
+              busy: busy,
+              onCancel: () => setConfirming(null),
+              actions: [
                 {
-                  type: "button",
-                  className: "wsr-inlineBtn wsr-danger",
-                  disabled: busy,
+                  tone: confirming.kind === "discard" ? "danger" : "primary",
+                  label:
+                    confirming.kind === "discard"
+                      ? localized(t, "git.discard", "丢弃", "Discard")
+                      : confirming.kind === "pull"
+                        ? localized(t, "git.pull", "拉取", "Pull")
+                        : confirming.kind === "push"
+                          ? localized(t, "git.push", "推送", "Push")
+                          : localized(t, "git.commit", "提交", "Commit"),
                   onClick: () => runWrite(confirming.kind, confirming),
                 },
-                confirming.kind === "discard"
-                  ? localized(t, "git.discard", "丢弃", "Discard")
-                  : confirming.kind === "pull"
-                    ? localized(t, "git.pull", "拉取", "Pull")
-                    : confirming.kind === "push"
-                      ? localized(t, "git.push", "推送", "Push")
-                      : localized(t, "git.commit", "提交", "Commit"),
-              ),
-              h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: busy, onClick: () => setConfirming(null) }, localized(t, "cancel", "取消", "Cancel")),
-            ),
+              ],
+            }),
         isSvn
           ? null
           : h(
@@ -10013,6 +10151,38 @@ window.__ModuleLoader__.load({
             )
           : null,
       );
+    }
+
+    /**
+     * The terminal close confirmation. A terminal tab IS a process, so every
+     * close path must ask first (ROADMAP B5); the shared ConfirmDialog draws
+     * it centered, with Cancel focused by default.
+     */
+    function TerminalCloseDialog(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const count = typeof props.count === "number" && props.count > 1 ? props.count : 1;
+      const message =
+        count > 1
+          ? formatTemplate(
+              localized(t, "terminal.close.confirmCount", "将终止 {count} 个终端进程。", "{count} terminal process(es) will be ended."),
+              count,
+            )
+          : localized(t, "terminal.close.confirm", "关闭终端将终止其进程。", "Closing the terminal ends its process.");
+      return h(ConfirmDialog, {
+        t: t,
+        tone: "danger",
+        title: localized(t, "terminal.close.title", "关闭终端？", "Close terminal?"),
+        message: message,
+        busy: props.busy === true,
+        onCancel: props.onCancel,
+        actions: [
+          {
+            tone: "danger",
+            label: localized(t, "terminal.close.terminate", "终止并关闭", "End and close"),
+            onClick: props.onConfirm,
+          },
+        ],
+      });
     }
 
     /* ------------------------------------------------------------------ *
@@ -10836,72 +11006,72 @@ window.__ModuleLoader__.load({
                 : null,
             ),
         terminalClose !== null
-          ? h(
-              "div",
-              { className: "wsr-confirmBar" },
-              h(
-                "span",
-                { className: "wsr-confirmText" },
-                terminalClose.keys.length > 1
-                  ? formatTemplate(
-                      localized(t, "terminal.close.confirmCount", "将终止 {count} 个终端进程。", "{count} terminal process(es) will be ended."),
-                      terminalClose.keys.length,
-                    )
-                  : localized(t, "terminal.close.confirm", "关闭终端将终止其进程。", "Closing the terminal ends its process."),
-              ),
-              h(
-                "button",
-                { type: "button", className: "wsr-inlineBtn wsr-danger", onClick: () => terminateTerminals(terminalClose.keys) },
-                localized(t, "terminal.close.terminate", "终止并关闭", "End and close"),
-              ),
-              h(
-                "button",
-                { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setTerminalClose(null) },
-                localized(t, "cancel", "取消", "Cancel"),
-              ),
-            )
+          ? h(TerminalCloseDialog, {
+              t: t,
+              count: terminalClose.keys.length,
+              onCancel: () => setTerminalClose(null),
+              onConfirm: () => terminateTerminals(terminalClose.keys),
+            })
           : null,
         closeKeysConfirm !== null
-          ? h(
-              "div",
-              { className: "wsr-confirmBar" },
-              h(
-                "span",
-                { className: "wsr-confirmText" },
-                formatTemplate(
-                  localized(t, "file.close.all.dirty", "{count} 个文件有未保存的修改。", "{count} file(s) have unsaved changes."),
-                  closeKeysConfirm.count,
-                ),
+          ? h(ConfirmDialog, {
+              t: t,
+              tone: "danger",
+              title: localized(t, "file.close.titleMany", "关闭文件？", "Close files?"),
+              message: formatTemplate(
+                localized(t, "file.close.all.dirty", "{count} 个文件有未保存的修改。", "{count} file(s) have unsaved changes."),
+                closeKeysConfirm.count,
               ),
-              h("button", { type: "button", className: "wsr-inlineBtn wsr-danger", onClick: discardAndCloseKeys }, localized(t, "file.close.all.discard", "丢弃并关闭", "Discard and close")),
-              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setCloseKeysConfirm(null) }, localized(t, "cancel", "取消", "Cancel")),
-            )
+              onCancel: () => setCloseKeysConfirm(null),
+              actions: [
+                {
+                  tone: "danger",
+                  label: localized(t, "file.close.all.discard", "丢弃并关闭", "Discard and close"),
+                  onClick: discardAndCloseKeys,
+                },
+              ],
+            })
           : null,
         closeConfirmKey !== null
-          ? h(
-              "div",
-              { className: "wsr-confirmBar" },
-              h("span", { className: "wsr-confirmText" }, localized(t, "file.close.dirty", "该文件有未保存的修改。", "This file has unsaved changes.")),
-              h("button", { type: "button", className: "wsr-inlineBtn", disabled: closeBusy, onClick: () => void saveAndClose() }, localized(t, "file.close.save", "保存并关闭", "Save and close")),
-              h("button", { type: "button", className: "wsr-inlineBtn wsr-danger", disabled: closeBusy, onClick: discardAndClose }, localized(t, "file.close.discard", "丢弃并关闭", "Discard and close")),
-              h("button", { type: "button", className: "wsr-inlineBtnGhost", disabled: closeBusy, onClick: () => setCloseConfirmKey(null) }, localized(t, "cancel", "取消", "Cancel")),
-            )
+          ? h(ConfirmDialog, {
+              t: t,
+              tone: "danger",
+              title: localized(t, "file.close.title", "关闭文件？", "Close file?"),
+              message: localized(t, "file.close.dirty", "该文件有未保存的修改。", "This file has unsaved changes."),
+              busy: closeBusy,
+              onCancel: () => setCloseConfirmKey(null),
+              actions: [
+                {
+                  tone: "danger",
+                  label: localized(t, "file.close.discard", "丢弃并关闭", "Discard and close"),
+                  onClick: discardAndClose,
+                },
+                {
+                  tone: "primary",
+                  label: localized(t, "file.close.save", "保存并关闭", "Save and close"),
+                  onClick: () => void saveAndClose(),
+                },
+              ],
+            })
           : null,
         closeTypeConfirm !== null
-          ? h(
-              "div",
-              { className: "wsr-confirmBar" },
-              h(
-                "span",
-                { className: "wsr-confirmText" },
-                formatTemplate(
-                  localized(t, "file.close.all.dirty", "{count} 个文件有未保存的修改。", "{count} file(s) have unsaved changes."),
-                  closeTypeConfirm.count,
-                ),
+          ? h(ConfirmDialog, {
+              t: t,
+              tone: "danger",
+              title: localized(t, "file.close.titleMany", "关闭文件？", "Close files?"),
+              message: formatTemplate(
+                localized(t, "file.close.all.dirty", "{count} 个文件有未保存的修改。", "{count} file(s) have unsaved changes."),
+                closeTypeConfirm.count,
               ),
-              h("button", { type: "button", className: "wsr-inlineBtn wsr-danger", onClick: discardAndCloseType }, localized(t, "file.close.all.discard", "丢弃并关闭全部", "Discard and close all")),
-              h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: () => setCloseTypeConfirm(null) }, localized(t, "cancel", "取消", "Cancel")),
-            )
+              onCancel: () => setCloseTypeConfirm(null),
+              actions: [
+                {
+                  tone: "danger",
+                  label: localized(t, "file.close.all.discard", "丢弃并关闭全部", "Discard and close all"),
+                  onClick: discardAndCloseType,
+                },
+              ],
+            })
           : null,
       );
     }

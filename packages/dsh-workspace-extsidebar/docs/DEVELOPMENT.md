@@ -139,8 +139,8 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - **编辑器（B3 第二阶段）**：`fs/stat`（mtimeMs/bytes/kind）+ `fs/save`
   （原子写、保持原 CRLF/LF、`expectedMtimeMs` 不符 → 409 `fs-conflict`）。
   客户端 `TextViewer` 编辑模式：stat 取基线 → textarea 编辑（Ctrl/Cmd+S）→ save；
-  脏标记在全局 `editorDirtySource`（按实例 key），实例关闭前弹确认条
-  （丢弃并关闭 / 取消）。自绘 textarea 编辑器，未引入 CodeMirror。
+  脏标记在全局 `editorDirtySource`（按实例 key），实例关闭前弹居中确认弹窗
+  （保存并关闭 / 丢弃并关闭 / 取消）。自绘 textarea 编辑器，未引入 CodeMirror。
 
 ### 2.7 Git 读（B4a）
 
@@ -158,7 +158,7 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   提交图（ASCII）。blame 的 UI 接入（文件页）待续。
 - **B4c**：`git/stage` / `git/unstage` / `git/discard` / `git/commit` / `git/pull`
   （`--ff-only`）/ `git/push`（无 force）。客户端确认策略：stage/unstage 无确认；
-  discard/commit/pull/push 全部二次确认（确认条文案随动作）。
+  discard/commit/pull/push 全部二次确认（居中确认弹窗，标题与动作随操作）。
 - **B4d 打包下载**：`POST /workspace-region/archive?sessionId&name&paths`（exact）；
   系统 `tar -a -c` 打 zip 到 tempdir 再流式返回并删除；`paths` 逗号分隔（空=根），
   逐路径包含检查。客户端工具条「打包下载」（选中 → 打包选中；未选中 → 打包整个工作区）。

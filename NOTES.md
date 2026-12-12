@@ -4,10 +4,12 @@
 
 ## 任务线索引
 
-- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；2026-12-12 终端页内建真实终端（worktree `feat/terminal-b5`）；同日修复空文件进编辑态一直「正在读取文件…」（`TextViewer` 误把空 draft 当加载中，render-smoke 增 `empty-edit`）；同日修复紧凑模式目录链隐藏链尾子项/链行不能折叠（render-smoke 增 `compact-chain`）；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
+- **notes/dsh-extsidebar.md** — 插件建仓与维护主线：2026-12-10 从邮件离线包建仓、改名 `dsh-workspace-extsidebar`、git 版本管理、本机 DSH 加载、测试验收环境；0.9.0 批次已改搜索/自动保存/SVN/快捷键/初始化容错；发布准备（CHANGELOG / RELEASE / 离线包白名单）已落；2026-12-11 布局入口合并为单开关 + 搜索出结果自动开树 + 文件树与内容分屏解耦 + 第四栏宽度随轨道缓动 + 名称搜索流式化（无总量上限/空目录）+ 搜索目录命中补高亮/滚动定位；2026-12-12 终端页内建真实终端（worktree `feat/terminal-b5`）；同日修复空文件进编辑态一直「正在读取文件…」（`TextViewer` 误把空 draft 当加载中，render-smoke 增 `empty-edit`）、紧凑模式目录链隐藏链尾子项/链行不能折叠（render-smoke 增 `compact-chain`）、终端关闭确认条不可见改为居中危险确认弹窗（render-smoke 增 `terminal-close`）、其余全部确认条（页签关闭/删除/批量删除/重新载入/Git 写操作）统一改为居中确认弹窗（render-smoke 增 `confirm-dialogs`）；当前焦点=按 `docs/RELEASE.md` 发 0.9.0
 
 ## 待办
 
+- [x] 2026-12-12 全部确认条改居中弹窗：新增通用 `ConfirmDialog`（遮罩 + 居中卡片、危险色/警告图标、取消默认聚焦、`Esc`/遮罩取消、忙碌不可关闭），转换页签关闭（单个/其他/右侧/全部）、单个删除、批量删除、预览重新载入、Git 丢弃/提交/拉取/推送共 7 处；终端关闭复用同一组件；移除全部旧确认条样式。顺带修复单个删除与 Git 丢弃文案 `{name}` 占位符未替换。render-smoke 增 `confirm-dialogs`；`run-all.ps1` 5 步全过；真机六类弹窗全过（证据 `tmp/evidence/confirm-dialog-*.png`），探针文件已清理、自动保存已恢复（见 `notes/dsh-extsidebar.md`）
+- [x] 2026-12-12 终端页签「无法关闭」：实为关闭确认条贴在第四栏底部不可见。真机实测所有关闭路径都能正常终止进程；改为居中危险确认弹窗（警告图标 + 危险色边框，取消默认聚焦，`Esc`/点遮罩取消，多实例显示终止数量），所有关闭入口共用。render-smoke 增 `terminal-close`；`run-all.ps1` 5 步全过；真机单实例/取消/`Esc`/遮罩/关闭全部全过，证据 `tmp/evidence/terminal-close-dialog-{open,multi,closed}.png`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-12 紧凑模式目录链隐藏链尾子项：`compactRows` 折叠链时把整棵子树跳过，链尾目录里新建的文件在树上不可见，链行也只展开不折叠。重写为递归折叠（链行 `open` 取尾段、尾段子项保留并重基准一层、`truncated` 不折叠），`toggleDir` 链行整体开合（关尾段留前段，一键恢复），创建行落到链行下一层。render-smoke 增 `compact-chain`（HEAD 旧 client 会 FAIL）。`run-all.ps1` 5 步全过；真机链行展开/收起/新建文件可见全过，证据 `tmp/evidence/compact-chain-{expanded,collapsed}.png`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-12 空文件进入编辑态一直「正在读取文件…」：`TextViewer` 编辑分支用 `phase === "loading" || draft === ""` 判加载，新建文件 0 字节导致 `draft` 永远是 `""`；改为只按 `phase !== "ready"` 判。render-smoke 增 `empty-edit` 回归（旧门换回会 FAIL）。`run-all.ps1` 5 步全过、渲染冒烟 34/34；真机新建空文件→编辑→输入→自动保存→Ctrl+S 预览全过，证据 `tmp/evidence/empty-file-edit-{fixed,typing,saved}.png`（见 `notes/dsh-extsidebar.md`）
 - [x] 2026-12-11 搜索目录命中真机补验：代码已补「展开祖先 → 高亮目标行 → 只滚树容器」，`node --check` / `check-static` / `check-pii` / `render-smoke 33/33` 通过；**2026-12-12 本轮验收已补做**：`empty-dir` 搜索结果点击后搜索清空、200ms 内 `data-revealed=true`（目标在首屏，`scrollTop=0`）

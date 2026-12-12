@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -1867,6 +1867,177 @@ try {
   console.log(`FAIL  name search persistence :: ${error && error.message}`);
 }
 
+// A terminal tab IS a process: its close must ask in a CENTERED dialog. The
+// old confirm bar docked at the bottom of the column was reported as invisible
+// in real use, so this regression gates the dialog, its cancel default, and the
+// committed state after confirming.
+let terminalCloseOk = false;
+try {
+  const row = {
+    key: "terminal:s1:t1",
+    type: "terminal",
+    kind: "terminal",
+    path: "",
+    sessionId: "s1",
+    contentId: "dsh-workspace-region:terminal:t1",
+    name: "Terminal",
+  };
+  base(undefined, {
+    activeType: "terminal",
+    instances: [row],
+    active: { file: null, changes: null, git: null, tasks: null, terminal: row.key },
+  });
+  render();
+  const findAction = (className, texts) =>
+    collectActions().find(
+      (action) =>
+        action.props &&
+        action.props.className === className &&
+        (texts === undefined || texts.includes(action.props.children)),
+    );
+  const chipClose = findAction("wsr-instClose");
+  if (chipClose === undefined) throw new Error("the terminal instance close button is missing");
+  chipClose.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  const openNames = render();
+  if (!openNames.includes("TerminalCloseDialog") || !openNames.includes("ConfirmDialog")) {
+    throw new Error("closing a terminal did not open the shared confirm dialog");
+  }
+  const terminate = findAction("wsr-inlineBtn wsr-danger", ["terminal.close.terminate", "终止并关闭", "End and close"]);
+  const cancel = findAction("wsr-inlineBtnGhost", ["cancel", "取消", "Cancel"]);
+  if (terminate === undefined || cancel === undefined) {
+    throw new Error("the confirm dialog is missing its actions");
+  }
+  if (cancel.props.autoFocus !== true) throw new Error("cancel is not the focused default");
+  cancel.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (render().includes("TerminalCloseDialog")) throw new Error("cancel did not dismiss the dialog");
+  if (!internals.tabsSource.getSnapshot().instances.some((item) => item.type === "terminal")) {
+    throw new Error("cancel dropped the terminal tab");
+  }
+  const again = findAction("wsr-instClose");
+  if (again === undefined) throw new Error("the terminal close button vanished after cancel");
+  again.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  render();
+  lastCommit = null;
+  const confirm = findAction("wsr-inlineBtn wsr-danger", ["terminal.close.terminate", "终止并关闭", "End and close"]);
+  if (confirm === undefined) throw new Error("the confirm dialog did not reopen");
+  confirm.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (lastCommit === null) throw new Error("confirming the close did not commit");
+  if (lastCommit.instances.some((item) => item.type === "terminal")) {
+    throw new Error("confirming the close kept the terminal tab");
+  }
+  if (lastCommit.active.terminal !== null) throw new Error("the closed terminal is still the active tab");
+  terminalCloseOk = true;
+  console.log("PASS  terminal close asks in a dialog, cancel keeps it, confirm removes it");
+} catch (error) {
+  console.log(`FAIL  terminal close :: ${error && error.message}`);
+}
+
+// Every other confirmation is the same centered dialog, not a docked bar:
+// close path, batch delete, and Git writes must all reach ConfirmDialog.
+let confirmDialogsOk = false;
+try {
+  const found = (className, texts) =>
+    collectActions().find(
+      (action) =>
+        action.props &&
+        action.props.className === className &&
+        (texts === undefined || texts.includes(action.props.children)),
+    );
+
+  // (a) A dirty single-file close offers save / discard / cancel.
+  base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+  internals.editorDirtySource.set({ "f:a.txt": true });
+  render();
+  const chip = found("wsr-instClose");
+  if (chip === undefined) throw new Error("the file tab close button is missing");
+  chip.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (!render().includes("ConfirmDialog")) throw new Error("closing a dirty file did not open the dialog");
+  const cancel = found("wsr-inlineBtnGhost", ["cancel", "取消", "Cancel"]);
+  const discard = found("wsr-inlineBtn wsr-danger", ["file.close.discard", "丢弃并关闭", "Discard and close"]);
+  const save = found("wsr-inlineBtn", ["file.close.save", "保存并关闭", "Save and close"]);
+  if (cancel === undefined || discard === undefined || save === undefined) {
+    throw new Error("the dirty-close dialog is missing an action");
+  }
+  cancel.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  render();
+  if (!internals.tabsSource.getSnapshot().instances.some((row) => row.key === "f:a.txt")) {
+    throw new Error("cancelling the dirty-close dialog dropped the tab");
+  }
+  found("wsr-instClose").onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  render();
+  lastCommit = null;
+  found("wsr-inlineBtn wsr-danger", ["file.close.discard", "丢弃并关闭", "Discard and close"]).onClick({
+    stopPropagation: NOOP,
+    preventDefault: NOOP,
+  });
+  if (lastCommit === null || lastCommit.instances.some((row) => row.key === "f:a.txt")) {
+    throw new Error("discard-and-close did not drop the file tab");
+  }
+
+  // (b) The batch delete asks in the same dialog.
+  base();
+  internals.treeSource.set({
+    ...internals.treeSource.getSnapshot(),
+    levels: TREE_LEVELS,
+    expanded: [],
+    selected: { "a.md": true, "b.txt": true },
+  });
+  render();
+  // FileTabBody sits below array children, so its handlers must be driven with
+  // walkActions()' index-aware hook paths (collectActions() would split state).
+  const treeRow = walkActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (treeRow === undefined) throw new Error("the tree row has no context menu");
+  treeRow.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  render();
+  const bulkItem = walkActions().find(
+    (action) => action.props && action.props.role === "menuitem" && action.props.children === "删除所选",
+  );
+  if (bulkItem === undefined) throw new Error("the multi-select menu has no delete item");
+  bulkItem.props.onClick({ preventDefault: NOOP, stopPropagation: NOOP });
+  if (!render().includes("ConfirmDialog")) throw new Error("batch delete did not open the dialog");
+  const bulkDelete = walkActions().find(
+    (action) =>
+      action.props.className === "wsr-inlineBtn wsr-danger" &&
+      ["file.remove.confirm", "删除", "Delete"].includes(action.props.children),
+  );
+  if (bulkDelete === undefined) throw new Error("the batch-delete dialog has no delete action");
+  const bulkCancel = walkActions().find(
+    (action) => action.props.className === "wsr-inlineBtnGhost" && ["cancel", "取消", "Cancel"].includes(action.props.children),
+  );
+  if (bulkCancel === undefined) throw new Error("the batch-delete dialog has no cancel action");
+  bulkCancel.props.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  render();
+  if (render().includes("ConfirmDialog")) throw new Error("cancel did not dismiss the batch-delete dialog");
+
+  // (c) A Git write on the changes page asks in the same dialog.
+  base(undefined, { activeType: "changes" });
+  render();
+  internals.gitSource.set({
+    loading: false,
+    status: { isRepo: true, vcs: "git", branch: "main", entries: [] },
+    error: undefined,
+  });
+  render();
+  const pull = walkActions().find(
+    (action) =>
+      action.props.className === "wsr-inlineBtnGhost" && ["git.pull", "拉取", "Pull"].includes(action.props.children),
+  );
+  if (pull === undefined) throw new Error("the changes page has no pull button");
+  pull.props.onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (!render().includes("ConfirmDialog")) throw new Error("pull did not open the dialog");
+  const pullAction = walkActions().find(
+    (action) =>
+      action.props.className === "wsr-inlineBtn" && ["git.pull", "拉取", "Pull"].includes(action.props.children),
+  );
+  if (pullAction === undefined) throw new Error("the pull dialog has no pull action");
+  confirmDialogsOk = true;
+  console.log("PASS  dirty close, batch delete and git writes all ask in the centered dialog");
+} catch (error) {
+  console.log(`FAIL  confirm dialogs :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -1892,7 +2063,9 @@ const total =
   (compactChainOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
   (tortoiseTabOk ? 1 : 0) +
-  (tortoiseNestedOk ? 1 : 0);
-const expected = scenarios.length + 24;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}`);
+  (tortoiseNestedOk ? 1 : 0) +
+  (terminalCloseOk ? 1 : 0) +
+  (confirmDialogsOk ? 1 : 0);
+const expected = scenarios.length + 26;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

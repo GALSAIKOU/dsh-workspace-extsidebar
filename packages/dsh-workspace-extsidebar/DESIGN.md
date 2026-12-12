@@ -238,12 +238,13 @@ docs/DETAIL.md        # 插件详情页
    - **终端页（B5，内建终端）**：宿主 `webTerminals` 服务（`view/close/recover`，结构化
      探测，不声明 inject，缺失时降级提示）；终端体为懒加载 xterm 6.0.0 + addon-fit。
      快照帧 = 完整屏幕（`reset` 后写入），输出帧追加，写入完成后 `acknowledge(revision)`
-     放行下一帧；卸载只 detach（进程保留），关闭页签才 `close` 终止进程（需确认）。
+     放行下一帧；卸载只 detach（进程保留），关闭页签才 `close` 终止进程（需确认：
+     居中危险确认弹窗，取消为默认焦点，`Esc`/遮罩可取消）。
      每个实例绑定一个 Session（新建走载体会话），`contentId` 是宿主恢复绑定键，刷新后
      重认同一进程；宿主重启后绑定失效则显示「该终端已不存在」并提供新建。
    - 任务页签名先就位（占位），能力按 ROADMAP B5 接入；改动 / Git 已落地。
 6. **设置**：`settings.general.item` 一个开关行（启用/停用第四栏）+ 说明文案（文案里写明需要四栏布局 fork）。
-7. **主题与无障碍**：全部颜色走 `--dsw-alias-*` token；文案走 `ctx.locale`（`workspaceRegion` 命名空间，zh/en）；不引入宿主原语包依赖（自绘控件，复制宿主 markup/CSS 模式）。
+7. **主题与无障碍**：全部颜色走 `--dsw-alias-*` token；文案走 `ctx.locale`（`workspaceRegion` 命名空间，zh/en）；不引入宿主原语包依赖（自绘控件，复制宿主 markup/CSS 模式）。破坏性或会丢弃状态的确认统一走 `ConfirmDialog`（全窗遮罩 + 居中卡片，危险操作带警告图标与危险色边框，取消默认聚焦，`Esc`/点遮罩取消，操作进行中不可关闭），不再使用顶部/底部内联确认条。
 8. **Host 半**：B1 为空（`apply(){}` 占位）。B3 起承载自建写路由（fs/git/archive），届时用 `webServer.register` + Host 头围栏 + 路径包含检查，并把契约写入 `docs/DEVELOPMENT.md`。
 
 ### 3.3 与现有 `dsh-workspace-sidebar` 的关系
