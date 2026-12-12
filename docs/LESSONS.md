@@ -134,6 +134,12 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
   `140.82.116.3`、`20.205.243.166`；不要写死到仓库配置或 hosts（会随网络变化）。
 - 推送成功后用 `git status -sb` 确认 `main...origin/main` 且无 ahead/behind；
   不要以 `Everything up-to-date` 作为成功依据（失败时也可能打印）。
+- **2026-12-12 复测**：DNS 改解析到 `57.155.223.240`（443 仍不通），旧的
+  `140.82.113.3` / `20.205.243.166` 也不通；`api.github.com` 正常而
+  `github.com` 的 443 重置，SSH 22/443 可握手但本机 key 未授权。逐 IP
+  `curl --resolve` 探到可用边缘：`20.27.177.113`、`20.200.245.247`、
+  `4.237.22.38`、`20.233.83.145`；用 `20.27.177.113` 推送成功
+  （`643ce5f..2d66692`）。凭证由 Git Credential Manager 提供，无需交互。
 
 ## 第四栏宽度动画与槽位包装层（2026-12-11）
 
