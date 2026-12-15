@@ -6,7 +6,7 @@ Git / 任务 / 终端工作台与只读查看器。
 
 - 主插件：`packages/dsh-workspace-extsidebar`（显示名「工作区扩展侧边栏」）
 - 必需依赖：`forks/dsh-client-ui-layout-4col`（四栏布局 fork，替换宿主 `@deepseek-ai/dsh-client-ui-layout`）
-- 已验证宿主：DSH Desktop `0.2.2-rc.5`（win32-x64）
+- 已验证宿主：DSH Desktop `0.3.0-rc.2`（win32-x64）
 
 > 本仓自离线安装包 `dsh-workspace-sidebar-region-complete-offline` 建仓，
 > 插件原名 `dsh-workspace-sidebar-region`，2026-12-10 更名为 `dsh-workspace-extsidebar`。

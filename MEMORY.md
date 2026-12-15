@@ -4,20 +4,21 @@
 
 ## 宿主环境（本机）
 
-- DSH Desktop 安装目录：`E:\work\dsh\`（`DeepSeek Harness.exe`；`resources\runtime\primary-runtime\runtime.json` 写 `desktopVersion: 0.2.2-rc.5`）
+- DSH Desktop 安装目录：`E:\work\dsh\`（`DeepSeek Harness.exe`；`resources\runtime\primary-runtime\runtime.json` 写 `desktopVersion: 0.3.0-rc.2`，2026-12-15 由 0.2.2-rc.5 升级，NSIS 静默参数 `/S /D=E:\work\dsh` 有效，profile 与 junction 升级后保留）
 - DSH home：`%USERPROFILE%\.dsh`；使用中的 profile：`profiles\desktop`（另有 `profiles\web` 空壳）
 - DSH CLI：`E:\work\dsh\resources\runtime\cli\bin\dsh.cmd`（`--version` / `--profile <p> --dump-config`）
+- DSH 升级渠道：官方滚动链接 `https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe`（GitHub release 无安装包资产）；`resources/app-update.yml` 的 feed 目录对本机返回 404
 - GitHub 推送：本机 DNS 可能把 `github.com` 解析到不可用边缘 IP（2026-12-12 为
   `57.155.223.240`）；单次推送用
   `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:20.27.177.113 push origin main`
   （可先 `curl --resolve` 探活，详见 `docs/LESSONS.md`）
-- 运行时自带 Node 24.21.0；系统 Node `C:\Program Files\nodejs\node.exe` v24.14.0
+- 运行时自带 Node 24.22.3（0.3.0-rc.2 起）；系统 Node `C:\Program Files\nodejs\node.exe` v24.14.0
 - DSH Desktop 进程名：`DeepSeek Harness`（安装脚本据此判断是否运行中）
 - 本机 profile 已登记插件：`@linxin666/dsh-remote-web-ui`、`dsh-better-sidebar`、`dsh-ctrl-enter-submit`、`dsh-our-free-model`；本仓新增 `dsh-client-ui-layout-4col` 与 `dsh-workspace-extsidebar`
 
 ## 仓库事实
 
-- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.2.2-rc.5.4col.2`（版本规则 `<宿主版本>.4col.N`）
+- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.3.0-rc.2.4col.1`（版本规则 `<宿主版本>.4col.N`；.1=重基线宿主 0.3.0-rc.2：inertProps、拖拽 0 位移守卫与上游合流、`useSidebarOccupied`、`dsh.layout.widths` 宽度持久化（workspacebar 偏好仍归插件）、ThemePresenter 样式观察器；0.2.2-rc.5.4col.3 的转移式拖拽保留）
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
 - Host 路由前缀：`/workspace-region/{bundle,fs,upload,git,vcs,archive,download,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md）

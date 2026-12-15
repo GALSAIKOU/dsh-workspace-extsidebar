@@ -213,6 +213,7 @@ window.__ModuleLoader__.load({
       "file.autosave.pending": "等待自动保存…",
       "file.autosave.saved": "已自动保存 {time}",
       "file.autosave.on": "自动保存已开启",
+      "file.autosave.hint": "自动保存已开启；按 Ctrl+S 立即保存并保持编辑。",
       "file.autosave.paused": "自动保存已暂停（磁盘上的文件已更改）",
       "file.autosave.failed": "自动保存失败",
       "file.preview": "预览",
@@ -260,6 +261,24 @@ window.__ModuleLoader__.load({
       "file.find.next": "下一个",
       "file.find.close": "关闭查找",
       "file.find.toggle": "在文件中查找",
+      "file.find.matchCase": "区分大小写",
+      "file.find.regex": "使用正则表达式",
+      "file.find.regexError": "正则无效",
+      "file.find.replaceToggle": "展开 / 收起替换",
+      "file.find.replacePlaceholder": "替换为…",
+      "file.find.replaceOne": "替换",
+      "file.find.replaceAll": "全部替换",
+      "file.search.replaceToggle": "展开 / 收起工作区替换",
+      "file.search.replacePlaceholder": "替换为…",
+      "file.search.replaceAll": "全部替换",
+      "file.search.replaceTitle": "替换整个工作区的内容？",
+      "file.search.replaceMessage": "将在 {files} 个文件中替换 {count} 处匹配（含 {sample}）。此操作直接改写磁盘文件且不可撤销；已有未保存修改的页签不会自动覆盖。",
+      "file.search.replaceMessageNoCount": "将按当前内容搜索条件把匹配项替换为「{replacement}」。此操作直接改写磁盘文件且不可撤销；已有未保存修改的页签不会自动覆盖。",
+      "file.search.replaceConfirm": "全部替换",
+      "file.search.replaceRunning": "正在替换（已改 {files} 个文件、{count} 处）…",
+      "file.search.replaceDone": "已在 {files} 个文件中替换 {count} 处",
+      "file.search.replaceDoneSkipped": "已在 {files} 个文件中替换 {count} 处（跳过 {skipped} 个，失败 {failed} 个）",
+      "file.search.replaceEmpty": "没有可替换的匹配项。",
       "file.name.placeholder": "名称…",
       "file.create": "创建",
       "file.rename.apply": "重命名",
@@ -520,6 +539,7 @@ window.__ModuleLoader__.load({
       "file.autosave.pending": "Waiting to auto-save…",
       "file.autosave.saved": "Auto-saved {time}",
       "file.autosave.on": "Auto-save is on",
+      "file.autosave.hint": "Auto-save is on; press Ctrl+S to save now and keep editing.",
       "file.autosave.paused": "Auto-save paused (the file changed on disk)",
       "file.autosave.failed": "Auto-save failed",
       "file.preview": "Preview",
@@ -567,6 +587,24 @@ window.__ModuleLoader__.load({
       "file.find.next": "Next match",
       "file.find.close": "Close find",
       "file.find.toggle": "Find in file",
+      "file.find.matchCase": "Match case",
+      "file.find.regex": "Use regular expression",
+      "file.find.regexError": "Invalid regex",
+      "file.find.replaceToggle": "Toggle replace",
+      "file.find.replacePlaceholder": "Replace with…",
+      "file.find.replaceOne": "Replace",
+      "file.find.replaceAll": "Replace all",
+      "file.search.replaceToggle": "Toggle workspace replace",
+      "file.search.replacePlaceholder": "Replace with…",
+      "file.search.replaceAll": "Replace all",
+      "file.search.replaceTitle": "Replace across the workspace?",
+      "file.search.replaceMessage": "Replace {count} matches across {files} files (including {sample}). Disk files are overwritten immediately and this cannot be undone; tabs with unsaved edits will stay untouched.",
+      "file.search.replaceMessageNoCount": "Replace matches for the current content search with \"{replacement}\". Disk files are overwritten immediately and this cannot be undone; tabs with unsaved edits will stay untouched.",
+      "file.search.replaceConfirm": "Replace all",
+      "file.search.replaceRunning": "Replacing ({files} files, {count} matches)…",
+      "file.search.replaceDone": "Replaced {count} matches in {files} files",
+      "file.search.replaceDoneSkipped": "Replaced {count} matches in {files} files ({skipped} skipped, {failed} failed)",
+      "file.search.replaceEmpty": "No matches to replace.",
       "file.name.placeholder": "Name…",
       "file.create": "Create",
       "file.rename.apply": "Rename",
@@ -1293,12 +1331,24 @@ window.__ModuleLoader__.load({
       const legacyCount = [2, 3, 4].includes(value.paneCount) ? value.paneCount : 1;
       const storedPanes = Array.isArray(value.panes) ? value.panes : [];
       const wanted = Math.max(storedPanes.length, legacySplitLayout ? legacyCount : 0, 1);
-      const panes = Array.from({ length: wanted }, (_, index) => {
+      let panes = Array.from({ length: wanted }, (_, index) => {
         const key = storedPanes[index];
         // A pane naming a tab that no longer exists (LRU-evicted, hand-edited)
-        // is emptied instead of drawing a viewer for a dead key.
-        return typeof key === "string" && key !== "" && seen.has(key) ? key : null;
+        // is emptied instead of drawing a viewer for a dead key. The TREE tab
+        // is refused too: an old bug could persist "tree" into a pane slot,
+        // which pinned the tree at half width with no resize handle (feedback
+        // #11).
+        const row = typeof key === "string" && key !== "" && seen.has(key)
+          ? instances.find((item) => item.key === key)
+          : undefined;
+        return row !== undefined && row.kind !== "tree" ? key : null;
       });
+      // A persisted split never resurrects an EMPTY pane either (feedback #1):
+      // drop the null slots the same way a close does.
+      if (panes.length >= 2) {
+        const filled = panes.filter((slot) => slot !== null);
+        if (filled.length < panes.length) panes = filled.length >= 1 ? filled : [null];
+      }
       // A split needs at least two panes; one pane means "not split".
       if (panes.length < 2) panes.length = 1;
       const paneCols = normalizeSizes(value.paneCols, panes.length);
@@ -1370,14 +1420,15 @@ window.__ModuleLoader__.load({
         };
         const next = { ...current, ...patch };
         if (patch.tabs) next.tabs = normalizeTabs(patch.tabs);
-        if (
-          next.shown === current.shown &&
-          next.width === current.width &&
-          JSON.stringify(next.tabs) === JSON.stringify(current.tabs)
-        ) {
-          return;
-        }
-        localStorage.setItem(PERSIST_PREFIX + workspaceId, JSON.stringify(next));
+        // ONE stringify, compared against the stored raw text: this runs on
+        // every tab commit (and, during a pane drag, every pointer frame), so
+        // the old double-JSON.stringify showed up as click-time jank. The
+        // spread keeps key order stable, so an unchanged state serializes to
+        // exactly the stored text.
+        const serialized = JSON.stringify(next);
+        const currentRaw = localStorage.getItem(PERSIST_PREFIX + workspaceId);
+        if (serialized === currentRaw) return;
+        localStorage.setItem(PERSIST_PREFIX + workspaceId, serialized);
       } catch (_unavailable) {
         // The preference still applies to this page; the next load re-chooses.
       }
@@ -1441,8 +1492,28 @@ window.__ModuleLoader__.load({
 
     const tabsSource = createSource(normalizeTabs(null));
 
+    // A pane drag commits every pointer frame; the localStorage write behind
+    // persistTabs is trailing-throttled so the main thread pays for roughly
+    // one stringify per drag tick (the in-memory store still updates per
+    // frame — only the DISK write coalesces).
+    const PERSIST_THROTTLE_MS = 150;
+    const persistPending = new Map();
     function persistTabs(workspaceId, tabs) {
+      const pending = persistPending.get(workspaceId);
+      if (pending !== undefined) {
+        pending.tabs = tabs;
+        return;
+      }
+      // The first write of a burst stays synchronous (a single commit like
+      // "closed a tab" persists right away); later frames of a burst coalesce
+      // into one trailing write.
       writePersisted(workspaceId, { tabs });
+      const slot = { tabs: null };
+      persistPending.set(workspaceId, slot);
+      setTimeout(() => {
+        persistPending.delete(workspaceId);
+        if (slot.tabs !== null) writePersisted(workspaceId, { tabs: slot.tabs });
+      }, PERSIST_THROTTLE_MS);
     }
 
     /** Deduplicate key of a file instance: its workspace-relative path. */
@@ -1693,16 +1764,18 @@ window.__ModuleLoader__.load({
           active[type] = rest.length > 0 ? rest[rest.length - 1].key : null;
         }
       }
-      // A tab may sit in several panes (multi-open); closing it clears them all.
+      // A tab may sit in several panes (multi-open); closing it clears them
+      // all — and any pane that ends up EMPTY closes itself (feedback #1):
+      // the survivors keep their relative widths and fill the freed space.
       const panes = tabs.panes.map((current) => (current === key ? null : current));
-      return { ...tabs, instances, active, panes };
+      return compactPanes({ ...tabs, instances, active, panes });
     }
 
-    /** Clear a set of instance keys out of every pane. */
+    /** Clear a set of instance keys out of every pane (and compact empties). */
     function clearPanes(tabs, keys) {
       const drop = keys instanceof Set ? keys : new Set(keys);
       const panes = tabs.panes.map((current) => (current !== null && drop.has(current) ? null : current));
-      return { ...tabs, panes };
+      return compactPanes({ ...tabs, panes });
     }
 
     /** The multi-open key suffix (file:a.ts#2 -> #2), or "". */
@@ -1773,7 +1846,21 @@ window.__ModuleLoader__.load({
      * replaces that pane's tab. Widths are only computed when the count
      * changes, and then they are even — a drag never decides a pixel width.
      */
+    /** The pane-occupant check: the tree tab never lives in a pane (feedback
+     *  #11 — an old bug wrote the "tree" key into a pane slot, which pinned a
+     *  half-width tree with no resize handle while the toggle showed OFF). */
+    function isTreeKey(tabs, key) {
+      if (key === TREE_INSTANCE_KEY) {
+        const row = tabs.instances.find((candidate) => candidate !== null && candidate.key === key);
+        return row !== undefined && row.kind === "tree";
+      }
+      return false;
+    }
+
     function assignPane(tabs, index, key) {
+      // The tree tab is the 文件 type's home, never a pane occupant (the same
+      // invariant displayedFileKey enforces for drops): assigning it is a no-op.
+      if (isTreeKey(tabs, key)) return tabs;
       const panes = tabs.panes.length > 0 ? tabs.panes.slice() : [null];
       const at = Math.max(0, Math.floor(index));
       // A target past the current list GROWS it: the first drop turns the one
@@ -1832,6 +1919,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Drop every EMPTY pane slot (feedback #1, the VSCode behavior): closing a
+     * tab must not strand a "empty pane" placeholder. The survivors keep their
+     * relative sizes and grow to fill the freed space (withPanes renormalizes
+     * when the count changes); shrinking to one pane exits the split.
+     */
+    function compactPanes(tabs) {
+      const filled = tabs.panes.filter((slot) => slot !== null);
+      if (filled.length === tabs.panes.length) return tabs;
+      const panes = filled.length >= 1 ? filled : [null];
+      // The focused pane may itself have been removed; land on the nearest
+      // surviving index.
+      const nextActive = Math.min(Math.max(tabs.activePane || 0, 0), panes.length - 1);
+      return withPanes(tabs, panes, nextActive);
+    }
+
+    /**
      * The file tab the content area is showing while the layout is NOT split.
      *
      * `panes` can legitimately be `[null]` in that state: normalization keeps
@@ -1869,6 +1972,9 @@ window.__ModuleLoader__.load({
      * `options.side === "left"` puts the new pane before the preserved one.
      */
     function dropIntoPane(tabs, index, key, options) {
+      // The tree tab never splits or fills the content area (same invariant
+      // as assignPane / showInPanes): dropping it is a no-op.
+      if (isTreeKey(tabs, key)) return tabs;
       const current = Array.isArray(tabs.panes) ? tabs.panes : [];
       if (current.length <= 1) {
         const slot = current.length === 1 ? current[0] : null;
@@ -1899,6 +2005,9 @@ window.__ModuleLoader__.load({
 
     /** Show `key` where the user expects it: focused pane, else a new split. */
     function showInPanes(tabs, key) {
+      // Activating the tree tab just SHOWS the tree (it fills the body in
+      // stacked layout); panes keep their state untouched (feedback #11).
+      if (isTreeKey(tabs, key)) return tabs;
       if (tabs.panes.length >= 2 && tabs.panes[tabs.activePane] === null) {
         return withPanes(tabs, tabs.panes.map((cur, at) => (at === tabs.activePane ? key : cur)), tabs.activePane);
       }
@@ -2065,6 +2174,25 @@ window.__ModuleLoader__.load({
 
     function treeValue() {
       return treeSource.getSnapshot();
+    }
+
+    // Per-workspace level stash (feedback #2): switching A → B → A used to
+    // drop every level and re-list from scratch, which is why the tree took
+    // "a while" to look right after a switch. Levels AND the expanded set
+    // survive in a small LRU; each restored directory re-establishes its own
+    // watch, and manual refresh still forces a full re-list.
+    const TREE_STASH_WORKSPACES = 4;
+    const treeStashByWorkspace = new Map(); // workspaceId -> { levels, expanded }
+    function stashTreeForWorkspace(workspaceId) {
+      if (typeof workspaceId !== "string" || workspaceId === "") return;
+      treeStashByWorkspace.delete(workspaceId);
+      const value = treeValue();
+      treeStashByWorkspace.set(workspaceId, { levels: value.levels, expanded: value.expanded });
+      while (treeStashByWorkspace.size > TREE_STASH_WORKSPACES) {
+        const oldest = treeStashByWorkspace.keys().next();
+        if (oldest.done === true) break;
+        treeStashByWorkspace.delete(oldest.value);
+      }
     }
 
     /**
@@ -2295,7 +2423,21 @@ window.__ModuleLoader__.load({
         if (shown) reportToLayout(ctx, true, width);
         else reportToLayout(ctx, false, null);
         tabsSource.set(persisted ? persisted.tabs : normalizeTabs(null));
-        treeSource.set({ ...treeValue(), levels: {}, expanded: [], selected: {} });
+        // Swap the tree through the per-workspace stash instead of wiping it:
+        // the incoming workspace repaints from its cached levels instantly,
+        // and the outgoing one keeps its state for the way back. Freshness is
+        // re-established by the per-directory watches; manual refresh forces
+        // a full re-list.
+        stashTreeForWorkspace(region.workspaceId);
+        const stashedTree = treeStashByWorkspace.get(nextWorkspaceId);
+        treeStashByWorkspace.delete(nextWorkspaceId);
+        treeSource.set({
+          ...treeValue(),
+          levels: stashedTree !== undefined ? stashedTree.levels : {},
+          expanded: stashedTree !== undefined ? stashedTree.expanded : [],
+          selected: {},
+        });
+        clearWholeTextCache();
         regionSource.set({
           ...region,
           workspaceId: nextWorkspaceId,
@@ -2521,6 +2663,15 @@ window.__ModuleLoader__.load({
         ".wsr-searchFilter{appearance:none;-webkit-appearance:none;width:20px;height:20px;flex:none;padding:0;border:0;border-radius:3px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;display:flex;align-items:center;justify-content:center}",
         ".wsr-searchFilter:hover{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}",
         ".wsr-searchFilter[data-pressed='true']{color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-findOpt{appearance:none;-webkit-appearance:none;min-width:20px;height:20px;flex:none;padding:0 3px;border:.5px solid transparent;border-radius:3px;background:transparent;color:var(--dsw-alias-label-secondary);font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;font-weight:600;line-height:14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}",
+        ".wsr-findOpt:hover{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}",
+        ".wsr-findOpt[data-pressed='true']{color:var(--dsw-alias-state-business-primary,#2563eb);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 14%,transparent)}",
+        ".wsr-replaceInput{flex:1;min-width:0;height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;outline:none}",
+        ".wsr-replaceInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-replaceBtn{appearance:none;-webkit-appearance:none;height:24px;padding:0 8px;flex:none;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:11px;line-height:14px;cursor:pointer;white-space:nowrap}",
+        ".wsr-replaceBtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}",
+        ".wsr-replaceBtn:disabled{opacity:.45;cursor:default}",
+        ".wsr-replaceRow{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
         ".wsr-filterPanel{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
         ".wsr-filterHead{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-filterField{display:flex;flex-direction:column;gap:2px}",
@@ -2660,10 +2811,13 @@ window.__ModuleLoader__.load({
         ".wsr-previewBody{flex:1;min-height:0;overflow:auto;padding:4px 0;display:flex;flex-direction:column}",
         ".wsr-codePane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-code{flex:1;min-height:0;min-width:max-content;max-width:100%;overflow:auto;display:flex;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
-        ".wsr-findBar{display:flex;align-items:center;gap:6px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
+        ".wsr-findBar{display:flex;flex-direction:column;gap:4px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
+        ".wsr-findRow{display:flex;align-items:center;gap:4px;min-width:0}",
         ".wsr-findInput{flex:1;min-width:0;height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;outline:none}",
         ".wsr-findInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
-        ".wsr-findCount{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);min-width:36px;text-align:right;flex:none}",
+        ".wsr-findInput[data-error='true']{border-color:var(--dsw-alias-state-danger,#dc2626)}",
+        ".wsr-findCount{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);min-width:34px;text-align:right;flex:none}",
+        ".wsr-findErr{font-size:11px;line-height:14px;color:var(--dsw-alias-state-danger,#dc2626);flex:none;white-space:nowrap}",
         ".wsr-codeLines{flex:none;padding:0 8px 0 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));user-select:none;border-right:.5px solid var(--dsw-alias-border-l1);white-space:pre}",
         ".wsr-codeText{padding:0 12px;white-space:pre;min-width:0}",
         ".wsr-placeholder{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 16px;text-align:center;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}",
@@ -2690,8 +2844,8 @@ window.__ModuleLoader__.load({
         ".wsr-previewActions{display:flex;align-items:center;gap:6px;flex:none}",
         ".wsr-editor{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-editorBody{flex:1;min-height:0;display:flex;overflow:hidden}",
-        ".wsr-editorGutter{flex:none;width:42px;overflow:hidden;padding:8px 6px 8px 0;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
-        ".wsr-editorArea{flex:1;min-width:0;height:100%;box-sizing:border-box;border:0;resize:none;padding:8px 10px;background:transparent;color:inherit;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;outline:none;white-space:pre;overflow:auto}",
+        ".wsr-editorGutter{flex:none;padding:8px 8px 8px 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
+        ".wsr-editorArea{flex:1;min-width:0;height:100%;box-sizing:border-box;border:0;resize:none;padding:8px 12px;background:transparent;color:inherit;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;outline:none;white-space:pre;overflow:auto}",
         ".wsr-conflict{display:flex;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-pager{display:flex;align-items:center;gap:6px;flex:none}",
@@ -3002,7 +3156,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** Settings glyph (a gear). */
+    /** Settings glyph: a six-tooth cog (the old sun-like radial ticks read wrong). */
     function WsrGearIcon(props) {
       const size = props && props.size ? props.size : 13;
       return h(
@@ -3010,10 +3164,10 @@ window.__ModuleLoader__.load({
         { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
         h("circle", { cx: "8", cy: "8", r: "2.2", stroke: "currentColor", "stroke-width": "1.3" }),
         h("path", {
-          d: "M8 1.4v1.8M8 12.8v1.8M1.9 8h1.8M12.3 8h1.8M4.1 4.1l1.3 1.3M10.6 10.6l1.3 1.3M11.9 4.1l-1.3 1.3M5.4 10.6l-1.3 1.3",
+          d: "M6.6 3.2L6.8 1.3L9.2 1.3L9.4 3.2A5 5 0 0 1 11.5 4.4L13.2 3.6L14.4 5.7L12.9 6.8A5 5 0 0 1 12.9 9.2L14.4 10.3L13.2 12.4L11.5 11.6A5 5 0 0 1 9.4 12.8L9.2 14.7L6.8 14.7L6.6 12.8A5 5 0 0 1 4.5 11.6L2.8 12.4L1.6 10.3L3.1 9.2A5 5 0 0 1 3.1 6.8L1.6 5.7L2.8 3.6L4.5 4.4A5 5 0 0 1 6.6 3.2Z",
           stroke: "currentColor",
           "stroke-width": "1.3",
-          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
         }),
       );
     }
@@ -3349,22 +3503,14 @@ window.__ModuleLoader__.load({
       return parts.length === 0 ? [value] : parts;
     }
 
-    /** Case-insensitive literal ranges for a NAME hit inside one file name. */
-    function literalRanges(text, query) {
-      const value = typeof text === "string" ? text : "";
-      const needle = typeof query === "string" ? query.trim() : "";
-      if (value === "" || needle === "") return [];
-      const hay = value.toLowerCase();
-      const lower = needle.toLowerCase();
-      const ranges = [];
-      let from = 0;
-      for (;;) {
-        const at = hay.indexOf(lower, from);
-        if (at === -1) break;
-        ranges.push([at, at + needle.length]);
-        from = at + needle.length;
-      }
-      return ranges;
+    /**
+     * Ranges for a NAME hit inside one file name. Honors the search's
+     * case / regex toggles (stamped onto the search state when the run
+     * started), so the highlight agrees with the host matcher.
+     */
+    function literalRanges(text, query, options) {
+      const opts = options !== null && typeof options === "object" ? options : {};
+      return findTextMatches(text, query, opts).map((match) => [match.at, match.at + match.len]);
     }
 
     /* ------------------------------------------------------------------ *
@@ -3453,7 +3599,15 @@ window.__ModuleLoader__.load({
         patchSearch({ matches: [], groups: [], state: "error", error: "filters-too-long", running: false });
         return;
       }
-      patchSearch({ state: "loading", running: true, groups: [], totalHits: 0, matches: [] });
+      patchSearch({
+        state: "loading",
+        running: true,
+        groups: [],
+        totalHits: 0,
+        matches: [],
+        matchCase: options.prefs.caseSensitive === true,
+        useRegex: options.prefs.regex === true,
+      });
       let groups = [];
       let totalHits = 0;
       let lastFlush = 0;
@@ -3563,10 +3717,25 @@ window.__ModuleLoader__.load({
       const params = new URLSearchParams({
         sessionId: String(options.carrier),
         q: term,
+        // The name search honors the same case / regex toggles as the content
+        // search (feedback #3): the host matcher compiles them per run.
+        case: prefs.caseSensitive === true ? "1" : "0",
+        regex: prefs.regex === true ? "1" : "0",
         hidden: prefs.includeHidden === true ? "1" : "0",
         gitignore: prefs.respectGitignore !== false ? "1" : "0",
       });
-      patchSearch({ matches: [], groups: [], state: "loading", running: true, truncated: false, error: undefined });
+      // Stamp the effective flags so result-row highlighting (`literalRanges`)
+      // matches what the host matched with, without threading prefs deeper.
+      patchSearch({
+        matches: [],
+        groups: [],
+        state: "loading",
+        running: true,
+        truncated: false,
+        error: undefined,
+        matchCase: prefs.caseSensitive === true,
+        useRegex: prefs.regex === true,
+      });
       const matches = [];
       const seen = new Set();
       let lastFlush = 0;
@@ -3669,6 +3838,44 @@ window.__ModuleLoader__.load({
       return { ok: false, error: message };
     }
 
+    // One-level lookahead (feedback #2): after a level lands, its immediate
+    // subdirectories are listed quietly so the FIRST expand of a folder is
+    // instant. Bounded (12 dirs, 3 concurrent, abortable) — this is a warm-up,
+    // not a full crawl.
+    const TREE_PREFETCH_DIRS = 12;
+    const TREE_PREFETCH_CONCURRENCY = 3;
+    const treePrefetchInflight = new Set();
+    function prefetchChildDirs(ctx, sessionId, entries, signal) {
+      const files = workspaceFilesOf(ctx);
+      if (files === undefined || sessionId === null || sessionId === undefined) return;
+      const dirs = [];
+      for (const entry of entries) {
+        if (dirs.length >= TREE_PREFETCH_DIRS) break;
+        if (entry === null || entry === undefined || entry.type !== "directory") continue;
+        const path = typeof entry.path === "string" ? entry.path : "";
+        if (path === "" || treePrefetchInflight.has(path)) continue;
+        if (treeValue().levels[path] !== undefined) continue;
+        dirs.push(path);
+      }
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(TREE_PREFETCH_CONCURRENCY, dirs.length) }, async () => {
+        for (;;) {
+          if (signal && signal.aborted) return;
+          const at = cursor;
+          cursor += 1;
+          if (at >= dirs.length) return;
+          const path = dirs[at];
+          treePrefetchInflight.add(path);
+          try {
+            await loadDir(ctx, sessionId, path, signal);
+          } finally {
+            treePrefetchInflight.delete(path);
+          }
+        }
+      });
+      void Promise.all(workers).catch(() => {});
+    }
+
     async function loadDir(ctx, sessionId, path, signal) {
       const files = workspaceFilesOf(ctx);
       const workspaceId = regionSource.getSnapshot().workspaceId;
@@ -3686,10 +3893,13 @@ window.__ModuleLoader__.load({
           return;
         }
         const listing = unwrapped.value || {};
+        const entries = Array.isArray(listing.entries) ? listing.entries : [];
         setLevel(path, {
-          entries: Array.isArray(listing.entries) ? listing.entries : [],
+          entries: entries,
           truncated: listing.truncated === true,
         });
+        // Warm the level BELOW this one so the first expand is instant.
+        prefetchChildDirs(ctx, sessionId, entries, signal);
       } catch (error) {
         if (signal && signal.aborted) return;
         if (regionSource.getSnapshot().workspaceId !== workspaceId) return;
@@ -5417,9 +5627,14 @@ window.__ModuleLoader__.load({
           h(
             "span",
             { className: "wsr-rowName", "data-dir": isDir || undefined, "data-chain": row.chain || undefined },
-            // A NAME search result marks the matching part of the file name.
+            // A NAME search result marks the matching part of the file name,
+            // with the case / regex options the run was started with.
             search !== null && search.mode !== "content"
-              ? highlightSegments(row.name, literalRanges(row.name, search.query), false)
+              ? highlightSegments(
+                  row.name,
+                  literalRanges(row.name, search.query, { matchCase: search.matchCase === true, useRegex: search.useRegex === true }),
+                  false,
+                )
               : row.name,
           ),
           row.contentParent === true && typeof row.hits === "number"
@@ -5798,7 +6013,24 @@ window.__ModuleLoader__.load({
           setState({ status: "error", text: "", lines: 0, tooLarge: false, error: "no-carrier" });
           return () => controller.abort();
         }
-        readFullText(ctx, sessionId, path, target)
+        // Cache hit: a tab revisit / column remount paints instantly (the
+        // cache is invalidated by save / reload / refresh / focus / rebind).
+        const cacheKey = wholeTextCacheKey(sessionId, path, target);
+        const cached = wholeTextCacheGet(cacheKey);
+        if (cached !== undefined) {
+          setState({ status: "ready", text: cached.text, lines: cached.lines, tooLarge: false, error: undefined });
+          return () => {
+            alive = false;
+          };
+        }
+        // First-page fast paint (feedback #2): the preview shows page 1 the
+        // moment it lands and the rest of the file streams in behind it.
+        let paintedFirst = false;
+        readFullText(ctx, sessionId, path, target, (page) => {
+          if (paintedFirst || !alive || controller.signal.aborted) return;
+          paintedFirst = true;
+          setState({ status: "ready", text: page.text, lines: page.lines, tooLarge: false, error: undefined });
+        })
           .then((full) => {
             if (!alive || controller.signal.aborted) return;
             if (regionSource.getSnapshot().workspaceId !== workspaceId) return;
@@ -5807,6 +6039,7 @@ window.__ModuleLoader__.load({
               setState({ status: tooLarge ? "too-large" : "error", text: "", lines: 0, tooLarge, error: tooLarge ? undefined : full.error });
               return;
             }
+            wholeTextCacheSet(cacheKey, { text: full.text, lines: full.lines });
             setState({ status: "ready", text: full.text, lines: full.lines, tooLarge: false, error: undefined });
           })
           .catch((error) => {
@@ -5866,12 +6099,54 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Read a whole text file, from EITHER source. `target` is
+     * Whole-text LRU (feedback #2/#6): switching back to a tab, or remounting
+     * the whole column (collapse/expand of the fourth bar), re-serves the last
+     * complete read instead of re-paging the file. Entries are invalidated on
+     * save, manual reload, tree refresh, window focus and workspace switch —
+     * the same moments the preview would re-read anyway.
+     */
+    const WHOLE_TEXT_CACHE_MAX = 8;
+    const wholeTextCache = new Map();
+    function wholeTextCacheKey(sessionId, path, target) {
+      const external = target !== null && target !== undefined && target.external === true;
+      const token = external ? externalTokenOf(target) : undefined;
+      return external ? `token:${String(token)}` : `${String(sessionId)}\u0000${String(path)}`;
+    }
+    function wholeTextCacheGet(key) {
+      const hit = wholeTextCache.get(key);
+      if (hit === undefined) return undefined;
+      // LRU touch: a re-read key becomes the most recent.
+      wholeTextCache.delete(key);
+      wholeTextCache.set(key, hit);
+      return hit;
+    }
+    function wholeTextCacheSet(key, value) {
+      wholeTextCache.delete(key);
+      wholeTextCache.set(key, value);
+      while (wholeTextCache.size > WHOLE_TEXT_CACHE_MAX) {
+        const oldest = wholeTextCache.keys().next();
+        if (oldest.done === true) break;
+        wholeTextCache.delete(oldest.value);
+      }
+    }
+    function invalidateWholeText(sessionId, path, target) {
+      wholeTextCache.delete(wholeTextCacheKey(sessionId, path, target));
+    }
+    function clearWholeTextCache() {
+      wholeTextCache.clear();
+    }
+
+    /**
+     * Read a WHOLE text file, from EITHER source. `target` is
      * `{ external: true, token }` for a tab opened from a full path, or a
      * workspace-relative path. Both page the same way, so the viewers, the
      * editor and the size guard never need to know which one they were handed.
+     * `onPage` (optional) is called after each page lands — the preview uses
+     * it to paint the FIRST page immediately instead of waiting for the whole
+     * file (a 50k-line file used to pay up to 25 sequential round trips
+     * before its first frame).
      */
-    async function readFullText(ctx, sessionId, path, target) {
+    async function readFullText(ctx, sessionId, path, target, onPage) {
       const external = target !== null && target !== undefined && target.external === true;
       const token = external ? externalTokenOf(target) : undefined;
       const files = workspaceFilesOf(ctx);
@@ -5902,6 +6177,7 @@ window.__ModuleLoader__.load({
         const lines = typeof page.lines === "number" ? page.lines : 0;
         parts.push(text);
         totalLines += lines;
+        if (typeof onPage === "function") onPage({ text: parts.join(""), lines: totalLines });
         if (totalLines > MAX_EDIT_LINES) {
           return { ok: false, error: "too-large", lines: totalLines };
         }
@@ -6095,6 +6371,8 @@ window.__ModuleLoader__.load({
           setConflict(false);
           setEditorDirty(key, false);
           setSaveError(null);
+          // Fresh bytes replace whatever the whole-text cache holds.
+          wholeTextCacheSet(wholeTextCacheKey(sessionId, path, target), { text: full.text, lines: full.lines });
           setReloadSeq((value) => value + 1);
         } catch (error) {
           setSaveError(errorMessage(error));
@@ -6120,7 +6398,9 @@ window.__ModuleLoader__.load({
           setLastSavedAt(Date.now());
           setSaveError(null);
           setConflict(false);
-          // Re-read the file into the preview (feedback #1).
+          // The preview re-reads (feedback #1) from the FRESH text, not the
+          // pre-save cache entry.
+          wholeTextCacheSet(wholeTextCacheKey(sessionId, path, target), { text: draft, lines: draft.length === 0 ? 0 : draft.split("\n").length });
           setReloadSeq((value) => value + 1);
           // Refresh the tree's Git badges after a write (§6.7).
           try {
@@ -6242,8 +6522,8 @@ window.__ModuleLoader__.load({
           title: localized(
             t,
             "file.autosave.hint",
-            "自动保存已开启；按 Ctrl+S 保存并退出编辑。",
-            "Auto-save is on; press Ctrl+S to save and leave the editor.",
+            "自动保存已开启；按 Ctrl+S 立即保存并保持编辑。",
+            "Auto-save is on; press Ctrl+S to save now and keep editing.",
           ),
         },
         h("span", { className: "wsr-autosaveDot", "aria-hidden": "true" }),
@@ -6251,52 +6531,177 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** In-file find bar (feedback #10). */
+    /**
+     * In-file find (and optional replace) bar shared across code preview,
+     * Markdown preview, JSONL preview and SourceEditor.
+     *
+     * Match-case (`Aa`) and regex (`.*`) sit inside the bar like VSCode. The
+     * replace row is rendered ONLY when `canReplace` is true (edit mode) —
+     * read-only previews stay find-only.
+     */
     function FindBar(props) {
       const t = typeof props.t === "function" ? props.t : (key) => key;
+      const canReplace = props.canReplace === true;
+      const [replaceOpen, setReplaceOpen] = useState(false);
+      const hasError = typeof props.error === "string" && props.error !== "";
+      const caseTitle = localized(t, "file.find.matchCase", "区分大小写", "Match case");
+      const regexTitle = localized(t, "file.find.regex", "使用正则表达式", "Use regular expression");
+      const canApplyReplace =
+        canReplace && props.value !== "" && !hasError && props.count > 0;
       return h(
         "div",
         { className: "wsr-findBar" },
-        h(WsrSearchIcon, { size: 12 }),
-        h("input", {
-          className: "wsr-findInput",
-          // The native search clear is the only clear control here (no themed
-          // twin), so type="search" stays; autoFocus makes the shortcut land
-          // in the input instead of requiring a second click.
-          type: "search",
-          autoFocus: true,
-          value: props.value,
-          placeholder: localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
-          "aria-label": localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
-          onChange: (event) => props.onChange(event.target.value),
-          onKeyDown: (event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              props.onNext();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              props.onClose();
-            }
-          },
-        }),
-        props.value !== ""
-          ? h("span", { className: "wsr-findCount" }, props.count === 0 ? "0/0" : `${String(props.index + 1)}/${String(props.count)}`)
+        h(
+          "div",
+          { className: "wsr-findRow" },
+          canReplace
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-searchFilter",
+                  "data-pressed": replaceOpen || undefined,
+                  "aria-expanded": replaceOpen,
+                  "aria-label": localized(t, "file.find.replaceToggle", "展开 / 收起替换", "Toggle replace"),
+                  title: localized(t, "file.find.replaceToggle", "展开 / 收起替换", "Toggle replace"),
+                  onClick: () => setReplaceOpen((value) => !value),
+                },
+                h(WsrChevron, { size: 11, direction: replaceOpen ? "down" : "right" }),
+              )
+            : h(WsrSearchIcon, { size: 12 }),
+          h("input", {
+            className: "wsr-findInput",
+            // The native search clear is the only clear control here (no themed
+            // twin), so type="search" stays; autoFocus makes the shortcut land
+            // in the input instead of requiring a second click.
+            type: "search",
+            autoFocus: true,
+            value: props.value,
+            "data-error": hasError || undefined,
+            placeholder: localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
+            "aria-label": localized(t, "file.find.placeholder", "在文件中查找…", "Find in file…"),
+            onChange: (event) => props.onChange(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (event.shiftKey) props.onPrev();
+                else props.onNext();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                props.onClose();
+              }
+            },
+          }),
+          typeof props.onToggleMatchCase === "function"
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-findOpt",
+                  "data-opt": "case",
+                  "data-pressed": props.matchCase === true || undefined,
+                  "aria-pressed": props.matchCase === true,
+                  "aria-label": caseTitle,
+                  title: caseTitle,
+                  onClick: props.onToggleMatchCase,
+                },
+                "Aa",
+              )
+            : null,
+          typeof props.onToggleRegex === "function"
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-findOpt",
+                  "data-opt": "regex",
+                  "data-pressed": props.useRegex === true || undefined,
+                  "aria-pressed": props.useRegex === true,
+                  "aria-label": regexTitle,
+                  title: regexTitle,
+                  onClick: props.onToggleRegex,
+                },
+                ".*",
+              )
+            : null,
+          hasError
+            ? h(
+                "span",
+                { className: "wsr-findErr", title: props.error },
+                localized(t, "file.find.regexError", "正则无效", "Invalid regex"),
+              )
+            : props.value !== ""
+              ? h("span", { className: "wsr-findCount" }, props.count === 0 ? "0/0" : `${String(props.index + 1)}/${String(props.count)}`)
+              : null,
+          h(
+            "button",
+            { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.prev", "上一个", "Previous match"), title: localized(t, "file.find.prev", "上一个", "Previous match"), onClick: props.onPrev },
+            h(WsrChevron, { size: 11, direction: "up" }),
+          ),
+          h(
+            "button",
+            { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.next", "下一个", "Next match"), title: localized(t, "file.find.next", "下一个", "Next match"), onClick: props.onNext },
+            h(WsrChevron, { size: 11, direction: "down" }),
+          ),
+          h(
+            "button",
+            { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.close", "关闭查找", "Close find"), title: localized(t, "file.find.close", "关闭查找", "Close find"), onClick: props.onClose },
+            h(WsrCloseIcon, { size: 11 }),
+          ),
+        ),
+        canReplace && replaceOpen
+          ? h(
+              "div",
+              { className: "wsr-findRow" },
+              h("input", {
+                className: "wsr-replaceInput",
+                type: "text",
+                value: typeof props.replaceValue === "string" ? props.replaceValue : "",
+                placeholder: localized(t, "file.find.replacePlaceholder", "替换为…", "Replace with…"),
+                "aria-label": localized(t, "file.find.replacePlaceholder", "替换为…", "Replace with…"),
+                onChange: (event) => {
+                  if (typeof props.onReplaceChange === "function") props.onReplaceChange(event.target.value);
+                },
+                onKeyDown: (event) => {
+                  if (event.key === "Enter" && canApplyReplace) {
+                    event.preventDefault();
+                    if ((event.ctrlKey || event.metaKey) && event.altKey) {
+                      if (typeof props.onReplaceAll === "function") props.onReplaceAll();
+                    } else if (typeof props.onReplaceOne === "function") {
+                      props.onReplaceOne();
+                    }
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    props.onClose();
+                  }
+                },
+              }),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-replaceBtn",
+                  disabled: !canApplyReplace,
+                  onClick: () => {
+                    if (typeof props.onReplaceOne === "function") props.onReplaceOne();
+                  },
+                },
+                localized(t, "file.find.replaceOne", "替换", "Replace"),
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-replaceBtn",
+                  disabled: !canApplyReplace,
+                  onClick: () => {
+                    if (typeof props.onReplaceAll === "function") props.onReplaceAll();
+                  },
+                },
+                localized(t, "file.find.replaceAll", "全部替换", "Replace all"),
+              ),
+            )
           : null,
-        h(
-          "button",
-          { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.prev", "上一个", "Previous match"), onClick: props.onPrev },
-          h(WsrCaret, { size: 11 }),
-        ),
-        h(
-          "button",
-          { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.next", "下一个", "Next match"), onClick: props.onNext },
-          h(WsrCaret, { size: 11 }),
-        ),
-        h(
-          "button",
-          { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.find.close", "关闭查找", "Close find"), onClick: props.onClose },
-          h(WsrCloseIcon, { size: 11 }),
-        ),
       );
     }
 
@@ -6304,20 +6709,83 @@ window.__ModuleLoader__.load({
     // unbounded index; the UI only ever shows "n/N".
     const FIND_TEXT_LIMIT = 500;
 
-    function findTextMatches(text, query) {
+    /**
+     * Matches of `query` in `text`, honoring VSCode-style toggles: literal
+     * substring (case-insensitive unless matchCase) or a global regex. The
+     * result carries each match's LENGTH so replace can splice it and reveal
+     * can select the exact range; a regex with zero-length matches would loop
+     * forever, so empty matches are skipped. An invalid regex yields [] — the
+     * UI surfaces `finderPatternError` instead of the count.
+     */
+    function findTextMatches(text, query, options) {
+      const opts = options !== null && typeof options === "object" ? options : {};
       if (query === "" || text === "") return [];
-      const hay = text.toLowerCase();
-      const needle = query.toLowerCase();
       const out = [];
+      if (opts.useRegex === true) {
+        let re;
+        try {
+          re = new RegExp(query, "g" + (opts.matchCase === true ? "" : "i"));
+        } catch (_invalid) {
+          return [];
+        }
+        for (;;) {
+          const match = re.exec(text);
+          if (match === null) break;
+          if (match[0].length === 0) {
+            re.lastIndex += 1;
+            continue;
+          }
+          out.push({ at: match.index, len: match[0].length });
+          if (out.length >= FIND_TEXT_LIMIT) break;
+        }
+        return out;
+      }
+      const hay = opts.matchCase === true ? text : text.toLowerCase();
+      const needle = opts.matchCase === true ? query : query.toLowerCase();
       let from = 0;
       for (;;) {
         const at = hay.indexOf(needle, from);
         if (at === -1) break;
-        out.push(at);
+        out.push({ at: at, len: needle.length });
         from = at + needle.length;
         if (out.length >= FIND_TEXT_LIMIT) break;
       }
       return out;
+    }
+
+    /** Readable compile error for the regex toggle; null when the query is fine. */
+    function finderPatternError(query, useRegex) {
+      if (query === "" || useRegex !== true) return null;
+      try {
+        new RegExp(query, "g");
+        return null;
+      } catch (error) {
+        return errorMessage(error);
+      }
+    }
+
+    /** Escape regex metacharacters so a literal query can run with the `i` flag. */
+    function escapeRegexLiteral(text) {
+      return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    /**
+     * Replace ALL matches in `text`. Literal mode treats `replacement` as plain
+     * text (no `$1` expansion), honoring `matchCase`; regex mode expands
+     * `$1`-style group references like VSCode. Runs on the whole document so the
+     * 500-match display cap never truncates a "replace all".
+     */
+    function finderReplaceAll(text, query, replacement, matchCase, useRegex) {
+      if (query === "") return text;
+      if (useRegex === true) {
+        try {
+          return text.replace(new RegExp(query, "g" + (matchCase === true ? "" : "i")), replacement);
+        } catch (_invalid) {
+          return text;
+        }
+      }
+      if (matchCase === true) return text.split(query).join(replacement);
+      return text.replace(new RegExp(escapeRegexLiteral(query), "gi"), () => replacement);
     }
 
     /**
@@ -6325,17 +6793,36 @@ window.__ModuleLoader__.load({
      * read-only code preview. Both search a string; only "reveal" differs —
      * selecting the range in a textarea vs scrolling the code pane. Markdown is
      * deliberately separate: its rendered DOM has no source offsets to map.
+     *
+     * The open state accepts a controlled `open`/`onOpenChange` pair so the
+     * edit-mode toolbar button and Ctrl+F share one state (the preview finders
+     * stay internal). Match options (case / regex) are session-local on
+     * purpose: they are working toggles, not preferences.
      */
     function useTextFinder(options) {
       const enabled = options.enabled !== false;
       const paneIndex = options.paneIndex;
-      const [findOpen, setFindOpen] = useState(false);
+      const controlled = typeof options.open === "boolean";
+      const [internalOpen, setInternalOpen] = useState(false);
+      const findOpen = controlled ? options.open === true : internalOpen;
+      const onOpenChangeRef = useRef(null);
+      onOpenChangeRef.current = typeof options.onOpenChange === "function" ? options.onOpenChange : null;
+      const setOpen = (value) => {
+        if (controlled) {
+          if (onOpenChangeRef.current !== null) onOpenChangeRef.current(value === true);
+        } else {
+          setInternalOpen(value === true);
+        }
+      };
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
+      const [matchCase, setMatchCase] = useState(false);
+      const [useRegex, setUseRegex] = useState(false);
       const matches = useMemo(
-        () => findTextMatches(options.subject, findQuery),
-        [options.subject, findQuery],
+        () => findTextMatches(options.subject, findQuery, { matchCase: matchCase, useRegex: useRegex }),
+        [options.subject, findQuery, matchCase, useRegex],
       );
+      const patternError = useMemo(() => finderPatternError(findQuery, useRegex), [findQuery, useRegex]);
       // The reveal step closes over the current document (draft / preview
       // text); keep the latest one so navigation never targets stale text.
       const revealRef = useRef(null);
@@ -6353,7 +6840,7 @@ window.__ModuleLoader__.load({
         const onFind = (event) => {
           const detail = event && event.detail;
           if (!detail || detail.paneIndex !== paneIndex) return;
-          setFindOpen(true);
+          setOpen(true);
           detail.handled = true;
         };
         window.addEventListener("wsr:find-in-file", onFind);
@@ -6363,16 +6850,30 @@ window.__ModuleLoader__.load({
         open: findOpen,
         query: findQuery,
         count: matches.length,
-        index: matches.length === 0 ? -1 : findIndex,
-        openBar: () => setFindOpen(true),
-        toggleBar: () => setFindOpen((value) => !value),
+        matches: matches,
+        // Replaces can shrink the list between renders; clamp so the badge and
+        // reveal never point past the end.
+        index: matches.length === 0 ? -1 : Math.min(findIndex, matches.length - 1),
+        matchCase: matchCase,
+        useRegex: useRegex,
+        patternError: patternError,
+        openBar: () => setOpen(true),
+        toggleBar: () => setOpen(!findOpen),
         closeBar: () => {
-          setFindOpen(false);
+          setOpen(false);
           setFindQuery("");
           setFindIndex(0);
         },
         changeQuery: (value) => {
           setFindQuery(value);
+          setFindIndex(0);
+        },
+        toggleMatchCase: () => {
+          setMatchCase((value) => !value);
+          setFindIndex(0);
+        },
+        toggleRegex: () => {
+          setUseRegex((value) => !value);
           setFindIndex(0);
         },
         next: () => gotoMatch(findIndex + 1),
@@ -6394,18 +6895,51 @@ window.__ModuleLoader__.load({
       const lineCount = draft.length === 0 ? 0 : draft.split("\n").length;
       // Same string finder as the read-only code preview; only the reveal step
       // differs: an editor moves the caret/selection, a preview only scrolls.
+      // The open state is CONTROLLED when the viewer passes findOpen /
+      // onFindOpenChange — the edit-mode toolbar button and Ctrl+F then share
+      // one state instead of fighting over two.
       const find = useTextFinder({
         subject: draft,
         paneIndex: props.paneIndex,
-        onReveal: (at, needle) => {
+        open: typeof props.findOpen === "boolean" ? props.findOpen : undefined,
+        onOpenChange: props.onFindOpenChange,
+        onReveal: (match) => {
           const area = areaRef.current;
           if (area === null) return;
           area.focus();
-          area.setSelectionRange(at, at + needle.length);
-          const line = draft.slice(0, at).split("\n").length;
+          area.setSelectionRange(match.at, match.at + match.len);
+          const line = draft.slice(0, match.at).split("\n").length;
           area.scrollTop = Math.max(0, (line - 1) * 18 - area.clientHeight / 2);
         },
       });
+      // Entering edit mode (or remounting for a tab that is already editing)
+      // puts the caret in the textarea: without this the focus falls to <body>
+      // right after the toolbar Edit button unmounts, and the pane-scoped
+      // Ctrl+F dies at the focus gate — find was unreachable in edit mode.
+      useEffect(() => {
+        const area = areaRef.current;
+        if (area === null) return;
+        area.focus();
+      }, []);
+      // Replace (VSCode-style, edit mode only): literal replacement is plain
+      // text; regex replacement expands `$1`-style groups against the match.
+      const [replaceValue, setReplaceValue] = useState("");
+      const replaceOne = () => {
+        if (find.query === "" || find.patternError !== null) return;
+        const match = find.matches[find.index];
+        if (match === undefined) return;
+        const hit = draft.slice(match.at, match.at + match.len);
+        const replacement =
+          find.useRegex === true
+            ? hit.replace(new RegExp(find.query, find.matchCase === true ? "" : "i"), replaceValue)
+            : replaceValue;
+        props.onDraftChange(draft.slice(0, match.at) + replacement + draft.slice(match.at + match.len));
+      };
+      const replaceAll = () => {
+        if (find.query === "" || find.patternError !== null) return;
+        // The WHOLE document, not just the 500 matches the badge displays.
+        props.onDraftChange(finderReplaceAll(draft, find.query, replaceValue, find.matchCase, find.useRegex));
+      };
       const syncScroll = () => {
         if (gutterRef.current !== null && areaRef.current !== null) {
           gutterRef.current.scrollTop = areaRef.current.scrollTop;
@@ -6432,11 +6966,22 @@ window.__ModuleLoader__.load({
               t: t,
               value: find.query,
               onChange: find.changeQuery,
+              error: find.patternError,
+              matchCase: find.matchCase,
+              onToggleMatchCase: find.toggleMatchCase,
+              useRegex: find.useRegex,
+              onToggleRegex: find.toggleRegex,
               count: find.count,
               index: find.index,
               onNext: find.next,
               onPrev: find.prev,
               onClose: find.closeBar,
+              // A draft exists here, so the replace row unlocks.
+              canReplace: true,
+              replaceValue: replaceValue,
+              onReplaceChange: setReplaceValue,
+              onReplaceOne: replaceOne,
+              onReplaceAll: replaceAll,
             })
           : null,
         h(
@@ -6463,7 +7008,10 @@ window.__ModuleLoader__.load({
             onKeyDown: (event) => {
               if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
                 event.preventDefault();
-                if (typeof props.onSave === "function") void props.onSave();
+                // Ctrl+S is "save NOW", not "I am done": it keeps the editor
+                // open (and auto-save untouched). Leaving edit mode stays with
+                // the explicit toolbar buttons / the edit toggle.
+                if (typeof props.onSave === "function") void props.onSave({ keepEditing: true });
               } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
                 event.preventDefault();
                 find.openBar();
@@ -6591,8 +7139,8 @@ window.__ModuleLoader__.load({
         subject: previewSubject,
         enabled: !editing,
         paneIndex: props.paneIndex,
-        onReveal: (at) => {
-          const line = previewSubject.slice(0, at).split("\n").length;
+        onReveal: (match) => {
+          const line = previewSubject.slice(0, match.at).split("\n").length;
           const box = codeRef.current;
           if (box !== null) box.scrollTop = Math.max(0, (line - 1) * 18 - box.clientHeight / 2);
         },
@@ -6602,16 +7150,40 @@ window.__ModuleLoader__.load({
             t: t,
             value: find.query,
             onChange: find.changeQuery,
+            error: find.patternError,
+            matchCase: find.matchCase,
+            onToggleMatchCase: find.toggleMatchCase,
+            useRegex: find.useRegex,
+            onToggleRegex: find.toggleRegex,
             count: find.count,
             index: find.index,
             onNext: find.next,
             onPrev: find.prev,
             onClose: find.closeBar,
+            // Read-only preview: find only, no replace row.
+            canReplace: false,
           })
         : null;
 
+      // Edit mode: the find state lives HERE so the toolbar button and the
+      // textarea's Ctrl+F share it (render-smoke keeps AutoSaveBar free of
+      // buttons, so the find entry must be its sibling in the actions row).
+      const [editFindOpen, setEditFindOpen] = useState(false);
+      const editFindButton = h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-iconBtn",
+          "data-pressed": editFindOpen || undefined,
+          "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          onClick: () => setEditFindOpen((value) => !value),
+        },
+        h(WsrSearchIcon, { size: 13 }),
+      );
+
       const actions = editing
-        ? editBar
+        ? h("div", { className: "wsr-previewActions" }, editBar, editFindButton)
         : h(
             "div",
             { className: "wsr-previewActions" },
@@ -6681,6 +7253,8 @@ window.__ModuleLoader__.load({
                 saveError: saveError,
                 onSave: save,
                 wrap: wrap,
+                findOpen: editFindOpen,
+                onFindOpenChange: setEditFindOpen,
               })
         ) : lineCount === 0 ? (
           h(ViewerState, { t: t, state: state })
@@ -6740,6 +7314,10 @@ window.__ModuleLoader__.load({
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
       const [findCount, setFindCount] = useState(0);
+      const [findMatchCase, setFindMatchCase] = useState(false);
+      const [findUseRegex, setFindUseRegex] = useState(false);
+      const [editFindOpen, setEditFindOpen] = useState(false);
+      const findPatternError = useMemo(() => finderPatternError(findQuery, findUseRegex), [findQuery, findUseRegex]);
       const markSeq = useRef(0);
 
       const clearMarks = (root) => {
@@ -6762,14 +7340,13 @@ window.__ModuleLoader__.load({
         const root = bodyRef.current;
         if (root === null || html === "") return;
         clearMarks(root);
-        const needle = findQuery.trim();
-        if (needle === "") {
+        if (findQuery === "" || findPatternError !== null) {
           setFindCount(0);
           return;
         }
-        const lower = needle.toLowerCase();
         // Snapshot the text nodes first: mutating while walking live NodeLists
-        // would skip nodes.
+        // would skip nodes. Matches run per text node (cross-element regexes do
+        // not span tags — documented limitation of rendered-DOM search).
         const texts = [];
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
         for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -6777,23 +7354,22 @@ window.__ModuleLoader__.load({
           texts.push(node);
         }
         let hits = 0;
+        const opts = { matchCase: findMatchCase, useRegex: findUseRegex };
         for (const node of texts) {
           const value = node.nodeValue || "";
-          const hay = value.toLowerCase();
-          if (!hay.includes(lower)) continue;
+          const found = findTextMatches(value, findQuery, opts);
+          if (found.length === 0) continue;
           const frag = document.createDocumentFragment();
           let from = 0;
-          for (;;) {
-            const at = hay.indexOf(lower, from);
-            if (at === -1) break;
-            if (at > from) frag.appendChild(document.createTextNode(value.slice(from, at)));
+          for (const match of found) {
+            if (match.at > from) frag.appendChild(document.createTextNode(value.slice(from, match.at)));
             const mark = document.createElement("mark");
             mark.setAttribute("data-wsr-find", String(hits));
             mark.className = "wsr-mdHit";
-            mark.textContent = value.slice(at, at + needle.length);
+            mark.textContent = value.slice(match.at, match.at + match.len);
             frag.appendChild(mark);
             hits += 1;
-            from = at + needle.length;
+            from = match.at + match.len;
           }
           if (from < value.length) frag.appendChild(document.createTextNode(value.slice(from)));
           node.parentNode.replaceChild(frag, node);
@@ -6801,7 +7377,7 @@ window.__ModuleLoader__.load({
         markSeq.current += 1;
         setFindCount(hits);
         setFindIndex(0);
-      }, [html, findQuery, editor.editing]);
+      }, [html, findQuery, findMatchCase, findUseRegex, findPatternError, editor.editing]);
 
       // Highlight the current hit and scroll it into view.
       useEffect(() => {
@@ -6851,11 +7427,23 @@ window.__ModuleLoader__.load({
               setFindQuery(value);
               setFindIndex(0);
             },
+            error: findPatternError,
+            matchCase: findMatchCase,
+            onToggleMatchCase: () => {
+              setFindMatchCase((value) => !value);
+              setFindIndex(0);
+            },
+            useRegex: findUseRegex,
+            onToggleRegex: () => {
+              setFindUseRegex((value) => !value);
+              setFindIndex(0);
+            },
             count: findCount,
             index: findCount === 0 ? -1 : findIndex,
             onNext: () => stepFind(1),
             onPrev: () => stepFind(-1),
             onClose: closeFind,
+            canReplace: false,
           })
         : null;
 
@@ -6906,8 +7494,20 @@ window.__ModuleLoader__.load({
               h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
               h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
             );
+      const editFindButton = h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-iconBtn",
+          "data-pressed": editFindOpen || undefined,
+          "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          onClick: () => setEditFindOpen((value) => !value),
+        },
+        h(WsrSearchIcon, { size: 13 }),
+      );
       const actions = editor.editing
-        ? editBar
+        ? h("div", { className: "wsr-previewActions" }, editBar, editFindButton)
         : h(
             "div",
             { className: "wsr-previewActions" },
@@ -6963,6 +7563,9 @@ window.__ModuleLoader__.load({
             onKeepEditing: () => editor.setConflict(false),
             saveError: editor.saveError,
             onSave: editor.save,
+            wrap: editor.prefs.wrapLines !== false,
+            findOpen: editFindOpen,
+            onFindOpenChange: setEditFindOpen,
           })
         ) :state.status !== "ready" ? (
           h(ViewerState, { t: t, state: state })
@@ -7038,6 +7641,41 @@ window.__ModuleLoader__.load({
       const editor = useFileEditor(props.ctx, props.sessionId, props.path, fileInstanceKey(props.path), t, props.source);
       const state = useWholeText(props.ctx, props.sessionId, props.path, editor.reloadSeq, props.source);
       const records = state.status === "ready" ? state.text.split("\n").map(parseJsonlLine) : [];
+      const listRef = useRef(null);
+      const previewSubject = state.status === "ready" ? state.text : "";
+      const [editFindOpen, setEditFindOpen] = useState(false);
+      const find = useTextFinder({
+        subject: previewSubject,
+        enabled: !editor.editing,
+        paneIndex: props.paneIndex,
+        onReveal: (match) => {
+          const line = previewSubject.slice(0, match.at).split("\n").length;
+          const root = listRef.current;
+          if (root === null || typeof root.querySelector !== "function") return;
+          const row = root.querySelector(`[data-jsonl-line="${String(line)}"]`);
+          if (row !== null && typeof row.scrollIntoView === "function") {
+            row.scrollIntoView({ block: "center", inline: "nearest" });
+          }
+        },
+      });
+      const findBar = !editor.editing && find.open
+        ? h(FindBar, {
+            t: t,
+            value: find.query,
+            onChange: find.changeQuery,
+            error: find.patternError,
+            matchCase: find.matchCase,
+            onToggleMatchCase: find.toggleMatchCase,
+            useRegex: find.useRegex,
+            onToggleRegex: find.toggleRegex,
+            count: find.count,
+            index: find.index,
+            onNext: find.next,
+            onPrev: find.prev,
+            onClose: find.closeBar,
+            canReplace: false,
+          })
+        : null;
       const editBar =
         editor.prefs.autoSave === true
           ? h(AutoSaveBar, {
@@ -7054,11 +7692,35 @@ window.__ModuleLoader__.load({
               h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
               h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
             );
+      const editFindButton = h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-iconBtn",
+          "data-pressed": editFindOpen || undefined,
+          "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          onClick: () => setEditFindOpen((value) => !value),
+        },
+        h(WsrSearchIcon, { size: 13 }),
+      );
       const actions = editor.editing
-        ? editBar
+        ? h("div", { className: "wsr-previewActions" }, editBar, editFindButton)
         : h(
             "div",
             { className: "wsr-previewActions" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-iconBtn",
+                "data-pressed": find.open || undefined,
+                "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+                title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+                onClick: find.toggleBar,
+              },
+              h(WsrSearchIcon, { size: 13 }),
+            ),
             h(
               "button",
               { type: "button", className: "wsr-iconBtn", "aria-label": localized(t, "file.edit", "编辑", "Edit"), title: localized(t, "file.edit", "编辑", "Edit"), onClick: () => void editor.startEdit() },
@@ -7079,6 +7741,9 @@ window.__ModuleLoader__.load({
             onKeepEditing: () => editor.setConflict(false),
             saveError: editor.saveError,
             onSave: editor.save,
+            wrap: editor.prefs.wrapLines !== false,
+            findOpen: editFindOpen,
+            onFindOpenChange: setEditFindOpen,
           })
         ) :state.status !== "ready" ? (
           h(ViewerState, { t: t, state: state })
@@ -7086,18 +7751,23 @@ window.__ModuleLoader__.load({
           h("div", { className: "wsr-empty" }, localized(t, "file.preview.empty", "该文件为空。", "This file is empty."))
         ) : h(
             "div",
-            { className: "wsr-jsonl" },
-            records.map((record, index) =>
-              record.ok === false
-                ? record.error === ""
-                  ? null
-                  : h("div", { key: index, className: "wsr-jsonlRow wsr-jsonlRowError" }, `${index + 1}: ${record.error}`)
-                : h(
-                    "div",
-                    { key: index, className: "wsr-jsonlRow" },
-                    h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
-                    h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
-                  ),
+            { className: "wsr-codePane" },
+            findBar,
+            h(
+              "div",
+              { className: "wsr-jsonl", ref: listRef },
+              records.map((record, index) =>
+                record.ok === false
+                  ? record.error === ""
+                    ? null
+                    : h("div", { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow wsr-jsonlRowError" }, `${index + 1}: ${record.error}`)
+                  : h(
+                      "div",
+                      { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow" },
+                      h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
+                      h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
+                    ),
+              ),
             ),
           );
       return h(ViewerShell, { t: t, path: props.path, actions: h(React.Fragment, null, actions, props.actions), belowHead: props.belowHead, onReload: props.onReload, closePreview: props.closePreview }, body);
@@ -7110,6 +7780,7 @@ window.__ModuleLoader__.load({
       // The sandbox needs the WHOLE document, not one preview page (feedback #7).
       const editor = useFileEditor(props.ctx, props.sessionId, props.path, fileInstanceKey(props.path), t, props.source);
       const state = useFullTextPreview(props.ctx, props.sessionId, props.path, editor.reloadSeq, props.source);
+      const [editFindOpen, setEditFindOpen] = useState(false);
       const editBar =
         editor.prefs.autoSave === true
           ? h(AutoSaveBar, {
@@ -7126,8 +7797,20 @@ window.__ModuleLoader__.load({
               h("button", { type: "button", className: "wsr-inlineBtn", disabled: editor.saving || !editor.dirty, onClick: () => void editor.save() }, localized(t, "file.save", "保存", "Save")),
               h("button", { type: "button", className: "wsr-inlineBtnGhost", onClick: editor.cancelEdit }, localized(t, "file.edit.cancel", "取消", "Cancel")),
             );
+      const editFindButton = h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-iconBtn",
+          "data-pressed": editFindOpen || undefined,
+          "aria-label": localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          title: localized(t, "file.find.toggle", "在文件中查找", "Find in file"),
+          onClick: () => setEditFindOpen((value) => !value),
+        },
+        h(WsrSearchIcon, { size: 13 }),
+      );
       const actions = editor.editing
-        ? editBar
+        ? h("div", { className: "wsr-previewActions" }, editBar, editFindButton)
         : h(
             "div",
             { className: "wsr-previewActions" },
@@ -7151,6 +7834,9 @@ window.__ModuleLoader__.load({
             onKeepEditing: () => editor.setConflict(false),
             saveError: editor.saveError,
             onSave: editor.save,
+            wrap: editor.prefs.wrapLines !== false,
+            findOpen: editFindOpen,
+            onFindOpenChange: setEditFindOpen,
           })
         ) :state.status !== "ready" ? (
           h(ViewerState, { t: t, state: state })
@@ -7502,6 +8188,15 @@ window.__ModuleLoader__.load({
       const [presetMenu, setPresetMenu] = useState(null); // { x, y }
       const [searchEpoch, setSearchEpoch] = useState(0);
       const [namePrompt, setNamePrompt] = useState(null); // { title, value, resolve }
+      // Workspace replace (content mode only, feedback #5): the collapsible
+      // replace row, its pending confirm, and a throttled progress label.
+      const [replaceOpen, setReplaceOpen] = useState(false);
+      const [replaceValue, setReplaceValue] = useState("");
+      const [replaceBusy, setReplaceBusy] = useState(false);
+      const [replaceConfirm, setReplaceConfirm] = useState(null); // { files, count, sample }
+      const [replaceProgress, setReplaceProgress] = useState(null); // string | null
+      const replaceProgressAtRef = useRef(0);
+      const replaceAbortRef = useRef(null);
       const askForName = (title, placeholder) =>
         new Promise((resolve) => {
           setNamePrompt({ title: title, placeholder: placeholder, value: "", resolve: resolve });
@@ -7555,6 +8250,9 @@ window.__ModuleLoader__.load({
 
       const refreshTree = () => {
         vcsRepoCache.clear();
+        // Refresh means "everything may have changed": drop cached file text
+        // too, so a remounted preview re-reads from disk.
+        clearWholeTextCache();
         if (refreshAbortRef.current !== null) refreshAbortRef.current.abort();
         const controller = new AbortController();
         refreshAbortRef.current = controller;
@@ -7574,6 +8272,180 @@ window.__ModuleLoader__.load({
         } catch (_unavailable) {
           /* git is optional */
         }
+      };
+
+      // ---- Workspace replace (content search only, feedback #5) -----------
+      // The host enumerates the same candidate set as the content search and
+      // rewrites each file atomically; the client only opens ONE confirm
+      // dialog up front (the operation is not undoable) and streams progress.
+      const askReplaceConfirm = () => {
+        const current = tabsSource.getSnapshot().search;
+        const groups = Array.isArray(current.groups) ? current.groups : [];
+        if (current.query.trim() === "" || groups.length === 0) {
+          flash("error", localized(t, "file.search.replaceEmpty", "没有可替换的匹配项。", "No matches to replace."));
+          return;
+        }
+        const totalHits =
+          typeof current.totalHits === "number"
+            ? current.totalHits
+            : groups.reduce((sum, group) => sum + (typeof group.hits === "number" ? group.hits : 0), 0);
+        const sample = groups
+          .slice(0, 3)
+          .map((group) => group.path)
+          .join(", ");
+        setReplaceConfirm({ files: groups.length, count: totalHits, sample: sample });
+      };
+      const runWorkspaceReplace = async () => {
+        const current = tabsSource.getSnapshot().search;
+        const groups = Array.isArray(current.groups) ? current.groups : [];
+        if (current.query.trim() === "" || groups.length === 0) {
+          flash("error", localized(t, "file.search.replaceEmpty", "没有可替换的匹配项。", "No matches to replace."));
+          return;
+        }
+        setReplaceBusy(true);
+        setReplaceProgress(localized(t, "file.search.replaceRunning", "正在替换…", "Replacing…"));
+        const controller = new AbortController();
+        replaceAbortRef.current = controller;
+        let files = 0;
+        let count = 0;
+        let failed = 0;
+        let skipped = 0;
+        let failure = null;
+        const replacedPaths = new Set();
+        try {
+          const dirtyMapBefore = editorDirtySource.getSnapshot();
+          const skipPaths = tabsSource
+            .getSnapshot()
+            .instances.filter(
+              (row) =>
+                row !== null &&
+                row.type === "file" &&
+                row.kind !== "tree" &&
+                row.external !== true &&
+                dirtyMapBefore[row.key] === true &&
+                typeof row.path === "string" &&
+                row.path !== "",
+            )
+            .map((row) => row.path);
+          const response = await fetch("/workspace-region/fs/replace", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            credentials: "same-origin",
+            signal: controller.signal,
+            body: JSON.stringify({
+              sessionId: carrier,
+              q: current.query,
+              replacement: replaceValue,
+              caseSensitive: searchPrefs.caseSensitive === true,
+              wholeWord: searchPrefs.wholeWord === true,
+              regex: searchPrefs.regex === true,
+              includeHidden: searchPrefs.includeHidden === true,
+              gitignore: searchPrefs.respectGitignore !== false,
+              include: searchPrefs.include || "",
+              exclude: searchPrefs.exclude || "",
+              skipPaths: skipPaths,
+            }),
+          });
+          if (!response.ok || response.body === null) {
+            throw new Error(`request failed (${String(response.status)})`);
+          }
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let pending = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            pending += decoder.decode(value, { stream: true });
+            let newline;
+            while ((newline = pending.indexOf("\n")) !== -1) {
+              const line = pending.slice(0, newline);
+              pending = pending.slice(newline + 1);
+              if (line === "") continue;
+              let frame;
+              try {
+                frame = JSON.parse(line);
+              } catch {
+                continue;
+              }
+              if (frame.type === "replaced") {
+                files += 1;
+                count += typeof frame.count === "number" ? frame.count : 0;
+                replacedPaths.add(typeof frame.path === "string" ? frame.path : "");
+              } else if (frame.type === "skip") {
+                skipped += 1;
+              } else if (frame.type === "error") {
+                failed += 1;
+                if (failure === null) failure = typeof frame.message === "string" ? frame.message : null;
+              }
+              // Progress repaints at most every 120ms — a big replace can emit
+              // hundreds of frames per second.
+              const now = Date.now();
+              if (now - replaceProgressAtRef.current >= CONTENT_FLUSH_MS) {
+                replaceProgressAtRef.current = now;
+                setReplaceProgress(
+                  formatTemplate(
+                    localized(t, "file.search.replaceRunning", "正在替换（已改 {files} 个文件、{count} 处）…", "Replacing ({files} files, {count} matches)…"),
+                    { files: files, count: count },
+                  ),
+                );
+              }
+            }
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            failure = errorMessage(error);
+          }
+        } finally {
+          setReplaceBusy(false);
+          setReplaceProgress(null);
+          replaceAbortRef.current = null;
+        }
+        if (replacedPaths.size > 0) {
+          refreshAfterWrite();
+          // Replaced files must not be served from the whole-text cache.
+          clearWholeTextCache();
+          // The active viewer re-reads a replaced file right away unless the
+          // user has unsaved edits in it (those surface a conflict on their
+          // next save instead of being silently overwritten).
+          const live = tabsSource.getSnapshot();
+          const activeKey = live.active !== null && typeof live.active === "object" ? live.active.file : null;
+          const activeRow = live.instances.find((row) => row !== null && row.key === activeKey);
+          const dirtyMap = editorDirtySource.getSnapshot();
+          const isActiveDirty = activeRow !== undefined && activeRow !== null ? dirtyMap[activeRow.key] === true : false;
+          if (
+            activeRow !== undefined &&
+            activeRow !== null &&
+            typeof activeRow.path === "string" &&
+            activeRow.external !== true &&
+            replacedPaths.has(activeRow.path) &&
+            isActiveDirty !== true
+          ) {
+            doReload();
+          }
+        }
+        if (failure !== null && files === 0) {
+          flash(
+            "error",
+            formatTemplate(localized(t, "file.action.failed", "操作失败：{message}", "Action failed: {message}"), { message: failure }),
+          );
+          return;
+        }
+        flash(
+          "done",
+          files > 0
+            ? formatTemplate(
+                skipped + failed > 0
+                  ? localized(
+                      t,
+                      "file.search.replaceDoneSkipped",
+                      "已在 {files} 个文件中替换 {count} 处（跳过 {skipped} 个，失败 {failed} 个）",
+                      "Replaced {count} matches in {files} files ({skipped} skipped, {failed} failed)",
+                    )
+                  : localized(t, "file.search.replaceDone", "已在 {files} 个文件中替换 {count} 处", "Replaced {count} matches in {files} files"),
+                { files: files, count: count, skipped: skipped, failed: failed },
+              )
+            : localized(t, "file.search.replaceEmpty", "没有可替换的匹配项。", "No matches to replace."),
+        );
       };
       const parentDir = () => targetDir;
       const startCreate = (kind, explicitDir) => {
@@ -8149,11 +9021,19 @@ window.__ModuleLoader__.load({
        * a superseded query, or one that lands after the workspace changed, is
        * dropped instead of overwriting newer results.
        */
+      const rootLevelReady = tree.levels[""] !== undefined;
       useEffect(() => {
+        const term = query.trim();
+        // A RESTORED search (the user did not type it in this mount) waits for
+        // the tree root to land before spawning ripgrep, so switching
+        // workspaces does not pit the background scan against the first tree
+        // listing (feedback #2).
+        if (term !== "" && searchArmedRef.current !== true && !rootLevelReady && !isDirectPathQuery(query)) {
+          return undefined;
+        }
         const requestId = ++searchRequestRef.current;
         const controller = new AbortController();
         const workspaceId = region.workspaceId;
-        const term = query.trim();
         const patchSearch = (patch) => {
           const current = tabsSource.getSnapshot();
           commitSearch({ ...current.search, ...patch });
@@ -8215,6 +9095,8 @@ window.__ModuleLoader__.load({
         query,
         carrier,
         region.workspaceId,
+        rootLevelReady,
+        searchEpoch,
         searchPrefs.mode,
         searchPrefs.includeHidden,
         searchPrefs.respectGitignore,
@@ -8384,6 +9266,52 @@ window.__ModuleLoader__.load({
               h(WsrCloseIcon, { size: 11 }),
             )
           : null,
+        // Match-case / regex as IN-BAR toggles (VSCode interaction, feedback
+        // #3). They write the same persisted prefs the filter panel exposes,
+        // and both search modes honor them.
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-findOpt",
+            "data-pressed": searchPrefs.caseSensitive === true || undefined,
+            "aria-pressed": searchPrefs.caseSensitive === true,
+            "aria-label": localized(t, "file.find.matchCase", "区分大小写", "Match case"),
+            title: localized(t, "file.find.matchCase", "区分大小写", "Match case"),
+            onClick: () => props.updateSearchPrefs({ caseSensitive: searchPrefs.caseSensitive !== true }),
+          },
+          "Aa",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-findOpt",
+            "data-pressed": searchPrefs.regex === true || undefined,
+            "aria-pressed": searchPrefs.regex === true,
+            "aria-label": localized(t, "file.find.regex", "使用正则表达式", "Use regular expression"),
+            title: localized(t, "file.find.regex", "使用正则表达式", "Use regular expression"),
+            onClick: () => props.updateSearchPrefs({ regex: searchPrefs.regex !== true }),
+          },
+          ".*",
+        ),
+        // The workspace replace row exists for the CONTENT mode only (feedback
+        // #5): name search has nothing to replace text in.
+        searchPrefs.mode === "content"
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-searchFilter",
+                "data-pressed": replaceOpen || undefined,
+                "aria-expanded": replaceOpen,
+                "aria-label": localized(t, "file.search.replaceToggle", "展开 / 收起工作区替换", "Toggle workspace replace"),
+                title: localized(t, "file.search.replaceToggle", "展开 / 收起工作区替换", "Toggle workspace replace"),
+                onClick: () => setReplaceOpen((value) => !value),
+              },
+              h(WsrChevron, { size: 11, direction: replaceOpen ? "down" : "right" }),
+            )
+          : null,
         h(
           "button",
           {
@@ -8504,6 +9432,52 @@ window.__ModuleLoader__.load({
                 localized(t, "file.search.filterDone", "完成", "Done"),
               ),
             ),
+          )
+        : null;
+
+      // ---- workspace replace row (content mode only, feedback #5) ----------
+      const liveSearchGroups = Array.isArray(search.groups) ? search.groups : [];
+      const canReplaceNow =
+        replaceBusy !== true &&
+        search.query.trim() !== "" &&
+        search.mode === "content" &&
+        liveSearchGroups.length > 0;
+      const replaceRow = searchPrefs.mode === "content" && replaceOpen
+        ? h(
+            "div",
+            { className: "wsr-replaceRow" },
+            h("input", {
+              className: "wsr-replaceInput",
+              type: "text",
+              value: replaceValue,
+              placeholder: localized(t, "file.search.replacePlaceholder", "替换为…", "Replace with…"),
+              "aria-label": localized(t, "file.search.replacePlaceholder", "替换为…", "Replace with…"),
+              disabled: replaceBusy,
+              onChange: (event) => setReplaceValue(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === "Enter" && canReplaceNow) {
+                  event.preventDefault();
+                  askReplaceConfirm();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  setReplaceOpen(false);
+                }
+              },
+            }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-replaceBtn",
+                disabled: !canReplaceNow,
+                title: localized(t, "file.search.replaceAll", "全部替换", "Replace all"),
+                onClick: askReplaceConfirm,
+              },
+              localized(t, "file.search.replaceAll", "全部替换", "Replace all"),
+            ),
+            typeof replaceProgress === "string" && replaceProgress !== ""
+              ? h("span", { className: "wsr-findCount" }, replaceProgress)
+              : null,
           )
         : null;
 
@@ -9080,10 +10054,30 @@ window.__ModuleLoader__.load({
                   "Empty pane: pick a tab above, open a file in the tree, or drag a tab here",
                 ),
               )
-            : viewerFor(row, closePane, index),
+            : row.kind === "tree"
+              ? // Defensive: the tree tab must never occupy a pane (feedback
+                // #11). A legacy slot that slipped through renders as empty
+                // instead of a broken path-less viewer.
+                h(
+                  "div",
+                  { className: "wsr-paneEmpty" },
+                  localized(
+                    t,
+                    "file.pane.empty",
+                    "空窗格：点上方页签，或在文件树里打开文件（可把页签拖进来）",
+                    "Empty pane: pick a tab above, open a file in the tree, or drag a tab here",
+                  ),
+                )
+              : viewerFor(row, closePane, index),
         );
       };
-      const contentPane = split
+      // The content panes draw when a FILE tab is active (stacked) or the tree
+      // sidebar is open (side). With the TREE tab active in stacked layout the
+      // tree owns the FULL body — the split stays in state but is not rendered
+      // (feedback #11: the old code drew tree and panes side by side at 50/50
+      // with no resize handle while the toggle still showed OFF).
+      const panesVisible = split && (showContent || showSide);
+      const contentPane = panesVisible
         ? h(
             "div",
             { className: "wsr-filecontentPane", onDragLeave: (event) => {
@@ -9164,13 +10158,55 @@ window.__ModuleLoader__.load({
           })
         : null;
 
+      // Workspace replace runs only behind the danger confirm (feedback #5):
+      // it rewrites many disk files at once and cannot be undone.
+      const replaceConfirmBar = replaceConfirm !== null
+        ? h(ConfirmDialog, {
+            t: t,
+            tone: "danger",
+            title: localized(t, "file.search.replaceTitle", "替换整个工作区的内容？", "Replace across the workspace?"),
+            message:
+              replaceConfirm.count > 0
+                ? formatTemplate(
+                    localized(
+                      t,
+                      "file.search.replaceMessage",
+                      "将在 {files} 个文件中替换 {count} 处匹配（含 {sample}）。此操作直接改写磁盘文件且不可撤销；已有未保存修改的页签不会自动覆盖。",
+                      "Replace {count} matches across {files} files (including {sample}). Disk files are overwritten immediately and this cannot be undone; tabs with unsaved edits will stay untouched.",
+                    ),
+                    { files: replaceConfirm.files, count: replaceConfirm.count, sample: replaceConfirm.sample },
+                  )
+                : formatTemplate(
+                    localized(
+                      t,
+                      "file.search.replaceMessageNoCount",
+                      "将按当前内容搜索条件把匹配项替换为「{replacement}」。此操作直接改写磁盘文件且不可撤销；已有未保存修改的页签不会自动覆盖。",
+                      "Replace matches for the current content search with \"{replacement}\". Disk files are overwritten immediately and this cannot be undone; tabs with unsaved edits will stay untouched.",
+                    ),
+                    { replacement: replaceValue },
+                  ),
+            busy: replaceBusy,
+            onCancel: () => setReplaceConfirm(null),
+            actions: [
+              {
+                tone: "danger",
+                label: localized(t, "file.search.replaceConfirm", "全部替换", "Replace all"),
+                onClick: () => {
+                  setReplaceConfirm(null);
+                  void runWorkspaceReplace();
+                },
+              },
+            ],
+          })
+        : null;
+
       return h(
         React.Fragment,
         null,
         // The file toolbar: the WHOLE row folds as one unit via its own button
         // (the last item on the row). Collapsed, only a slim re-open handle
         // remains, so the row's height goes to the tree / viewer below.
-        fileBarCollapsed ? collapsedBar : h(React.Fragment, null, toolbar, filterPanel, searchMeta, inline),
+        fileBarCollapsed ? collapsedBar : h(React.Fragment, null, toolbar, filterPanel, replaceRow, searchMeta, inline),
         sideWarnBar,
         noticeRow,
         h(
@@ -9194,6 +10230,7 @@ window.__ModuleLoader__.load({
         ),
         bulkConfirmBar,
         reloadConfirmBar,
+        replaceConfirmBar,
         // Row / selection context menu (right click). It was defined but never
         // mounted, so right-clicking a tree row produced no menu at all.
         h(WsrMenu, {
@@ -9770,6 +10807,7 @@ window.__ModuleLoader__.load({
         let detach = null;
         let unsubscribe = null;
         let observer = null;
+        let fitRaf = 0;
         let term = null;
         setHostState(undefined);
         setFailure(undefined);
@@ -9853,7 +10891,26 @@ window.__ModuleLoader__.load({
               }
             });
             if (typeof ResizeObserver === "function") {
-              observer = new ResizeObserver(() => terminalFit(term, fit, model));
+              // During the column's width transition the pane box changes
+              // EVERY frame; re-fitting the canvas per frame (xterm resize +
+              // full re-render) was a large share of the toggle stutter. Fit
+              // at most once per animation frame, and only when the box
+              // really moved.
+              let lastWidth = -1;
+              let lastHeight = -1;
+              observer = new ResizeObserver((entries) => {
+                const rect = entries && entries[0] && entries[0].contentRect;
+                const width = rect ? Math.round(rect.width) : -1;
+                const height = rect ? Math.round(rect.height) : -1;
+                if (width === lastWidth && height === lastHeight) return;
+                lastWidth = width;
+                lastHeight = height;
+                if (fitRaf !== 0) return;
+                fitRaf = requestAnimationFrame(() => {
+                  fitRaf = 0;
+                  terminalFit(term, fit, model);
+                });
+              });
               observer.observe(screen);
             }
             detach = model.mount();
@@ -9895,6 +10952,10 @@ window.__ModuleLoader__.load({
             } catch (_unavailable) {
               /* already disconnected */
             }
+          }
+          if (fitRaf !== 0 && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(fitRaf);
+            fitRaf = 0;
           }
           if (detach !== null) {
             try {
@@ -10579,22 +11640,39 @@ window.__ModuleLoader__.load({
       // Load the Git status and Tortoise availability when the workspace (or
       // carrier) changes while shown. Returning focus re-reads both: a Tortoise
       // commit/revert happened outside DSH and its badges are now stale.
+      // The first boot is deferred one tick (feedback #6): the column has just
+      // remounted into a width animation, and the git/vcs child processes must
+      // not compete with those frames.
       useEffect(() => {
         if (region.shown !== true) return undefined;
-        const bootKey = `${region.workspaceId}|${carrier}`;
-        if (vcsBootKeyRef.current !== bootKey) {
-          vcsBootKeyRef.current = bootKey;
-          vcsRepoCache.clear();
-          loadVcsTools();
+        let timer = null;
+        const boot = () => {
+          const bootKey = `${region.workspaceId}|${carrier}`;
+          if (vcsBootKeyRef.current !== bootKey) {
+            vcsBootKeyRef.current = bootKey;
+            vcsRepoCache.clear();
+            loadVcsTools();
+          }
+          reloadGit(props.ctx, carrier);
+        };
+        if (vcsBootKeyRef.current === undefined) {
+          timer = window.setTimeout(boot, 0);
+        } else {
+          boot();
         }
-        reloadGit(props.ctx, carrier);
         const onFocus = () => {
           vcsRepoCache.clear();
           reloadGit(props.ctx, carrier);
+          // Coming back from outside means files may have changed too: drop
+          // the whole-text cache so previews re-read on their next mount.
+          clearWholeTextCache();
           if (vcsToolsSource.getSnapshot().loaded !== true) loadVcsTools();
         };
         window.addEventListener("focus", onFocus);
-        return () => window.removeEventListener("focus", onFocus);
+        return () => {
+          window.removeEventListener("focus", onFocus);
+          if (timer !== null) window.clearTimeout(timer);
+        };
       }, [region.workspaceId, region.shown, carrier]);
 
       // One snapshot per state change: the single artifact to read when the

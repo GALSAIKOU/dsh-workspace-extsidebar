@@ -11,7 +11,7 @@
  * Everything runs against temporary directories and a fake plugin context;
  * the real DSH installation is never touched.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -98,6 +98,57 @@ check("host plugin registers all routes without throwing", () => {
     if (!routes.has(route)) throw new Error(`missing route ${route}`);
   }
 });
+
+// Host 0.3.0 renamed the connection admission face (requestRejection -> admit
+// + isTrustedRequest) and centralizes the same fence in the webserver. The
+// per-route fence must work with BOTH faces: trust pass -> handler runs,
+// trust fail -> 403 before the handler body.
+{
+  const call030 = (handler, body) =>
+    new Promise((resolve, reject) => {
+      const req = {
+        method: "POST",
+        url: "/workspace-region/clientlog",
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(JSON.stringify(body));
+        },
+      };
+      const res = {
+        statusCode: 0,
+        chunks: [],
+        on() {
+          return this;
+        },
+        writeHead(code) {
+          this.statusCode = code;
+        },
+        write() {
+          return true;
+        },
+        end() {
+          resolve(this.statusCode);
+        },
+        destroy() {},
+      };
+      Promise.resolve(handler(req, res)).catch(reject);
+    });
+  const routesT = new Map();
+  const routesF = new Map();
+  const trusted = { connection: { isTrustedRequest: () => true }, webServer: { register: (spec) => routesT.set(spec.path, spec.handler) }, effect: (fn) => fn() };
+  const untrusted = { connection: { isTrustedRequest: () => false }, webServer: { register: (spec) => routesF.set(spec.path, spec.handler) }, effect: (fn) => fn() };
+  await Promise.resolve(plugin.apply(trusted));
+  await Promise.resolve(plugin.apply(untrusted));
+  const payload = { scope: "smoke", message: "fence probe" };
+  const allowCode = await call030(routesT.get("/workspace-region/clientlog"), payload);
+  const denyCode = await call030(routesF.get("/workspace-region/clientlog"), payload);
+  check("0.3.0 connection fence passes trusted requests (isTrustedRequest face)", () => {
+    if (allowCode !== 200) throw new Error(`expected 200, got ${allowCode}`);
+  });
+  check("0.3.0 connection fence rejects untrusted requests with 403", () => {
+    if (denyCode !== 403) throw new Error(`expected 403, got ${denyCode}`);
+  });
+}
 
 function call(routePath, method, url, body) {
   return new Promise((resolve, reject) => {
@@ -531,6 +582,97 @@ if (existsSync(rgPath)) {
     if (!on.some((match) => match.path === ".hidden/hidden-hit.txt")) {
       throw new Error("the hidden file is still missing with hidden=1");
     }
+  });
+
+  // Name search case / regex toggles (feedback #3).
+  writeFileSync(path.join(nameRoot, "CaseTarget.txt"), "x\n");
+  writeFileSync(path.join(nameRoot, "casetarget.txt"), "x\n");
+  const nameCaseOn = await call(
+    "/workspace-region/res",
+    "GET",
+    "/workspace-region/res/names?sessionId=s1&q=CaseTarget&case=1&gitignore=1&hidden=0",
+  );
+  check("name search honours case=1", () => {
+    const matches = nameFrames(nameCaseOn.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    if (!matches.some((m) => m.path === "CaseTarget.txt") || matches.some((m) => m.path === "casetarget.txt")) {
+      throw new Error(`case=1 returned wrong set: ${JSON.stringify(matches)}`);
+    }
+  });
+  const nameRegex = await call(
+    "/workspace-region/res",
+    "GET",
+    "/workspace-region/res/names?sessionId=s1&q=%5Ehit-00%5B01%5D%5C.txt%24&regex=1&gitignore=1&hidden=0",
+  );
+  check("name search honours regex=1", () => {
+    const matches = nameFrames(nameRegex.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+    const paths = matches.map((m) => m.path).sort();
+    if (paths.length !== 2 || paths[0] !== "hit-000.txt" || paths[1] !== "hit-001.txt") {
+      throw new Error(`regex=1 mismatch: ${JSON.stringify(paths)}`);
+    }
+  });
+  const nameBadRegex = await call(
+    "/workspace-region/res",
+    "GET",
+    "/workspace-region/res/names?sessionId=s1&q=%5Bunclosed&regex=1&gitignore=1&hidden=0",
+  );
+  check("name search reports invalid regex via error frame", () => {
+    const frames = nameFrames(nameBadRegex.text);
+    if (!frames.some((f) => f.type === "error" && f.code === "bad-regex")) {
+      throw new Error(`missing bad-regex frame: ${nameBadRegex.text}`);
+    }
+  });
+
+  // Workspace content replace (feedback #5): atomic write, CRLF preservation,
+  // regex capture groups, skipPaths for dirty tabs, and bad-regex rejection.
+  const replaceRoot = tempDir("wsr-replace-");
+  writeFileSync(path.join(replaceRoot, "a.txt"), "Foo one\r\nfoo two\r\n");
+  writeFileSync(path.join(replaceRoot, "dirty.txt"), "foo keep-me\n");
+  writeFileSync(path.join(replaceRoot, "rx.txt"), "item-12 item-34\n");
+  workspaceRoot = replaceRoot;
+
+  const repLit = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "foo",
+    replacement: "bar",
+    caseSensitive: false,
+    regex: false,
+    skipPaths: ["dirty.txt"],
+  });
+  check("workspace replace rewrites files atomically, preserves CRLF, and skips dirty paths", () => {
+    const frames = nameFrames(repLit.text);
+    const done = frames.find((f) => f.type === "done");
+    if (!done || done.files !== 1 || done.count !== 2 || done.skipped !== 1) {
+      throw new Error(`unexpected done frame: ${repLit.text}`);
+    }
+    const aAfter = readFileSync(path.join(replaceRoot, "a.txt"), "utf8");
+    if (aAfter !== "bar one\r\nbar two\r\n") throw new Error(`CRLF/content mismatch: ${JSON.stringify(aAfter)}`);
+    const dirtyAfter = readFileSync(path.join(replaceRoot, "dirty.txt"), "utf8");
+    if (dirtyAfter !== "foo keep-me\n") throw new Error("dirty path was overwritten");
+  });
+
+  const repRx = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "item-(\\d+)",
+    replacement: "id:$1",
+    caseSensitive: true,
+    regex: true,
+  });
+  check("workspace replace expands regex capture groups", () => {
+    const frames = nameFrames(repRx.text);
+    const done = frames.find((f) => f.type === "done");
+    if (!done || done.files !== 1 || done.count !== 2) throw new Error(`regex replace done mismatch: ${repRx.text}`);
+    const rxAfter = readFileSync(path.join(replaceRoot, "rx.txt"), "utf8");
+    if (rxAfter !== "id:12 id:34\n") throw new Error(`regex replace output mismatch: ${JSON.stringify(rxAfter)}`);
+  });
+
+  const repBad = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "[unclosed",
+    replacement: "x",
+    regex: true,
+  });
+  check("workspace replace rejects invalid regex with 400", () => {
+    if (repBad.code !== 400) throw new Error(`expected 400, got ${repBad.code}`);
   });
 } else {
   console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);

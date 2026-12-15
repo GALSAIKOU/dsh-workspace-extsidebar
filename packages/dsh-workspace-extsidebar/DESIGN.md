@@ -165,16 +165,17 @@ fork 为独立包 **`dsh-client-ui-layout-4col`**（仓库 `forks/dsh-client-ui-
 
 1. **`columns.ts`**
    - `Columns` 增加 `workspacebar: number`。
-   - 新增常量（初值，可配）：`WORKSPACEBAR_MIN=280`、`WORKSPACEBAR_MAX_RATIO=0.4`、`WORKSPACEBAR_DEFAULT_RATIO=0.3`。
+   - 新增常量（初值，可配）：`WORKSPACEBAR_MIN=300`、`WORKSPACEBAR_MAX_RATIO=0.7`、`WORKSPACEBAR_DEFAULT_RATIO=0.3`。
    - `computeColumns` 求解顺序：`s`（左栏）→ `available = viewport - s - CENTER_MIN` → `r`（右栏竞价，规则不变）→ `w`（工作区栏从 `available - r` 竞价，规则同右栏：先缩到 `WORKSPACEBAR_MIN`，再失轨道）→ `center = max(0, viewport - s - r - w)`。
    - **降级顺序**：窄屏时工作区栏**先于**右栏失轨道（第四区域优先级最低）；`<768` 抽屉模式下两右栏均不占轨道。
-2. **`stores.ts`**：`layoutInfo` 增加 `workspacebar: number|null`（宽度偏好）、`workspacebarShown`、`workspacebarTrack`；actions 增加 `setWorkspacebar(px)`、`openWorkspacebar(track)`、`closeWorkspacebar()`（对齐右栏三件套；工作区栏无全屏模式——全屏是右栏的专属交互）。
+2. **`stores.ts`**：`layoutInfo` 增加 `workspacebar: number|null`（宽度偏好）、`workspacebarShown`、`workspacebarTrack`；actions 增加 `setWorkspacebar(px)`、`openWorkspacebar(track)`、`closeWorkspacebar()`（对齐右栏三件套；工作区栏无全屏模式——全屏是右栏的专属交互）；内部另加 `setRightSidePair(rightbarPx, workspacebarPx)` 供中间手柄一次提交两栏偏好。
 3. **`service.ts`**：`ILayout` 增加 `openWorkspacebar(track)` / `closeWorkspacebar()`。
 4. **`AppFrame.tsx`**
    - `gridTemplateColumns` 四轨道：`${cols.sidebar}px minmax(CENTER_MIN,1fr) minmax(0,rightbarMax) minmax(0,wsMax)`。
    - 新增 `WorkspacebarColumn` 容器（`grid-column: 4`，`overflow: visible`，与 `rightbarCol` 同款"轨道不是盒子"语义）。
    - `renderSlot('workspacebar', { width, viewportWidth, canShow })`。
    - 新增两个拖动手柄：右栏手柄 `left = viewport - wsWidth - rightbarWidth`（现状是 `viewport - rightbarWidth`，需减去第 4 轨），工作区栏手柄 `left = viewport - wsWidth`。
+   - **中间手柄语义（2026-12-12）**：右栏与工作区栏同时有轨道时，工作区手柄按"转移"处理——拖动同时改两栏偏好（`setRightSidePair` 单次提交，总和守恒），右栏到 300px 下限后工作区栏继续占用中心列，工作区栏到 300px 后手柄停住；没有右栏轨道时保持原来的"工作区栏对中心列"拖拽。`pointerup` 无位移不写偏好，避免把让位后的可见宽度误存为用户宽度。
    - `data-workspacebar-collapsed` 等状态属性供 CSS/主题使用。
 5. **槽位声明**（`index.ts` 的 `children` 增加）：
    ```ts
@@ -290,7 +291,7 @@ dockkit 的拆分窗格（split pane）与浮动面板（float）都发生在 `r
 |---|---|---|
 | 0 | 本设计方案确认 | 用户确认 P1 路径与命名 |
 | 1 | 宿主侧 fork 落地机制验证 | ✅ 完成：禁用+插入自包含补丁（§3.1 头部证据链）；`defineStore` 走 shell 种子模块；install_bundle 本地目录链接 |
-| 2 | 布局 fork：四轨求解 + `workspacebar` 座 + store/actions + 手柄 + 响应式 + 快捷键 | ✅ 完成（`forks/dsh-client-ui-layout-4col`，v0.2.2-rc.5.4col.2）；四栏渲染/右栏回归/窄屏降级真机验证通过 |
+| 2 | 布局 fork：四轨求解 + `workspacebar` 座 + store/actions + 手柄 + 响应式 + 快捷键 | ✅ 完成（`forks/dsh-client-ui-layout-4col`，v0.3.0-rc.2.4col.1；2026-12-15 重基线到宿主 0.3.0-rc.2：inertProps/拖拽 0 位移守卫合流/sidebarOccupied/宽度持久化/主题样式观察器；此前 .3 批次的中间分隔条转移式拖拽保留）；四栏渲染/右栏回归/窄屏降级真机验证通过 |
 | 3 | 插件骨架：包 manifest、patch、locale、icon、设置开关、存在性探测与降级、`sidebar.footer.action` 入口按钮（含铁轨图标态） | ✅ 完成（`packages/dsh-workspace-extsidebar`）；设置页/侧栏底/无 fork 降级真机验证通过 |
 | 4 | 插件内容：工作区信息卡 + 会话列表 + 打开/切换联动 | ✅ 完成（占位者让位语义 + 让步态 UI）；绑定语义验收（§4.3 第 2、3 条）通过 |
 | 5 | 持久化与宽度联动 | ✅ 完成（`dsh.workspace-region.v1.<workspaceId>` 键域；占位者从 `preference` prop 驱动落宽，toggle 时落 shown；求解值不落盘）；验收第 4 条通过（重开保持） |

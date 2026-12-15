@@ -1,7 +1,7 @@
 # dsh-client-layout-4col
 
 Four-column fork of the DSH shell layout plugin `@deepseek-ai/dsh-client-ui-layout`
-(upstream 0.2.2-rc.5). It contributes the same `AppFrame` shell with one added
+(upstream 0.3.0-rc.2). It contributes the same `AppFrame` shell with one added
 layout region:
 
 ```
@@ -23,7 +23,14 @@ layout region:
   and actions `setWorkspacebar(px)` / `openWorkspacebar(track)` /
   `closeWorkspacebar()`, exposed on `ctx.layout` as the same three methods;
 - a third drag handle between the rightbar and workspace tracks
-  (desktop `primary+alt` drag, rAF-throttled, pointer capture);
+  (desktop `primary+alt` drag, rAF-throttled, pointer capture). While both
+  tracks exist it is a real divider: the workspace bid follows the pointer and
+  the rightbar absorbs the difference in one store mutation
+  (`setRightSidePair`), so both columns resize together and the handle keeps
+  following once one side hits its 300px bound (the centre then absorbs the
+  rest). With no rightbar track it keeps the original frame-side splitter
+  behaviour (workspace grows into the centre); a click without pointer
+  movement never writes the rendered width back as the preference;
 - the workspace occupant's root box eases its `width` with the same
   duration/easing as `grid-template-columns` while `data-animating` is set, so
   the fourth column's panel edge, its drag handle and the grid keep one
@@ -38,6 +45,16 @@ Everything else — the `root` slot registration with its child seat
 declarations, the `panelInfo` hook, the theme presenter, the
 `sidebar.left.toggle` command, `DocumentTitle`, responsive/drawer behavior,
 Windows titlebar and macOS vibrancy adaptations — ports upstream verbatim.
+
+Rebased on upstream 0.3.0-rc.2, adopting its `inertProps` helper, the
+DragHandle zero-displacement guard, `useSidebarOccupied` (drawer mode and the
+collapsed rail give way while no occupant holds the `sidebar` seat), the
+ThemePresenter style observer, and sidebar/rightbar width persistence through
+the shell's `dsh.layout.widths` snapshot store. The workspacebar preference is
+deliberately kept out of that store — the workspace-region plugin owns it.
+Upstream moved its CSS to module-level `meta.stylesheets` delivery; this fork
+keeps its inline `<style>` injection (third-party classic script, global
+`dsh4col-` classes).
 
 ## Installation
 

@@ -1,6 +1,6 @@
 /**
  * dsh-client-ui-layout-4col — four-column AppFrame fork of
- * @deepseek-ai/dsh-client-ui-layout (upstream 0.2.2-rc.5).
+ * @deepseek-ai/dsh-client-ui-layout (upstream 0.3.0-rc.2).
  *
  * Divergence from upstream is additive; the three shipped tracks keep their
  * exact semantics and solve order:
@@ -22,6 +22,17 @@
  * presenter, the sidebar.left.toggle command, DocumentTitle,
  * responsive/drawer behavior, Windows titlebar and macOS vibrancy
  * adaptations — ports upstream verbatim.
+ *
+ * Rebased on upstream 0.3.0-rc.2, which added: the `inertProps` helper,
+ * the DragHandle zero-displacement guard (the fork keeps its stricter
+ * capture-liveness probe on top), `useSidebarOccupied` (drawer / collapsed
+ * rail give way when no occupant holds the `sidebar` seat), sidebar/rightbar
+ * width persistence through the shell's `dsh.layout.widths` snapshot store
+ * (the workspacebar preference stays with the workspace-region plugin), the
+ * ThemePresenter style observer, and module-level `meta.stylesheets` CSS
+ * delivery. The fork keeps its own inline <style> injection: it is a
+ * third-party classic-script package whose classes are global anyway, and
+ * the loader's scoped-stylesheet isolation is per-package opt-in.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-client-ui-layout-4col',
@@ -85,6 +96,41 @@ window.__ModuleLoader__.load({
       return { sidebar: s, center: Math.max(0, viewport - s - r - w), rightbar: r, workspacebar: w }
     }
 
+    /**
+     * Redistribute the rightbar|workspacebar boundary for one drag frame.
+     * The workspacebar bid follows the pointer; the rightbar absorbs the
+     * difference while both stay within their own min/max. This is what makes
+     * the middle handle a real divider: without it the workspace bid would
+     * grow past the rightbar's fixed bid and the solve would clamp it straight
+     * back, so the handle froze once the two tracks filled the frame.
+     *
+     * Once a side hits a bound, the centre column absorbs the rest, exactly
+     * like the old single-column drag:
+     *   - rightbar at RIGHTBAR_MIN -> the workspacebar keeps growing into the
+     *     centre (the handle follows the pointer);
+     *   - workspacebar at WORKSPACEBAR_MIN -> the handle stops, because it is
+     *     also the workspacebar's left edge.
+     * The solve order (`computeColumns`) is untouched.
+     */
+    function transferRightSide(viewport, sidebar, rightbarBase, workspacebarBase, dx) {
+      var available = viewport - sidebar - CENTER_MIN
+      var maxWorkspace = Math.min(
+        viewport * WORKSPACEBAR_MAX_RATIO,
+        Math.max(WORKSPACEBAR_MIN, available - RIGHTBAR_MIN),
+      )
+      var workspacebar = clampWidth(workspacebarBase - dx, WORKSPACEBAR_MIN, maxWorkspace)
+      var rightbar = clampWidth(
+        rightbarBase + workspacebarBase - workspacebar,
+        RIGHTBAR_MIN,
+        Math.max(RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO),
+      )
+      // Keep the centre's protected minimum: the handle stops at the centre
+      // edge just like a window resize would.
+      var workspaceCap = Math.max(WORKSPACEBAR_MIN, available - rightbar)
+      if (workspacebar > workspaceCap) workspacebar = clampWidth(workspaceCap, WORKSPACEBAR_MIN, maxWorkspace)
+      return { rightbar: rightbar, workspacebar: workspacebar }
+    }
+
     /* ------------------------------------------------------------------ *
      * DocumentTitle.tsx                                                    *
      * ------------------------------------------------------------------ */
@@ -133,8 +179,12 @@ window.__ModuleLoader__.load({
       'html[data-windows-titlebar]{--dsh-frame-top-clearance:var(--dsh-windows-titlebar-height);--dsh-frame-chrome-top:var(--dsh-windows-titlebar-height)}',
       'html[data-platform=\'darwin\'],html[data-windows-titlebar]{--dsh-frame-overlay-top:calc(var(--dsh-frame-top-clearance) + 20px)}',
       'html[data-platform=\'darwin\'][data-fullscreen],html[data-windows-titlebar][data-fullscreen]{--dsh-frame-overlay-top:20px;--dsh-frame-chrome-top:0px}',
-      "[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{background:linear-gradient(to bottom,var(--dsw-specific-sidebar-wash-top),var(--dsw-specific-sidebar-wash-top-clear) 35%,var(--dsw-specific-sidebar-wash-bottom-clear) 68%,var(--dsw-specific-sidebar-wash-bottom)),var(--dsw-specific-sidebar-tint);border-right:none}",
-      "@media (prefers-reduced-transparency:reduce){[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{background:color-mix(in srgb,var(--dsw-specific-sidebar-fill) 90%,transparent)}}",
+      "[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{border-right:none}",
+      "@property --dsh-sidebar-fullscreen-fill{syntax:\"<color>\";inherits:false;initial-value:#0000}",
+      "[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{--dsh-sidebar-fullscreen-fill:transparent;background:linear-gradient(var(--dsh-sidebar-fullscreen-fill),var(--dsh-sidebar-fullscreen-fill)),linear-gradient(to bottom,var(--dsw-specific-sidebar-wash-top),var(--dsw-specific-sidebar-wash-top-clear) 35%,var(--dsw-specific-sidebar-wash-bottom-clear) 68%,var(--dsw-specific-sidebar-wash-bottom)),var(--dsw-specific-sidebar-tint);transition:--dsh-sidebar-fullscreen-fill var(--ds-transition-duration) var(--ds-ease-in-out)}",
+      "[data-platform='darwin'][data-fullscreen] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{--dsh-sidebar-fullscreen-fill:var(--dsw-specific-sidebar-fill)}",
+      "@media (prefers-reduced-motion:reduce){[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{transition:none}}",
+      "@media (prefers-reduced-transparency:reduce){[data-platform='darwin'] .dsh4col-frame:not([data-sidebar-drawer]) .dsh4col-sidebarCol{background:linear-gradient(var(--dsh-sidebar-fullscreen-fill),var(--dsh-sidebar-fullscreen-fill)),color-mix(in srgb,var(--dsw-specific-sidebar-fill) 90%,transparent)}}",
       "[data-platform='darwin'] .dsh4col-centerCol{background:var(--dsw-alias-bg-base);border-left:0.5px solid var(--dsw-alias-border-l3)}",
       /* The right and workspace tracks paint the base ground on the transparent
          frame so vibrancy never shows between the centre edge and an incoming panel. */
@@ -158,7 +208,7 @@ window.__ModuleLoader__.load({
       '.dsh4col-frame[data-sidebar-drawer]{--dsh-frame-leading-clearance:84px;overflow:clip}',
       'html:not([data-platform]) .dsh4col-frame[data-sidebar-drawer]{--dsh-frame-leading-clearance:48px}',
       '.dsh4col-frame[data-sidebar-drawer] .dsh4col-mainPanel[data-global-panel]{padding-top:max(0px,calc(48px - var(--dsh-frame-top-clearance,0px)))}',
-      '.dsh4col-frame[data-sidebar-drawer] .dsh4col-sidebarCol{position:absolute;grid-area:auto;inset:0 auto 0 0;z-index:71;box-sizing:border-box;border-right:none;transform:translateX(0);visibility:visible;transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out)}',
+      '.dsh4col-frame[data-sidebar-drawer] .dsh4col-sidebarCol{position:absolute;grid-area:auto;inset:0 auto 0 0;z-index:71;box-sizing:border-box;border-right:none;transform:none;visibility:visible;transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out)}',
       '.dsh4col-frame[data-sidebar-drawer][data-sidebar-collapsed] .dsh4col-sidebarCol{transform:translateX(-100%);visibility:hidden;transition:transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),visibility 0s linear var(--ds-transition-duration-slow)}',
       '.dsh4col-frame[data-sidebar-drawer][data-sidebar-instant] .dsh4col-sidebarCol{transition:none}',
       '.dsh4col-drawerMask{position:absolute;inset:var(--dsh-frame-chrome-top,0px) 0 0;z-index:70;background:var(--dsw-alias-bg-mask-1);backdrop-filter:var(--dsw-mask-blur);opacity:0;pointer-events:none;transition:opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out)}',
@@ -202,9 +252,14 @@ window.__ModuleLoader__.load({
      * AppFrame.tsx                                                         *
      * ------------------------------------------------------------------ */
 
+    /** React 19 inert semantics: the attribute only renders when truthy (upstream helper). */
+    function inertProps(inert) {
+      return inert ? { inert: 'inert' } : {}
+    }
+
     /** Center column grid item (session-body building block). */
     function CenterColumn(props) {
-      return h('div', { className: css.centerCol, inert: props.inert ? '' : undefined }, props.children)
+      return h('div', Object.assign({ className: css.centerCol }, inertProps(props.inert)), props.children)
     }
 
     /** Subscribe to the main key without subscribing the column frame to each panel id. */
@@ -220,7 +275,7 @@ window.__ModuleLoader__.load({
      * is the workspace track's left edge whenever that track exists.
      */
     function RightbarColumn(props) {
-      return h('div', { className: css.rightbarCol, 'data-rightbar-col': true, inert: props.inert ? '' : undefined }, props.children)
+      return h('div', Object.assign({ className: css.rightbarCol, 'data-rightbar-col': true }, inertProps(props.inert)), props.children)
     }
 
     /**
@@ -229,7 +284,7 @@ window.__ModuleLoader__.load({
      * occupant anchors its panel to this column's right edge (the frame edge).
      */
     function WorkspacebarColumn(props) {
-      return h('div', { className: css.workspacebarCol, 'data-workspacebar-col': true, inert: props.inert ? '' : undefined }, props.children)
+      return h('div', Object.assign({ className: css.workspacebarCol, 'data-workspacebar-col': true }, inertProps(props.inert)), props.children)
     }
 
     /**
@@ -245,6 +300,7 @@ window.__ModuleLoader__.load({
       var latest = useRef(0)
       var frame = useRef(null)
       var capture = useRef(null)
+      var moved = useRef(false)
       var callbacks = useRef({ onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd })
       callbacks.current = { onStart: props.onStart, onDrag: props.onDrag, onEnd: props.onEnd }
 
@@ -266,6 +322,7 @@ window.__ModuleLoader__.load({
         capture.current = { element: e.currentTarget, id: e.pointerId }
         origin.current = e.clientX
         latest.current = e.clientX
+        moved.current = false
         callbacks.current.onStart()
         setDragging(true)
       }, [])
@@ -292,6 +349,10 @@ window.__ModuleLoader__.load({
       var onPointerMove = useCallback(function (e) {
         if (!live(e)) return
         latest.current = e.clientX
+        if (e.clientX !== origin.current) moved.current = true
+        // Zero-displacement moves must not schedule a frame (and, upstream
+        // 0.3.0, must not let a click report a drag at all).
+        if (!moved.current) return
         if (frame.current == null) {
           frame.current = requestAnimationFrame(function () {
             frame.current = null
@@ -301,7 +362,10 @@ window.__ModuleLoader__.load({
       }, [live])
       var onPointerUp = useCallback(function (e) {
         if (!live(e)) return
-        callbacks.current.onDrag(e.clientX - origin.current)
+        // A click without movement must not write the rendered width back as
+        // the preference: in a concession-clamped frame that would turn the
+        // visible 376px into the stored bid and lose the user's 600px.
+        if (moved.current || e.clientX !== origin.current) callbacks.current.onDrag(e.clientX - origin.current)
         endDrag()
       }, [live, endDrag])
       var onPointerCancel = useCallback(function (e) {
@@ -332,6 +396,7 @@ window.__ModuleLoader__.load({
       var useSessions = props.useSessions
       var usePanelInfo = props.usePanelInfo
       var useFoldedLandscape = props.useFoldedLandscape
+      var useSidebarOccupied = props.useSidebarOccupied
       var actions = props.actions
       var renderSlot = props.renderSlot
       var t = props.t
@@ -340,6 +405,7 @@ window.__ModuleLoader__.load({
       var frameRef = useRef(null)
       var viewport = layoutInfo.viewportWidth
       var foldedLandscape = useFoldedLandscape(function (matches) { return matches })
+      var sidebarOccupied = useSidebarOccupied(function (occupied) { return occupied })
 
       // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
       useLayoutEffect(function () {
@@ -371,9 +437,12 @@ window.__ModuleLoader__.load({
 
       var narrow = viewport < SIDEBAR_AUTO_COLLAPSE
       var windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
-      var drawer = viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar
+      // Upstream 0.3.0: drawer mode and the collapsed rail both give way when
+      // no occupant holds the sidebar seat (the rail is only a real 56px iron
+      // track while an occupant can expand back into it).
+      var drawer = sidebarOccupied && viewport < SIDEBAR_DRAWER_BREAKPOINT && !windowsTitlebar
       var centeredSidebar = foldedLandscape && viewport >= SIDEBAR_DRAWER_BREAKPOINT
-      var sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0
+      var sidebarCollapsed = !sidebarOccupied || (narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0)
       var drawerOpen = drawer && !sidebarCollapsed
       // Entering drawer mode from a collapsed rail hides the backing immediately.
       var _a = useState({ drawer: drawer, collapsed: sidebarCollapsed, instant: true })
@@ -396,7 +465,7 @@ window.__ModuleLoader__.load({
       // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
       // the Windows caption row; neither platform keeps an icon rail.
       var darwin = document.documentElement.dataset.platform === 'darwin'
-      var collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
+      var collapsedWidth = !sidebarOccupied || drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
       // Opening on a narrow frame collapses the left sidebar. Eligibility must
       // include that space before the occupant's first shown report arrives.
       var normal = computeColumns(
@@ -417,6 +486,10 @@ window.__ModuleLoader__.load({
       )
       var colsRef = useRef(cols)
       colsRef.current = cols
+      // The drag callbacks are stable and run through refs; the transfer solve
+      // needs the live frame width and the sidebar solve of the current frame.
+      var viewportRef = useRef(viewport)
+      viewportRef.current = viewport
       // The drag base is the RENDERED width (the track solve), not the
       // preference solve: with two right tracks competing, the preference
       // solve overstates what the frame actually granted.
@@ -431,6 +504,10 @@ window.__ModuleLoader__.load({
       var sidebarBase = useRef(0)
       var rightbarBase = useRef(0)
       var workspacebarBase = useRef(0)
+      // The middle handle transfers width between the two right tracks, so it
+      // freezes the rightbar's rendered width independently of the rightbar
+      // handle's own gesture state (two pointers must not share a base).
+      var workspacebarRightBase = useRef(0)
       // Track-level transitions pause for the whole gesture: eased tracks would
       // detach the column edge from the pointer (AppFrame.module.css).
       var _b = useState(false)
@@ -494,10 +571,28 @@ window.__ModuleLoader__.load({
       }, [actions])
       var onWorkspacebarStart = useCallback(function () {
         workspacebarBase.current = workspacebarWidth.current
+        workspacebarRightBase.current = rightbarWidth.current
         setDragging(true)
       }, [])
       var onWorkspacebarDrag = useCallback(function (dx) {
-        actions.setWorkspacebar(workspacebarBase.current - dx)
+        var live = colsRef.current
+        // With no rightbar track this handle is the frame-side splitter: the
+        // workspacebar grows into the centre exactly as it always has. The
+        // transfer form only applies when there is a rightbar to trade with.
+        if (live.rightbar > 0) {
+          var pair = transferRightSide(
+            viewportRef.current,
+            live.sidebar,
+            workspacebarRightBase.current,
+            workspacebarBase.current,
+            dx,
+          )
+          // One mutation: two separate actions would notify twice and re-run
+          // both persistence effects per pointer frame.
+          actions.setRightSidePair(pair.rightbar, pair.workspacebar)
+        } else {
+          actions.setWorkspacebar(workspacebarBase.current - dx)
+        }
       }, [actions])
       var productTitle = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_TITLE) || t('brand.localBuild')
       // The rendered template lets the grid solve the squeeze natively: the centre
@@ -517,13 +612,15 @@ window.__ModuleLoader__.load({
       var sidebarWidth = drawer
         ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
         : cols.sidebar
+      var sidebarAnimating = animateTracks && !dragging
       var sidebar = useMemo(function () {
         return renderSlot('sidebar', {
           collapsed: sidebarCollapsed,
           width: sidebarWidth,
           drawer: drawer,
+          animating: sidebarAnimating,
         })
-      }, [renderSlot, sidebarCollapsed, sidebarWidth, drawer])
+      }, [renderSlot, sidebarCollapsed, sidebarWidth, drawer, sidebarAnimating])
       var main = useMemo(function () {
         return h(MainPanel, { usePanelInfo: usePanelInfo, renderSlot: renderSlot })
       }, [usePanelInfo, renderSlot])
@@ -565,11 +662,10 @@ window.__ModuleLoader__.load({
           'aria-hidden': true,
           onClick: drawerOpen ? function () { actions.toggleSidebar() } : undefined,
         }),
-        h('div', {
+        h('div', Object.assign({
           className: css.sidebarCol,
           style: drawer ? { width: sidebarWidth } : undefined,
-          inert: drawer && sidebarCollapsed ? '' : undefined,
-        }, sidebar),
+        }, inertProps(drawer && sidebarCollapsed)), sidebar),
         h(CenterColumn, { inert: drawerOpen }, main),
         h(RightbarColumn, { inert: drawerOpen },
           // The rightbar seat keeps the preference solve: its occupant
@@ -595,17 +691,15 @@ window.__ModuleLoader__.load({
             preference: workspacebarPreference,
             track: layoutInfo.workspacebarTrack,
           })),
-        h('div', {
+        h('div', Object.assign({
           className: css.bottomRow,
           'data-shell-bottom': true,
-          inert: drawerOpen ? '' : undefined,
-        }, renderSlot('shell.bottom', {})),
+        }, inertProps(drawerOpen)), renderSlot('shell.bottom', {})),
         h('div', { className: css.overlayLayer, 'data-shell-overlay': true }, overlays),
-        leadingMounted && h('div', {
+        leadingMounted && h('div', Object.assign({
           className: css.leadingSeat,
           'data-shell-leading': true,
-          inert: drawerOpen ? '' : undefined,
-        }, leading),
+        }, inertProps(drawerOpen)), leading),
         /* The collapsed rail is fixed-width: no resize handle while closed. */
         !drawer && !centeredSidebar && !sidebarCollapsed && h(DragHandle, {
           side: 'sidebar',
@@ -645,17 +739,37 @@ window.__ModuleLoader__.load({
      * and keep their px preference across resizes and close. Drag writes clamp
      * to the current frame's range. Narrow sidebar toggles change only the
      * expansion override; opening a right-side region clears that override.
+     * Upstream 0.3.0 seeds the sidebar/rightbar widths from the shell's
+     * persisted `dsh.layout.widths` snapshot.
      */
-    function createLayoutStore() {
+    var LAYOUT_WIDTHS_STORAGE_KEY = 'dsh.layout.widths'
+
+    function savedWidth(saved, key) {
+      if (typeof saved !== 'object' || saved === null) return undefined
+      var width = saved[key]
+      return typeof width === 'number' && Number.isFinite(width) ? width : undefined
+    }
+
+    function restoreWidths(saved) {
+      var sidebar = savedWidth(saved, 'sidebar')
+      var rightbar = savedWidth(saved, 'rightbar')
+      return {
+        sidebar: sidebar === undefined || sidebar <= 0 ? SIDEBAR_DEFAULT : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX),
+        rightbar: rightbar === undefined ? null : Math.max(RIGHTBAR_MIN, Math.round(rightbar)),
+      }
+    }
+
+    function createLayoutStore(saved) {
+      var widths = restoreWidths(saved)
       return defineStore({
         init: function () {
           return {
             panelInfo: { activePanelId: null },
             layoutInfo: {
-              sidebar: SIDEBAR_DEFAULT,
+              sidebar: widths.sidebar,
               viewportWidth: window.innerWidth,
               narrowExpanded: false,
-              rightbar: null,
+              rightbar: widths.rightbar,
               rightbarShown: false,
               rightbarTrack: false,
               rightbarFullscreen: false,
@@ -720,6 +834,14 @@ window.__ModuleLoader__.load({
             d.layoutInfo.rightbarInstant = false
             d.layoutInfo.workspacebar = clampWidth(px, WORKSPACEBAR_MIN, Math.max(WORKSPACEBAR_MIN, d.layoutInfo.viewportWidth * WORKSPACEBAR_MAX_RATIO))
           },
+          // One commit for a two-column gesture: the middle handle moves the
+          // rightbar|workspacebar boundary without splitting into two store
+          // notifications (and two persistence passes) per drag frame.
+          setRightSidePair: function (d, rightbarPx, workspacebarPx) {
+            d.layoutInfo.rightbarInstant = false
+            d.layoutInfo.rightbar = clampWidth(rightbarPx, RIGHTBAR_MIN, Math.max(RIGHTBAR_MIN, d.layoutInfo.viewportWidth * RIGHTBAR_MAX_RATIO))
+            d.layoutInfo.workspacebar = clampWidth(workspacebarPx, WORKSPACEBAR_MIN, Math.max(WORKSPACEBAR_MIN, d.layoutInfo.viewportWidth * WORKSPACEBAR_MAX_RATIO))
+          },
           openWorkspacebar: function (d, track) {
             if (!d.layoutInfo.workspacebarShown && d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) d.layoutInfo.narrowExpanded = false
             d.layoutInfo.workspacebar = d.layoutInfo.workspacebar !== null && d.layoutInfo.workspacebar !== undefined
@@ -733,6 +855,33 @@ window.__ModuleLoader__.load({
             d.layoutInfo.workspacebarTrack = false
           },
         },
+      })
+    }
+
+    /**
+     * Persist the sidebar/rightbar width preference into the shell's
+     * snapshot store (upstream 0.3.0). The rightbar is only saved after it
+     * has actually been resized once: a freshly-opened ratio default must
+     * not overwrite a stored width it never saw. The workspacebar is
+     * deliberately absent — its preference belongs to the workspace-region
+     * plugin's own persistence (`dsh.workspace-region.v1.prefs.v2`), so the
+     * two stores never fight over one track.
+     */
+    function saveLayoutWidths(instance, target) {
+      var initial = instance.getSnapshot().layoutInfo
+      var rightbar = initial.rightbar
+      var saved = { sidebar: initial.sidebar, rightbar: initial.rightbar }
+      return instance.subscribe(function () {
+        var next = instance.getSnapshot().layoutInfo
+        var resized = rightbar !== null && next.rightbar !== rightbar
+        var widths = {
+          sidebar: next.sidebar,
+          rightbar: resized ? next.rightbar : saved.rightbar,
+        }
+        rightbar = next.rightbar
+        if (widths.sidebar === saved.sidebar && widths.rightbar === saved.rightbar) return
+        saved = widths
+        target.set(widths)
       })
     }
 
@@ -820,6 +969,7 @@ window.__ModuleLoader__.load({
       this.appliedTokens = []
       this.themeColorMeta = document.createElement('meta')
       this.themeColorMeta.name = 'theme-color'
+      this.styleObserver = undefined
     }
     ThemePresenter.prototype.apply = function (snapshot) {
       var scheme = snapshot.active.colorScheme
@@ -843,10 +993,41 @@ window.__ModuleLoader__.load({
         body.style.setProperty(name, snapshot.active.tokens[name])
         this.appliedTokens.push(name)
       }
-      this.themeColorMeta.content = getComputedStyle(body).backgroundColor
+      this.refreshThemeColor()
+    }
+    ThemePresenter.prototype.refreshThemeColor = function () {
+      this.themeColorMeta.content = getComputedStyle(document.body).backgroundColor
       if (!this.themeColorMeta.isConnected) document.head.append(this.themeColorMeta)
     }
+    // Upstream 0.3.0: <style> churn (theme swap, HMR) must recolor the native
+    // window chrome, which reads the theme-color meta; the observer watches
+    // the head for any style-node insertion, removal, or text change.
+    ThemePresenter.prototype.start = function () {
+      if (this.styleObserver !== undefined) return
+      var self = this
+      var isStyle = function (node) { return node !== null && node !== undefined && node.nodeName === 'STYLE' }
+      var hasStyle = function (list) {
+        for (var i = 0; i < list.length; i++) { if (isStyle(list[i])) return true }
+        return false
+      }
+      this.styleObserver = new MutationObserver(function (changes) {
+        for (var i = 0; i < changes.length; i++) {
+          var change = changes[i]
+          var parent = change.target.parentNode
+          if (isStyle(change.target) || (parent !== null && parent !== undefined && isStyle(parent))
+            || hasStyle(change.addedNodes) || hasStyle(change.removedNodes)) {
+            self.refreshThemeColor()
+            return
+          }
+        }
+      })
+      this.styleObserver.observe(document.head, { childList: true, subtree: true, characterData: true })
+    }
     ThemePresenter.prototype.dispose = function () {
+      if (this.styleObserver !== undefined) {
+        this.styleObserver.disconnect()
+        this.styleObserver = undefined
+      }
       document.documentElement.style.removeProperty('color-scheme')
       document.documentElement.removeAttribute(THEME_SOURCE_ATTRIBUTE)
       var body = document.body
@@ -888,9 +1069,13 @@ window.__ModuleLoader__.load({
             return function () { if (query) query.removeEventListener('change', listener) }
           },
         }
-        var handle = createLayoutStore()
+        // Upstream 0.3.0: restore the sidebar/rightbar widths from the shell's
+        // persisted snapshot, then keep writing solved widths back to it.
+        var savedWidths = storeModule.createSnapshotStore(null, { persist: { name: LAYOUT_WIDTHS_STORAGE_KEY } })
+        var handle = createLayoutStore(savedWidths.getSnapshot())
         var instance = handle.create()
         var store = Object.assign({}, handle, { create: function () { return instance } })
+        var disposeWidths = saveLayoutWidths(instance, savedWidths)
         var retainMainPanels = function () {
           instance.actions.retainMainPanels(ctx.slots.entries('main').flatMap(function (entry) {
             return entry.options.key === undefined ? [] : [entry.options.key]
@@ -899,6 +1084,13 @@ window.__ModuleLoader__.load({
         var panelInfo = {
           getSnapshot: function () { return instance.getSnapshot().panelInfo },
           subscribe: function (listener) { return instance.subscribe(listener) },
+        }
+        // Upstream 0.3.0: whether any occupant holds the sidebar seat decides
+        // the drawer mode and the collapsed rail width (the hooks injected
+        // with the root registration below).
+        var sidebarOccupied = {
+          getSnapshot: function () { return ctx.slots.entries('sidebar').length > 0 },
+          subscribe: function (listener) { return ctx.slots.subscribe('sidebar', listener) },
         }
         var layout = new LayoutController(
           instance.actions,
@@ -922,7 +1114,7 @@ window.__ModuleLoader__.load({
             'shell.leading': { kind: 'single', scope: 'root' },
           },
           store: store,
-          inject: function () { return { hooks: { foldedLandscape: foldedLandscape } } },
+          inject: function () { return { hooks: { foldedLandscape: foldedLandscape, sidebarOccupied: sidebarOccupied } } },
         }, AppFrame)
         var disposeShortcut = ctx.shortcuts.register({
           id: 'sidebar.left.toggle',
@@ -951,6 +1143,7 @@ window.__ModuleLoader__.load({
           disposePanels()
           disposeRegistration()
           disposePanelInfo()
+          disposeWidths()
           // provide()'s disposer settles asynchronously; teardown is synchronous fire-and-forget.
           void disposeService()
         }
@@ -960,6 +1153,7 @@ window.__ModuleLoader__.load({
       // state through the getter once, then event-driven only; no React path.
       ctx.effect(function () {
         var presenter = new ThemePresenter()
+        presenter.start()
         presenter.apply(ctx.theme.getTheme())
         var off = ctx.on('theme/change', function (snapshot) { presenter.apply(snapshot) })
         return function () {

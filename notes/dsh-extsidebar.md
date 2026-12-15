@@ -876,3 +876,190 @@ S6–S10（自动保存、Ctrl+F、Ctrl+Shift+F、快捷键设置、日志无新
   关闭「自动保存」，本轮结束后已恢复。
 - 终端关闭弹窗复用 `ConfirmDialog` 后再次真机验证：标题「关闭终端？」、进程提示、
   取消默认聚焦；确认后回终端空态。
+
+## 2026-12-12 中间分隔条转移式拖拽（fork 4col.3）
+
+用户反馈：右栏（第三栏）和第四栏同时打开、两栏已经占满窗口时，中间分隔条拖不动；
+以及右栏收起后第四栏会回到打开右栏前的宽度，是否要改成保留当前宽度。
+
+分析：
+
+- `computeColumns` 仍是右栏先出价、工作区栏吃余量（`forks/.../lib/client.js:72-85`）。
+  旧中间手柄只写 `setWorkspacebar()`，右栏偏好完全不动；当 `w = available - r` 时，
+  继续左拖只是把 preference 写大，求解立即夹回，手柄/边界都不动。
+- 右栏面板锚定第 3 列右缘，而第 3 列右缘随 `w` 变化；旧拖拽会把整块右栏向左平移、
+  压缩中心列，而不是调整右栏自身宽度。
+- 复语义本身是对的：`preference` 是用户意图，`width` 是约束下的瞬时解；
+  冻结可见宽度需要把解算值写回 preference，反复开关右栏会棘轮式变窄，且违反
+  `AGENTS.md` §2.1 / `DEVELOPMENT.md` §2.1「只落 preference、不落求解 width」。
+  现有的 300ms 宽度缓动已覆盖恢复过程的视觉跳变（见「第四栏宽度随轨道缓动」）。
+
+实现（`forks/dsh-client-ui-layout-4col/lib/client.js`，fork `0.2.2-rc.5.4col.3`）：
+
+- 新增 `transferRightSide(viewport, sidebar, rightbarBase, workspacebarBase, dx)`：
+  工作区栏跟手，右栏吸收差值；右栏到 300 后工作区继续占用中心列，工作区到 300 后
+  手柄停住（它同时是工作区栏左缘）；中心列保持 400 下限。
+- store 新增 `setRightSidePair(rightbarPx, workspacebarPx)`：一次 mutation 同时写两栏
+  偏好，避免每帧两次 store 通知、两轮持久化 effect。
+- `onWorkspacebarDrag` 分支：`cols.rightbar > 0` 走转移，否则保持原来的
+  `setWorkspacebar()`（无右栏时对中心列拖拽，行为不变）。
+- `DragHandle` 新增 `moved` 标记：`pointerup` 无水平位移不再调用 `onDrag(0)`，
+  避免在让位/压缩状态下只点一下手柄就把可见宽度写成偏好（例如 600 被写成 300）。
+- `computeColumns`、三轨语义、求解顺序、优先级均未改。
+
+验证：
+
+- `node --check`；临时数学矩阵（`tmp/transfer-test.mjs`）5 个视口 × 4 种侧栏状态，
+  3430 帧：两栏 ≥300、`r+w ≤ available`、中心 ≥400、求解不漂移、w 随 dx 单调、
+  左拖过右栏下限仍继续、右拖到工作区下限停住。
+- `.\tests\run-all.ps1 -WithInstallTempProfile` 6 步全过：静态 51、PII 55 文件 0 命中、
+  render-smoke 34/34、host-smoke、组合 6、隔离安装 20。
+- 真机（`--remote-debugging-port=9222`，窗口最大化 2560×1392 CSS，工作区
+  `dsh-plugin`，右栏 1152 / 第四栏 600）：
+  - 左拖 176：右栏 976、第四栏 776、中心 528 不变——两栏互换，中心不重排。
+  - 继续左拖 700：右栏 300、第四栏 1476、中心 504——右栏到下限后中心吸收。
+  - 再左拖 104：右栏 300、第四栏 1580、中心 400——两栏合计最大。
+  - 最大宽度下右拖 500：右栏 800、第四栏 1080、中心 400——分隔条在顶满时仍可用。
+  - 继续右拖 1000：第四栏 300、右栏 1580，手柄停住；再拖 200 无变化。
+  - 收起右栏：第四栏保持 1580（转移后的偏好），中心 700；重开右栏回到
+    300/1580/400，偏好未被吞。无右栏时左拖 300：第四栏 600、中心 1680，
+    右栏保持 0（原分支）。
+  - 重开为 300/1580/400（第四栏偏好仍 600）；**只点一下**中间手柄，偏好仍是 600。
+  - 收起右栏：第四栏恢复 600，逐帧采样 392.49→532.83→576.30→595.03→600，
+    `data-animating=true`，约 160ms 到终值，之后清除。
+  - 1280×822 窄窗 R3：开右栏后列宽 280/400/600/0、`canShow=false conceded=true`、
+    状态块提示可见；收起后 280/400/0/600，`canShow=true`，`diag.errors` 无新增。
+  - 证据：`tmp/evidence/drag-transfer-01-initial.png` … `-11-r3-restored.png`、
+    `drag-transfer-probe.json`、`drag-transfer-r3.json`。
+- 文档同步：fork README、`DESIGN.md`（中间手柄语义 + 常量校正）、`CHANGELOG.md`、
+  `MEMORY.md`、`NOTES.md`；`node --check` / PII 在文档改动后重跑。
+- 遗留：无。右栏宽度偏好是 layout store 的内存值，重启后回到默认比例；第四栏偏好
+  按工作区持久化，不受影响。
+- 收尾：验证窗口曾临时最大化到 2560×1392；结束后用 `restore-window.ps1`（补
+  `ShowWindow(SW_RESTORE)` 后再 `SetWindowPos`）恢复到 950,428 1942×1243 物理
+  像素。启动时实例已带 `--remote-debugging-port=9222`（前次遗留），收尾按规范
+  去掉调试端口重启；`9222` 未监听，最终截图 `tmp/evidence/final-restart.png`，
+  界面为原始状态（右栏收起、第四栏 600、页签与工作区不变）。
+
+## 2026-12-14 12 项反馈批次（分屏收拢 / 树页签锁宽 / 搜索选项与替换 / 编辑体验 / 性能 / 交互梳理）
+
+需求：用户反馈 12 项问题（fork 本轮不动，全部落在主插件 `client.js` / `index.js` + 文档）；已确认产品边界：#5 替换仅内容搜索模式（不做批量重命名），#7 `Ctrl+S` 立即保存并保持编辑态与自动保存不变。
+
+改动：
+
+1. **#1 空窗自动收拢**：`client.js` 新增 `compactPanes`，挂入 `closeInstance` / `clearPanes`；关闭页签后空窗格自动移除，剩余窗格经 `withPanes` 重新归一，收到 1 格即退出分屏。
+2. **#11 树页签锁宽**：`isTreeKey` 在 `assignPane` / `showInPanes` / `dropIntoPane` 拦截 `kind:"tree"`；`normalizeTabs` 回放时剥离历史脏 `"tree"` 槽位与空窗格；`FileTabBody` 改用 `panesVisible = split && (showContent || showSide)`，未开树侧栏时切树页签树占满整栏且保留后台分屏状态；`renderPane` 补防御占位。
+3. **#3 名称搜索正则/大小写**：搜索栏内嵌 `Aa` / `.*` 按压态按钮（复用 `prefs.search`）；`runNameSearch` 传 `case` / `regex`；`index.js` `nameMatcher` 支持大小写与正则（非法正则回 `error` 帧 `code:"bad-regex"`）；`literalRanges` 同步支持两开关。
+4. **#4 文件内查找选项**：`findTextMatches` 返回 `{at,len}` 并支持 `matchCase` / `useRegex`；`FindBar` 加 `Aa` / `.*` 开关与非法正则提示；`MarkdownViewer` DOM 查找器复用到 `findTextMatches`；`JsonlViewer` 补预览查找（HTML 沙箱 iframe 不支持文档内查找）。
+5. **#5 双端替换**：
+   - 文件内：`FindBar` 仅 `canReplace:true`（编辑态）显示可折叠替换行（替换 / 全部替换，正则展开 `$1`、字面模式不展开 `$1`），经 `finderReplaceAll` 写回草稿；
+   - 工作区（仅内容模式）：`index.js` 新增 `POST /workspace-region/fs/replace`（复用 `rg --files-with-matches`、Connection 围栏、`containedPath`、>5MB / 二进制 / `skipPaths` 跳过、保留原 CRLF、`atomicWrite`、NDJSON 流式、`res.on('close')` 适配真实 DSH 请求对象）；客户端加替换展开行 + 危险色 `ConfirmDialog` + 进度与结果提示，跳过脏页签、重载干净页签。
+6. **#7 Ctrl+S**：`SourceEditor` 按 `Ctrl/Cmd+S` 调用 `onSave({ keepEditing: true })`，保持编辑态与自动保存开关不变；同步改 `AutoSaveBar` 提示文案与 `USAGE.md`。
+7. **#8 行号槽宽度**：`.wsr-editorGutter` 去掉固定 `width:42px;overflow:hidden`，水平 padding 改 `0 8px 0 10px` 与 `.wsr-codeLines` 对齐，`.wsr-editorArea` 改 `padding:8px 12px` 对齐 `.wsr-codeText`。
+8. **#9 编辑态查找**：`TextViewer` / `MarkdownViewer` / `JsonlViewer` / `HtmlViewer` 在编辑态 actions 行于 `AutoSaveBar` 旁挂兄弟查找按钮（`AutoSaveBar` 仍零按钮，满足 `autoSaveOk`），`SourceEditor` 支持受控 `findOpen` 并挂载自动聚焦 textarea 使 `Ctrl+F` 可达。
+9. **#10 齿轮图标**：`WsrGearIcon` 由 8 根放射线改为闭合 6 齿齿轮轮廓。
+10. **#2/#6 性能**：`useWholeText` 首页快绘 + 8 项文本 LRU 缓存（保存/重载/刷新/focus/切区失效）；Host `/res/read` 按 token 缓存字节（单 ≤8MB、总 ≤32MB）；`treeStashByWorkspace` 保留最近 4 个工作区的树层级与展开态 + `loadDir` 限并发预取直接子目录（≤12、并发 3）；恢复的搜索等根层就绪再跑；`writePersisted` 单次 `JSON.stringify` 对比 + `persistTabs` 150ms 尾随节流；整栏首帧展开延后一帧跑 git/VCS；终端 `ResizeObserver` rAF 合帧 + 尺寸去重。
+11. **#12 文档与交互梳理**：`DESIGN-files-interaction.md` 增 v13、`DEVELOPMENT.md` 同步 §3.5/§3.6/§3.8/§7、`CHANGELOG.md` 补全 12 项、`tests/ACCEPTANCE.md` 增 §3.8（N1–N12）。
+
+验证：
+
+- `.\tests\run-all.ps1` 5 步全过（未触及安装路径，未加 `-WithInstallTempProfile`）：静态 51、PII 55 文件 0 命中、render-smoke 34/34 + 31 项专项（新增 `pane-compact`、`tree-pane-guard`、`find-replace`、`gear-icon`、`name-opts`）、host-smoke 全过（新增名称 `case=1`/`regex=1`/`bad-regex` 与 `/fs/replace` 原子写+CRLF+脏跳过+正则捕获+400 校验）、组合校验 6。
+- 真机复验（`--remote-debugging-port=9222`，2560×1392，工作区 `dsh-plugin` 下独立临时目录 `_wsr_verify_tmp_1214/`，收尾即删）：12/12 全过——
+  - `N10` 闭合 6 齿齿轮；
+  - `N3` 搜索栏内嵌 `Aa`/`.*`，名称搜索大小写命中 `CaseFile.txt`、正则 `^Case.*\.txt$` 命中 `CaseFile.txt`；
+  - `N2` 4500 行 `big.txt` 顺利首绘；
+  - `N4` 预览查找 `line 000[12]` 命中 `1/2`、无替换钮、非法正则显示「正则无效」；
+  - `N8` 预览行号槽 `45.1px` / 正文偏移 `45.1px` 与编辑行号槽 `45.1px` / 正文偏移 `45.1px` 完全一致；
+  - `N9` 进编辑态自动聚焦 `TEXTAREA`，`AutoSaveBar` 零按钮且旁有查找钮，直接 `Ctrl+F` 弹出 `FindBar`；
+  - `N5a` 编辑态正则替换 `item-(\d+) -> num:$1` 命中 `num:10 num:20`；
+  - `N7` `Ctrl+S` 落盘且保持编辑态、`AutoSaveBar` 仍在、`autoSave=true`；
+  - `N5b` 内容模式工作区替换弹居中红框确认框，确认后 `alpha.txt` 与 `beta.txt` 写回成功，提示「已在 2 个文件中替换 3 处」；
+  - `N11` 树侧栏关 + 2 窗分屏 → 点文件树页签 → `treeW=599 === bodyW=599`、`treeInlineWidth=""`、`splitRendered=0`、`sidePressed=null` → 点回文件页签 2 窗恢复；
+  - `N1` 2 窗关 `beta.txt` → 自动收拢 `paneCount=0`、`emptyPanes=0`、`contentW=599 === bodyW=599`；
+  - `N6` 收起/展开第四栏恢复 `600px`、`diag.errors` 无新增。
+  - 证据：`tmp/evidence/batch12-*.png`（6 张，已目视确认）与 `tmp/evidence/batch12-probe.json`。
+- 收尾：已清理临时验证脚本与工作区探针目录，退出调试实例并按原命令行（无 `--remote-debugging-port`）重启 DSH（5 进程、`debugFlags=0`）。
+
+## 2026-12-15 宿主升级 DSH Desktop 0.2.2-rc.5 → 0.3.0-rc.2 + 插件适配
+
+背景：官方发布 `dsh-v0.3.0-rc.2`（2026-12-14）。安装包只在 `download.deepseek.com`
+（GitHub release 无资产）；`resources/app-update.yml` 的 feed 目录对本机 404。
+下载官方滚动链接 `dsh-latest-windows-x64.exe`（Content-Disposition 实名
+`deepseek-harness-0.3.0-rc.2-win-x64.exe`，312,603,688 字节）到
+`tmp/downloads/dsh-upgrade/`。
+
+升级（NSIS 静默，保留安装路径）：
+
+- 记录主进程命令行（`"E:\work\dsh\DeepSeek Harness.exe"`，无参数）与窗口矩形；
+  备份旧 `app.asar` 到 `tmp/backup-asar-0.2.2-rc.5/`（209 MB，供新旧 diff）。
+- 优雅 taskkill 失败后 `/F`；静默安装 `/S /D=E:\work\dsh` 成功（exit 0），
+  registry DisplayVersion 0.3.0-rc.2，运行时 Node 24.21.0 → 24.22.3。
+- profile（`profiles/desktop`）与两个 bundle junction 升级后完好。
+
+fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
+
+- 上游 0.2.2-rc.5 → 0.3.0-rc.2 的 ui-layout diff（beautify 后 142 行）：
+  ① CSS 改为模块级 `meta.stylesheets` 声明式交付（loader/渲染端按包安装）；
+  ② `inertProps` 辅助（React 19 inert 语义）；③ DragHandle 0 位移守卫
+  （与 fork 4col.3 的守卫合流：保留 `live()` 捕获存活探针，采纳上游的
+  `moved` 早退与 pointerup 双条件）；④ `useSidebarOccupied`（`sidebar` 座位
+  无人时 drawer / `sidebarCollapsed` / `collapsedWidth` 让位）；⑤ 侧栏/右栏
+  宽度持久化 `dsh.layout.widths`（`createSnapshotStore(null,{persist})`，
+  右栏仅在真实 resize 后写回）；⑥ ThemePresenter `start()` + head 样式
+  MutationObserver + `refreshThemeColor()`；⑦ darwin 侧栏渐变改
+  `@property --dsh-sidebar-fullscreen-fill` 过渡、drawer `transform:none`。
+- 移植决策：CSS 保持经典 script 内联 `<style>` 注入（第三方包、`dsh4col-`
+  全局命名空间，隔离样式是按包 opt-in）；`productTitle` 保持 fork 的
+  locale 化标题；宽度持久化只含 sidebar/rightbar，workspacebar 偏好仍归
+  插件（两套 store 不争一条轨道）。
+- 验证：`node --check` + 临时执行桩 `tmp/fork-smoke.mjs`（factory 执行 +
+  apply 效果 + 座位/hook 断言 + saveLayoutWidths 行为矩阵：恢复 340/右栏
+  null、比例默认不落盘、resize 落盘、转移落盘）全过。
+- package.json / README / 主插件 DESIGN.md 同步版本与重基线说明。
+
+主插件适配（发现一处破坏性宿主 API 变化）：
+
+- **`ctx.connection.requestRejection` 在 0.3.0 被移除**（更名为 `admit`，
+  认证拆到新子服务 `connection.authentication`；webserver 在 authorize 阶段
+  对全部路由集中跑围栏）。真机日志实锤：所有路由 403/异常，
+  终端 chunk 加载失败。修复：路由级 fence 双代兼容——优先旧面
+  `requestRejection(req) === undefined`（0.2.x），否则
+  `isTrustedRequest(req) === true`（0.3.0；只重查信任围栏，不触
+  `connection.authentication`——插件 inject 不声明该子服务，旧宿主也不存在，
+  双向安全）。
+- 其余消费面核对：`sessions` / `sessionPersistence` / `sandboxPolicy` /
+  `webServer.register` 包均在、形状未变；`dsh-api-terminal-controller` 的
+  `webTerminals` 服务 provision 与旧版一致；`dsh-client-ui-sidebar-right`
+  仅内部改动。四栏座位/插槽 API 未变。
+- host-smoke 新增两条：0.3.0 `isTrustedRequest` 面信任放行 200 / 不信任 403。
+- `tests/verify-composition.ps1` 版本钉 0.2.2-rc.5 → 0.3.0-rc.2。
+- 文档：`README.md`、`docs/install-offline.md`、`tests/ACCEPTANCE.md`、
+  `DEVELOPMENT.md` §2.4（围栏两代说明）、`CHANGELOG.md`（Unreleased 增
+  「宿主适配」段）、`MEMORY.md`（宿主版本 / Node / 升级渠道 / fork 版本）。
+
+门禁：`run-all.ps1 -WithInstallTempProfile` 6 步全过（静态 / PII / 渲染 34
+场景 / 宿主半冒烟 + 新增围栏 2 项 / 组合 6 / 隔离安装 20）。
+
+真机复验（CDP `--remote-debugging-port=9222`，证据 `tmp/evidence/host-upgrade-*`）：
+
+- 干净启动：`diag.rev=0.9.0`、`gate.forkLayout=true`、四轨 Grid
+  `280px minmax(400px,1fr) minmax(0px,0px) minmax(0px,600px)`；diag 历史错误
+  时间戳均为升级前（当前启动零新增；`renderSlot('root')` boot-order 竞态在
+  0.2.2-rc.5 时代已存在，属宿主 RootOutlet 早渲染瞬态，UI 自恢复）。
+- R1 右栏回归：开右栏 576（比例默认）→ 拖 696；R2 关右栏 → 第四栏恢复。
+- 新宽度持久化：右栏 resize 后 `dsh.layout.widths={"sidebar":280,"rightbar":696}`
+  落盘；重开恢复 696（判别点：比例默认是 576）；右栏比例默认未污染存储。
+- 转移式拖拽（4col.3 语义）：右栏 546 + 工作区 334 → 中手柄左拖 120 →
+  426/454（总和 880 守恒）；右拖 400 → 工作区钉在 300、右栏吸收到 580；
+  0 位移点击不写偏好。
+- R3 让位：右栏 640 时工作区轨 0、`gate.conceded=true`、入口图标琥珀
+  `rgb(245,158,11)`（`data-conceded=true`）。
+- 终端页（B5）：xterm chunk 200、xterm 挂载 38 行、PTY `echo dsh-0300rc2-ok`
+  回显正常；终端实例跨 DSH 重启自动恢复。
+- 收尾：界面恢复测试前状态（侧栏 280、右栏关、工作区 600、文件页签、
+  删除 `dsh.layout.widths` 测试键、preference 经真实拖拽复原 600），
+  去掉调试端口按原参数重启，`capture-window.ps1` 取证四栏完整可用
+  （`tmp/evidence/dsh-20261215-025558.png`）。
+
+遗留：0.9.0 发版（NOTES.md 既有待办）尚未执行；fork 重基线与围栏适配
+应并入该发版。

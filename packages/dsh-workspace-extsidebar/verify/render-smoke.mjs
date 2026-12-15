@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, FindBar, WsrGearIcon }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -2038,6 +2038,295 @@ try {
   console.log(`FAIL  confirm dialogs :: ${error && error.message}`);
 }
 
+/* ---- 2026-12 feedback batch: pane auto-compact, tree guard, find/replace, gear, name opts ---- */
+
+let paneCompactOk = false;
+try {
+  // Closing a tab in a 2-pane split removes its empty pane and exits split.
+  const two = {
+    ...internals.normalizeTabs(null),
+    instances: [
+      { key: "file:a.ts", type: "file", kind: "file", path: "a.ts", name: "a.ts" },
+      { key: "file:b.ts", type: "file", kind: "file", path: "b.ts", name: "b.ts" },
+    ],
+    active: { file: "file:a.ts", changes: null, git: null, tasks: null, terminal: null },
+    panes: ["file:a.ts", "file:b.ts"],
+    paneCols: [0.4, 0.6],
+    activePane: 1,
+  };
+  const afterOne = internals.closeInstance(two, "file:a.ts");
+  if (afterOne.panes.length !== 1 || afterOne.panes[0] !== "file:b.ts") {
+    throw new Error(`2->1 compact failed: ${JSON.stringify(afterOne.panes)}`);
+  }
+  // 3-pane split closing middle pane leaves 2 panes with renormalized ratios.
+  const three = {
+    ...two,
+    instances: [
+      ...two.instances,
+      { key: "file:c.ts", type: "file", kind: "file", path: "c.ts", name: "c.ts" },
+    ],
+    panes: ["file:a.ts", "file:b.ts", "file:c.ts"],
+    paneCols: [0.25, 0.5, 0.25],
+    activePane: 2,
+  };
+  const afterMid = internals.closeInstance(three, "file:b.ts");
+  if (afterMid.panes.length !== 2 || afterMid.panes[0] !== "file:a.ts" || afterMid.panes[1] !== "file:c.ts") {
+    throw new Error(`3->2 compact failed: ${JSON.stringify(afterMid.panes)}`);
+  }
+  const sum = afterMid.paneCols.reduce((a, b) => a + b, 0);
+  if (Math.abs(sum - 1) > 1e-6) throw new Error(`paneCols did not renormalize: ${JSON.stringify(afterMid.paneCols)}`);
+  // Clearing all panes leaves a single [null] (no split).
+  const cleared = internals.clearPanes(two, ["file:a.ts", "file:b.ts"]);
+  if (cleared.panes.length !== 1 || cleared.panes[0] !== null) {
+    throw new Error(`clear all left split: ${JSON.stringify(cleared.panes)}`);
+  }
+  paneCompactOk = true;
+  console.log("PASS  closing tabs auto-compacts empty split panes and renormalizes remaining widths");
+} catch (error) {
+  console.log(`FAIL  pane compact :: ${error && error.message}`);
+}
+
+let treePaneGuardOk = false;
+try {
+  // The tree tab must never enter a content pane (showInPanes / focusPaneWithKey / dropIntoPane / normalizeTabs).
+  const withTree = {
+    ...internals.normalizeTabs(null),
+    instances: [
+      { key: "tree", type: "file", kind: "tree", path: "", name: "文件树" },
+      { key: "file:a.ts", type: "file", kind: "file", path: "a.ts", name: "a.ts" },
+      { key: "file:b.ts", type: "file", kind: "file", path: "b.ts", name: "b.ts" },
+    ],
+    active: { file: "file:a.ts", changes: null, git: null, tasks: null, terminal: null },
+    layout: "stacked",
+    panes: ["file:a.ts", "file:b.ts"],
+    paneCols: [0.5, 0.5],
+    activePane: 0,
+  };
+  const afterShow = internals.showInPanes(withTree, "tree");
+  if (afterShow.panes.includes("tree")) throw new Error("showInPanes put tree into a pane");
+  const afterFocus = internals.focusPaneWithKey(withTree, "tree");
+  if (afterFocus.panes.includes("tree")) throw new Error("focusPaneWithKey put tree into a pane");
+  const afterDrop = internals.dropIntoPane(withTree, 0, "tree");
+  if (afterDrop.panes.includes("tree")) throw new Error("dropIntoPane put tree into a pane");
+  const migrated = internals.normalizeTabs({ ...withTree, panes: ["tree", "file:b.ts"] });
+  if (migrated.panes.includes("tree") || migrated.panes.length !== 1 || migrated.panes[0] !== "file:b.ts") {
+    throw new Error(`normalizeTabs did not strip legacy tree pane: ${JSON.stringify(migrated.panes)}`);
+  }
+  // Rendering split + layout:"stacked" + active:"tree" shows full-width tree (no SplitPanes, no locked width).
+  base(undefined, {
+    layout: "stacked",
+    instances: withTree.instances,
+    active: { file: "tree", changes: null, git: null, tasks: null, terminal: null },
+    panes: ["file:a.ts", "file:b.ts"],
+    paneCols: [0.5, 0.5],
+    activePane: 0,
+  });
+  const names = render();
+  if (names.includes("SplitPanes")) {
+    throw new Error("SplitPanes rendered beside the tree tab while layout=stacked");
+  }
+  if (!names.includes("FileTree")) {
+    throw new Error("FileTree did not render when tree tab is active");
+  }
+  // Inspect the DOM node for .wsr-filetreePane via a tiny element tree capture:
+  // in stacked mode it must stay visible and carry NO inline fixed width.
+  const treePanes = [];
+  (function findElements(el, depth) {
+    if (el === null || el === undefined || typeof el !== "object" || depth > 40) return;
+    if (Array.isArray(el)) { el.forEach((c) => findElements(c, depth + 1)); return; }
+    if (typeof el.type === "function") {
+      hookIndex = 0;
+      hookPath = `tp::${el.type.name || "fn"}::${depth}`;
+      const out = el.type.prototype && typeof el.type.prototype.render === "function"
+        ? new el.type(el.props || {}).render()
+        : el.type(el.props || {});
+      findElements(out, depth + 1);
+      return;
+    }
+    if (el.props && el.props.className === "wsr-filetreePane") treePanes.push(el);
+    if (el.props && el.props.children) findElements(el.props.children, depth + 1);
+  })({ type: rootComponent, props: ROOT_PROPS }, 0);
+  if (treePanes.length !== 1) throw new Error(`expected 1 filetreePane, got ${treePanes.length}`);
+  if (treePanes[0].props["data-hidden"] === true) throw new Error("tree pane was hidden while active tab is tree");
+  if (treePanes[0].props.style !== undefined) throw new Error(`tree pane width locked in stacked mode: ${JSON.stringify(treePanes[0].props.style)}`);
+  treePaneGuardOk = true;
+  console.log("PASS  split mode + tree toggle OFF + tree tab renders full-width tree without locking width");
+} catch (error) {
+  console.log(`FAIL  tree pane guard :: ${error && error.message}`);
+}
+
+let findReplaceOk = false;
+try {
+  // Case sensitivity and regex in findTextMatches
+  const text = "Foo foo f00 FOO";
+  const insens = internals.findTextMatches(text, "foo", { matchCase: false, useRegex: false });
+  if (insens.length !== 3) throw new Error(`case-insensitive expected 3, got ${insens.length}`);
+  const sens = internals.findTextMatches(text, "foo", { matchCase: true, useRegex: false });
+  if (sens.length !== 1 || sens[0].at !== 4 || sens[0].len !== 3) throw new Error(`case-sensitive mismatch: ${JSON.stringify(sens)}`);
+  const rx = internals.findTextMatches(text, "f[0o]{2}", { matchCase: false, useRegex: true });
+  if (rx.length !== 4) throw new Error(`regex expected 4, got ${rx.length}`);
+  const badRx = internals.findTextMatches(text, "[unclosed", { matchCase: false, useRegex: true });
+  if (badRx.length !== 0) throw new Error("invalid regex did not return []");
+  // Literal replace (case-insensitive) must NOT expand $&/$1; regex replace MUST expand $1.
+  const litOut = internals.finderReplaceAll("Foo and foo", "foo", "$1", false, false);
+  if (litOut !== "$1 and $1") throw new Error(`literal replace wrong: ${litOut}`);
+  const rxOut = internals.finderReplaceAll("a1 b2", "([a-z])(\\d)", "$2$1", false, true);
+  if (rxOut !== "1a 2b") throw new Error(`regex replace wrong: ${rxOut}`);
+  // FindBar renders Aa / .* buttons; replace toggle only when canReplace:true.
+  hookIndex = 0;
+  hookPath = "findbar-preview";
+  const previewBar = JSON.stringify(
+    internals.FindBar({
+      t: (k) => k,
+      value: "foo",
+      onChange: NOOP,
+      count: 2,
+      index: 0,
+      matchCase: false,
+      onToggleMatchCase: NOOP,
+      useRegex: false,
+      onToggleRegex: NOOP,
+      onNext: NOOP,
+      onPrev: NOOP,
+      onClose: NOOP,
+      canReplace: false,
+    }),
+  );
+  if (!previewBar.includes('"Aa"') || !previewBar.includes('".*"')) {
+    throw new Error("FindBar missing Aa or .* toggle buttons");
+  }
+  if (previewBar.includes("aria-expanded")) {
+    throw new Error("read-only FindBar exposed replace toggle");
+  }
+  hookIndex = 0;
+  hookPath = "findbar-edit";
+  const editBarTree = internals.FindBar({
+    t: (k) => k,
+    value: "foo",
+    onChange: NOOP,
+    count: 2,
+    index: 0,
+    matchCase: true,
+    onToggleMatchCase: NOOP,
+    useRegex: true,
+    onToggleRegex: NOOP,
+    onNext: NOOP,
+    onPrev: NOOP,
+    onClose: NOOP,
+    canReplace: true,
+    replaceValue: "bar",
+    onReplaceChange: NOOP,
+    onReplaceOne: NOOP,
+    onReplaceAll: NOOP,
+  });
+  const editBarJson = JSON.stringify(editBarTree);
+  if (!editBarJson.includes('"aria-expanded":false')) {
+    throw new Error("edit-mode FindBar missing replace toggle");
+  }
+  // Clicking the replace toggle expands the replace row with Replace / Replace all.
+  const toggleBtn = editBarTree.props.children[0].props.children[0];
+  toggleBtn.props.onClick();
+  hookIndex = 0;
+  hookPath = "findbar-edit";
+  const expandedJson = JSON.stringify(
+    internals.FindBar({
+      t: (k) => k,
+      value: "foo",
+      onChange: NOOP,
+      count: 2,
+      index: 0,
+      matchCase: true,
+      onToggleMatchCase: NOOP,
+      useRegex: true,
+      onToggleRegex: NOOP,
+      onNext: NOOP,
+      onPrev: NOOP,
+      onClose: NOOP,
+      canReplace: true,
+      replaceValue: "bar",
+      onReplaceChange: NOOP,
+      onReplaceOne: NOOP,
+      onReplaceAll: NOOP,
+    }),
+  );
+  if (!expandedJson.includes("wsr-replaceInput") || !expandedJson.includes("全部替换")) {
+    throw new Error("expanding replace toggle did not render replace row");
+  }
+  // AutoSaveBar hint reflects Ctrl+S staying in edit mode (not leaving editor).
+  const autoSaveJson = JSON.stringify(internals.AutoSaveBar({ t: (k) => k }));
+  if (autoSaveJson.includes("退出编辑") || autoSaveJson.includes("leave the editor")) {
+    throw new Error("AutoSaveBar hint still says Ctrl+S leaves editor");
+  }
+  findReplaceOk = true;
+  console.log("PASS  in-file finder supports case/regex/replace and edit-only replace row");
+} catch (error) {
+  console.log(`FAIL  find/replace :: ${error && error.message}`);
+}
+
+let gearIconOk = false;
+try {
+  const gearJson = JSON.stringify(internals.WsrGearIcon({ size: 13 }));
+  if (!gearJson.includes('Z"') || gearJson.includes("M8 1.4v1.8")) {
+    throw new Error("WsrGearIcon is not a closed cog path");
+  }
+  gearIconOk = true;
+  console.log("PASS  settings icon renders a closed gear path");
+} catch (error) {
+  console.log(`FAIL  gear icon :: ${error && error.message}`);
+}
+
+let nameSearchOptsOk = false;
+try {
+  const savedFetch = globalThis.fetch;
+  let capturedUrl = "";
+  globalThis.fetch = async (url) => {
+    capturedUrl = String(url);
+    return {
+      ok: true,
+      body: {
+        getReader() {
+          let sent = false;
+          return {
+            async read() {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: new TextEncoder().encode('{"type":"done","total":0,"truncated":false}\n') };
+            },
+            async cancel() {},
+          };
+        },
+      },
+    };
+  };
+  try {
+    base();
+    const state = { query: "Foo.*\\.ts", mode: "name" };
+    await internals.runNameSearch({
+      carrier: "sess-1",
+      term: "Foo.*\\.ts",
+      requestId: 1,
+      controller: new AbortController(),
+      workspaceId: "ws1",
+      prefs: { caseSensitive: true, regex: true, includeHidden: false, respectGitignore: true },
+      patchSearch: (patch) => Object.assign(state, patch),
+      isCurrent: () => true,
+    });
+    if (!capturedUrl.includes("case=1") || !capturedUrl.includes("regex=1")) {
+      throw new Error(`name search URL missing case/regex params: ${capturedUrl}`);
+    }
+    const ranges = internals.literalRanges("FooBar.ts", "Foo.*\\.ts", { matchCase: true, useRegex: true });
+    if (ranges.length !== 1 || ranges[0][0] !== 0 || ranges[0][1] !== 9) {
+      throw new Error(`literalRanges regex mismatch: ${JSON.stringify(ranges)}`);
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+  nameSearchOptsOk = true;
+  console.log("PASS  name search forwards case/regex toggles and highlights accordingly");
+} catch (error) {
+  console.log(`FAIL  name search options :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -2065,7 +2354,12 @@ const total =
   (tortoiseTabOk ? 1 : 0) +
   (tortoiseNestedOk ? 1 : 0) +
   (terminalCloseOk ? 1 : 0) +
-  (confirmDialogsOk ? 1 : 0);
-const expected = scenarios.length + 26;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}`);
+  (confirmDialogsOk ? 1 : 0) +
+  (paneCompactOk ? 1 : 0) +
+  (treePaneGuardOk ? 1 : 0) +
+  (findReplaceOk ? 1 : 0) +
+  (gearIconOk ? 1 : 0) +
+  (nameSearchOptsOk ? 1 : 0);
+const expected = scenarios.length + 31;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

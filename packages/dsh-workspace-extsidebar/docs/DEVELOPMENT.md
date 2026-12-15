@@ -93,7 +93,11 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - 路由：`GET/HEAD /workspace-region/bundle/<name>`，`<name>` 仅
   `markdown.js` / `mermaid.min.js` / `xterm.js` / `addon-fit.js` / `xterm.css`
   白名单；`index.js` 注入 `connection` + `webServer`，
-  fence 用 `ctx.connection.requestRejection(req) === undefined`。
+  fence 兼容宿主两代围栏：0.2.x 用
+`ctx.connection.requestRejection(req) === undefined`；0.3.0 起改用
+`ctx.connection.isTrustedRequest(req) === true`（admit 重命名 + 认证移入
+`connection.authentication` 子服务；宿主 webserver 现已在 authorize 阶段
+集中跑同一围栏，路由级检查保留作纵深防御）。
 - 缓存：响应 `cache-control: no-cache` + ETag（sha1 前 12 位，按 mtime/size 记忆），
   支持 `If-None-Match` → 304。内容类型按扩展名：`.css` → `text/css`，其余 JS。
 - 客户端：`loadChunk(name, read)` 注入 `<script>` 一次并缓存 promise；
@@ -117,7 +121,7 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 
 - 路由：`POST /workspace-region/fs/<method>`，`<method>` ∈ `createFile`/`mkdir`/
   `rename`/`remove`；body `{sessionId, path, name?, content?}`。
-- 围栏：同 chunk 路由（Connection `requestRejection`）。
+- 围栏：同 chunk 路由（Connection `requestRejection`/0.3.0 `isTrustedRequest`）。
 - **包含检查**：目标经 `resolve` 后必须落在载体会话工作区根内（`relative` 非 `..`
   前缀）；空 `path` = 工作区根（createFile/mkdir 的父目录）。越界 403
   `outside-workspace`。写用 `node:fs` 直写 + 原子 temp/rename。
@@ -166,7 +170,7 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 
 ### 2.8 TortoiseSVN / TortoiseGit 右键指令（vcs 路由）
 
-- 路由前缀：`/workspace-region/vcs`（Connection `requestRejection` 围栏，与其它路由一致）。
+- 路由前缀：`/workspace-region/vcs`（Connection 围栏，与其它路由一致）。
 - `GET /vcs/tools`：探测本机是否安装 Windows 外壳客户端。
   - 探测顺序：注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（含 `WOW6432Node`）的
     `ProcPath` / `Directory` → `%ProgramFiles%` / `%ProgramFiles(x86)%` 下
@@ -369,8 +373,13 @@ AbortController，卸载时取消。
   此时内容区为空。任何 `active.kind === "tree" → return` 的守卫都会让拖动失效
   （旧代码有这道守卫）。`onDragOver` 必须 `preventDefault()`，否则浏览器拒绝投放。
   首次分屏宽度用 `evenRatios(count)` **自动均分**。
-- **关闭窗格**：`removePane` 移除该窗格并从数组去掉一格，剩余宽度重新归一；
-  关到只剩一个窗格时自动不再分屏（页签本身不关，仍在页签条里）。
+- **关闭窗格 / 关闭页签收拢**：`removePane` 移除该窗格并重新归一剩余宽度；
+  `closeInstance` / `clearPanes` 在清空对应槽位后调用 `compactPanes`，自动移除所有
+  空窗格并让剩余窗格按比例填补（关到 1 格即退出分屏，不再残留空窗占位）。
+- **树页签永不进内容窗格**：`isTreeKey` 守卫在 `assignPane` / `showInPanes` /
+  `dropIntoPane` 中拦截 `kind:"tree"` 实例；`normalizeTabs` 回放持久化数据时同步
+  剥离历史脏 `"tree"` 槽位与空窗格。body 渲染用 `panesVisible = split && (showContent || showSide)`：
+  未开树侧栏（`stacked`）切到树页签时树占满整栏、分屏暂隐但状态保留，切回文件页签即恢复。
 - **树与分屏相互独立**：`tabs.layout` 只表示文件树侧栏显隐（`side` 显示 / `stacked`
   隐藏），`tabs.panes.length` 只表示内容窗格数。创建、增长、收缩、关闭分屏都不得
   改写 `layout`；反过来，树开关也不得清空 / 收拢 `panes`。分屏与树同屏时树在左侧，
@@ -391,17 +400,25 @@ AbortController，卸载时取消。
   `filterActive` 为真时漏斗按钮高亮。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`，
   可保存 / 应用 / 删除；名字重复时覆盖，空名拒绝。
-- **名称搜索（无总量上限 + 空目录）**：客户端请求
-  `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，Host 用
+- **名称搜索（无总量上限 + 空目录 + 大小写/正则）**：客户端请求
+  `GET /workspace-region/res/names?sessionId&q&case&regex&hidden&gitignore`，Host 用
   `rg --files` 列出可见文件（`respectGitignore` / `includeHidden` 语义与宿主搜索
-  一致），再按广度优先遍历目录补上目录命中与空目录。结果以 NDJSON `batch` 帧
-  流式回传：每 256 条或 120ms flush 一次，客户端按到达顺序追加，不在客户端或
-  Host 做总量截断。目录只忽略“其文件全部被 ignore/hidden 排除”的子树
-  （`--no-ignore --hidden` 的目录集合减去可见集合），其余目录（含空目录）都会
-  参与匹配；符号链接/目录联接不跟随（与宿主搜索一致），VCS 元数据始终排除。
-  `done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated` 恒为 false。
-  持久化时只有「已完成且 ≤2000 条」的名称结果写入 `matches`；更大的结果集只保留
-  查询，重载后由挂载 effect 重新搜索，避免无上限结果撑爆 localStorage。
+  一致），再按广度优先遍历目录补上目录命中与空目录。`nameMatcher` 支持 `case=1` 与
+  `regex=1`（非法正则回 `error` 帧 `code:"bad-regex"`），客户端 `literalRanges` 同步
+  按两开关高亮。结果以 NDJSON `batch` 帧流式回传：每 256 条或 120ms flush 一次，
+  客户端按到达顺序追加，不在客户端或 Host 做总量截断。目录只忽略“其文件全部被
+  ignore/hidden 排除”的子树（`--no-ignore --hidden` 的目录集合减去可见集合），其余
+  目录（含空目录）都会参与匹配；符号链接/目录联接不跟随（与宿主搜索一致），VCS
+  元数据始终排除。`done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated`
+  恒为 false。持久化时只有「已完成且 ≤2000 条」的名称结果写入 `matches`；更大的
+  结果集只保留查询，重载后由挂载 effect 重新搜索（且延后到树根层就绪后启动，避免
+  工作区切换瞬间与首屏 `files.list` 争抢资源）。
+- **工作区替换（内容模式）**：`POST /workspace-region/fs/replace` 复用内容搜索参数与
+  `searchGlobArgs`、硬跳过目录、Connection 围栏与 `containedPath` 包含检查；通过
+  `rg --files-with-matches` 定位候选文件，逐文件检查大小（>5 MiB 跳过）、二进制
+  （含 NUL 跳过）、`skipPaths`（客户端传入有脏编辑的页签路径跳过），保留原 CRLF 换
+  行并用 `atomicWrite` 落盘，NDJSON 流式返回 `replaced` / `skip` / `error` / `done`。
+  客户端仅在内容搜索模式展示替换行，触发前经居中危险 `ConfirmDialog` 确认。
 - **内容搜索**：仍由宿主用打包的 ripgrep 流式输出 NDJSON
   （`GET /workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`（120ms）
   分批提交，结果是「逐渐列出」而不是一次大绘制；每个文件最多保留
@@ -427,11 +444,26 @@ AbortController，卸载时取消。
 | Markdown 目录 | `prefs.mdToc` |
 | 长行折行 | `prefs.wrapLines`：开 = 视觉折行（逻辑仍是一行），关 = 底部横向滚动条 |
 
-### 3.8 编辑态跨页签保持
+### 3.8 编辑态、保存与性能缓存
 
-`useFileEditor` 的重置 effect 依赖 **`[path, sessionId, key]`**，即只在该文件本身变化时
-重置。切到别的页签再回来**不会**把 markdown 打回预览模式。
-另外编辑器在 `phase !== "ready"` 时不渲染 textarea，避免自动保存把空文档写回磁盘。
+- **编辑态跨页签保持**：`useFileEditor` 的重置 effect 依赖 **`[path, sessionId, key]`**，
+  只在该文件本身变化时重置。切到别的页签再回来不会把 markdown 打回预览模式。
+  编辑器在 `phase !== "ready"` 时不渲染 textarea，避免自动保存把空文档写回磁盘。
+- **Ctrl+S 与查找**：编辑态按 `Ctrl/Cmd+S` 调用 `save({ keepEditing: true })`，立即
+  落盘且**保持编辑态、不动自动保存开关**；手动模式工具栏「保存」仍返回预览。进入
+  编辑态自动聚焦 textarea，且头行常驻查找按钮（挂在 `AutoSaveBar` 之外的兄弟位，
+  保持 `AutoSaveBar` 纯状态约束），解决自动保存/编辑态无法打开 `FindBar` 的问题。
+  预览与编辑的行号槽统一为自适应宽度与一致内边距。
+- **加载与切换性能**：
+  - `useWholeText` 首页快绘（首 2000 行返回即渲染，后续页在后台补全）+ 模块级 8 项
+    文本 LRU 缓存（保存/重载/刷新/focus/切工作区失效）；
+  - Host `/res/read` 按 token 缓存字节（单文件 ≤8 MB、总 LRU ≤32 MB，mtime/size 变
+    化失效），分页读取内存切片；
+  - `treeStashByWorkspace` 按工作区保留最近 4 个工作区的树 `levels` 与 `expanded`
+    （A→B→A 秒开），每次 `loadDir` 完成后限并发（3）预取直接子目录（≤12 个）；
+  - `writePersisted` 单次 `JSON.stringify` 对比原文，`persistTabs` 对连续拖拽做
+    150ms 尾随节流；整栏首次展开延后一帧跑 git/VCS 探测；终端 `ResizeObserver`
+    rAF 合帧 + 尺寸去重。
 
 ## 4. 扩展点（给后续批次）
 
@@ -531,7 +563,7 @@ $ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
 |---|---|---|
 | 第四栏整片空白（无报错弹窗） | 渲染期抛错：TDZ / 未声明标识符 / 自检误判 | 先跑 `verify/render-smoke.mjs`；`node --check` 通过不代表能渲染 |
 | 拖页签进内容区只切换页签、不分屏 | ① 空内容区被 `active.kind==="tree"` 守卫挡住 ② 落单窗格走了 `assignPane` 只替换 | 用 `dropIntoPane`；`onDragOver` 必须 `preventDefault()`；删掉树守卫 |
-| 分屏窗格全空 | `tabs.panes` 存了对象而非 key 字符串 | 窗格元素必须是实例 key（树是 `"tree"`） |
+| 分屏窗格全空 | `tabs.panes` 存了对象而非 key 字符串 | 窗格元素必须是文件实例 key 字符串（树页签 `"tree"` 不得进窗格） |
 | 栏内提示「四栏布局 fork 未加载」 | `forkPresent` 是模块级标志，只在座位回调里置真；模块热重载后回调不再触发 → 永远为假 | 渲染**不得**依赖它（组件能渲染就证明座位在）；绑定期用 `forkLayoutPresent(ctx)` 探测 `layout.openWorkspacebar` |
 | `React error #310` 出现在 `useSource` | 热替换后组件钩子数量变了（HMR 典型症状），不是逻辑错 | 完整重启 DSH 后复测；确认客户端版本号已更新 |
 | 开关无响应、footer 行消失、设置开关「活动但无效」 | 自检误报 `broken` | 拥有权断言放第二趟（`checkIntegrity(ctx,{assertOwnership:true})`） |
@@ -547,3 +579,7 @@ $ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
 | 切工作区后旧目录出现 | 慢请求串区 | 落地前比对 `region.workspaceId` |
 | 空文件显示一行空行号 | 用 `text.split` 判空 | 用 host 的 `page.lines === 0` |
 | 实例激活丢失 | `active` 悬空 key | `normalizeTabs` 对账 instances 与 active |
+| 关页签后留「空窗格」占位 | `closeInstance`/`clearPanes` 只清 `null` 不缩长度 | 调用 `compactPanes` 移除空槽并按比例重算剩余窗格 |
+| 分屏且未开树侧栏时切到树页签，树被锁死在 50% 宽 | 点树 chip 把 `"tree"` 写入了 `panes`，且 `contentPane` 只判 `split` | `isTreeKey` 禁止树进窗格，`panesVisible = split && (showContent || showSide)`，`normalizeTabs` 剥离旧 `"tree"` 槽 |
+| 自动保存/编辑态下按 `Ctrl+F` 无响应或没入口 | `AutoSaveBar` 无按钮，且点「编辑」后焦点掉到 `<body>` 触发焦点门禁 | 头行挂兄弟查找按钮（`AutoSaveBar` 之外），`SourceEditor` 挂载自动聚焦 textarea 并接管受控 `findOpen` |
+| 自动保存下按 `Ctrl+S` 退回预览 | `SourceEditor` 调 `onSave()` 未传 `keepEditing` | 改为 `onSave({ keepEditing: true })`，保持编辑态与自动保存开关 |
