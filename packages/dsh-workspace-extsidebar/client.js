@@ -2613,8 +2613,12 @@ window.__ModuleLoader__.load({
      * Styles                                                                *
      * ------------------------------------------------------------------ */
 
+    // The sheet is 100% static; caching it keeps the join off every render of
+    // the panel / status page (and off every drag-frame width re-render).
+    let regionStyleCache = null;
     function regionStyle() {
-      return [
+      if (regionStyleCache !== null) return regionStyleCache;
+      regionStyleCache = [
         ".wsr-panel{position:absolute;top:0;bottom:0;right:0;display:flex;flex-direction:column;min-height:0;box-sizing:border-box;border-left:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base)}",
         ".wsr-header{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;height:34px;box-sizing:border-box;padding:0 6px 0 14px;border-bottom:.5px solid var(--dsw-alias-border-l2);overflow:hidden;flex:none}",
         ".wsr-headerBtn{flex:none}",
@@ -2975,7 +2979,24 @@ window.__ModuleLoader__.load({
         ".wsr-overlayTitleIcon{display:flex;flex:none;color:var(--dsw-alias-state-danger,#dc2626)}",
         ".wsr-overlayText{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);margin:4px 0 10px}",
         ".wsr-srOnly{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}",
+        // Open/close presentation: the occupant mounts fresh on every gate flip,
+        // so the fork's width transition (which needs a previous computed value)
+        // cannot play and the panel would pop in at full width while only the
+        // grid track eases. Slide the panel instead, with the SAME duration and
+        // easing tokens as the track: the panel is anchored to the frame's right
+        // edge, so a translateX from 100% keeps its left edge exactly on the
+        // track's left edge for the whole animation (open and close alike).
+        // `transition:none` suppresses the fork's width rule so the two never
+        // double-move; the classes are added only on animated gate flips (the
+        // render-phase check needs a real fork frame, so headless harnesses and
+        // non-animated paths never see them).
+        "@keyframes wsrPanelIn{from{transform:translateX(100%)}to{transform:translateX(0)}}",
+        "@keyframes wsrPanelOut{from{transform:translateX(0)}to{transform:translateX(100%)}}",
+        ".wsr-panel.wsr-panelEnter{animation:wsrPanelIn var(--ds-transition-duration-slow,280ms) var(--ds-ease-in-out,cubic-bezier(.4,0,.2,1)) both;transition:none!important;will-change:transform}",
+        ".wsr-panel.wsr-panelExit{animation:wsrPanelOut var(--ds-transition-duration-slow,280ms) var(--ds-ease-in-out,cubic-bezier(.4,0,.2,1)) both;transition:none!important;will-change:transform;pointer-events:none}",
+        "@media (prefers-reduced-motion:reduce){.wsr-panel.wsr-panelEnter,.wsr-panel.wsr-panelExit{animation:none;transition:none}}",
       ].join("\n");
+      return regionStyleCache;
     }
 
     /* ------------------------------------------------------------------ *
@@ -11589,6 +11610,34 @@ window.__ModuleLoader__.load({
     }
 
     /** The registered occupant: boundary + column. */
+    /**
+     * Duration of the host's slow transition token (the one the fork uses for
+     * its track easing) in milliseconds, clamped for timer use. Falls back to
+     * 280 when the frame or the computed style is unavailable (headless runs).
+     */
+    function animatedDurationMs() {
+      let raw = null;
+      try {
+        if (
+          typeof document !== "undefined" &&
+          typeof document.querySelector === "function" &&
+          typeof window !== "undefined" &&
+          typeof window.getComputedStyle === "function"
+        ) {
+          const frame = document.querySelector(".dsh4col-frame");
+          if (frame !== null) raw = window.getComputedStyle(frame).getPropertyValue("--ds-transition-duration-slow");
+        }
+      } catch (_unavailable) {
+        raw = null;
+      }
+      let ms = 280;
+      if (typeof raw === "string") {
+        const parsed = Number.parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed > 0) ms = raw.trim().endsWith("ms") ? parsed : parsed * 1000;
+      }
+      return Math.min(Math.max(ms, 120), 700);
+    }
+
     function WorkspaceBarShell(props) {
       return h(RegionBoundary, props, h(WorkspaceBarRoot, props));
     }
@@ -11661,7 +11710,12 @@ window.__ModuleLoader__.load({
           }
           reloadGit(props.ctx, carrier);
         };
-        if (vcsBootKeyRef.current === undefined) {
+        if (presenceRef.current.animatedOpen === true) {
+          // Animated open (including the re-open case): the git/vcs child
+          // processes and their subscriber re-renders must not compete with
+          // the slide-in frames. Non-animated opens keep the legacy timing.
+          timer = window.setTimeout(boot, animatedDurationMs() + 50);
+        } else if (vcsBootKeyRef.current === undefined) {
           timer = window.setTimeout(boot, 0);
         } else {
           boot();
@@ -11712,6 +11766,160 @@ window.__ModuleLoader__.load({
         carrier,
       ]);
 
+      /* ---------------------------------------------------------------- *
+       * Open/close presentation                                            *
+       *                                                                    *
+       * The occupant mounts fresh on every gate flip, so the fork's width  *
+       * transition (fork CSS needs a previously computed value) cannot     *
+       * play: the panel pops in at full width while only the grid track    *
+       * eases, and on close the content vanishes instantly. When a gate    *
+       * flip mirrors an ANIMATED track toggle — viewport unchanged and a   *
+       * real fork frame present, mirroring the fork's data-animating rule  *
+       * — the panel rides the track instead: `wsr-panelEnter` slides it    *
+       * in on open (with the heavy body staged a couple of frames later), *
+       * and on close a short-lived ghost keeps the panel mounted for the   *
+       * slide-out before the steady null. Everything is props-derived and  *
+       * guarded by a real-DOM probe, so headless harnesses (stubbed        *
+       * document without querySelector) keep the exact legacy behavior.    *
+       * ---------------------------------------------------------------- */
+      const [bodyReady, setBodyReady] = useState(true);
+      const [enterAnim, setEnterAnim] = useState(false);
+      const [closeGhost, setCloseGhost] = useState(null); // { width } while sliding out
+      const frameElRef = useRef(null);
+      const presenceRef = useRef({
+        gate: null,
+        viewport: undefined,
+        workspaceId: undefined,
+        width: 0,
+        animatedOpen: false,
+      });
+      const gateOpen = region.shown === true && props.canShow === true;
+      const viewportWidth = typeof props.viewportWidth === "number" ? props.viewportWidth : undefined;
+      // One guarded DOM probe per render; the ref caches the frame for effects.
+      let presenceFrame = null;
+      try {
+        if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+          presenceFrame = document.querySelector(".dsh4col-frame");
+        }
+      } catch (_noDom) {
+        presenceFrame = null;
+      }
+      if (presenceFrame !== null) frameElRef.current = presenceFrame;
+      // Track the last non-zero solved width for the ghost (on a conceded or
+      // closing render the solve already reports 0).
+      if (gateOpen === true && typeof props.width === "number" && props.width > 0) {
+        presenceRef.current.width = props.width;
+      }
+      // Render-phase transition detection (the official "adjust state when
+      // props change" pattern): setting state here re-renders in the SAME
+      // commit, so a closing panel reconciles into the ghost instead of
+      // unmounting, and an opening panel is committed with its enter class
+      // already applied (no first-paint flash).
+      const presence = presenceRef.current;
+      if (
+        presence.gate !== gateOpen ||
+        presence.viewport !== viewportWidth ||
+        presence.workspaceId !== region.workspaceId
+      ) {
+        const viewportStable = presence.viewport === viewportWidth;
+        const framePresent = frameElRef.current !== null;
+        // The fork's media query neutralizes its own transitions under
+        // reduced motion; skip the presentation here too, so a close stays an
+        // instant null instead of a ghost that animates nothing but still
+        // lingers for one timer tick.
+        let motionOk = true;
+        try {
+          if (typeof window.matchMedia === "function") {
+            motionOk = window.matchMedia("(prefers-reduced-motion: reduce)").matches !== true;
+          }
+        } catch (_unavailable) {
+          motionOk = true;
+        }
+        const animatedFlip = viewportStable && framePresent && motionOk;
+        if (presence.gate === true && gateOpen === false) {
+          // Closing. A resize-driven concession (viewport moved) stays an
+          // instant null — the fork skips its animation in that case too.
+          if (animatedFlip && presence.width > 0 && region.broken !== true) {
+            setCloseGhost({ width: presence.width });
+          } else {
+            setCloseGhost(null);
+          }
+          setEnterAnim(false);
+          presence.animatedOpen = false;
+        } else if (presence.gate === false && gateOpen === true) {
+          if (closeGhost !== null) {
+            // Reopened while the ghost still slides out: cancel the exit and
+            // keep the already-mounted body (no restage, no re-entry).
+            setCloseGhost(null);
+            presence.animatedOpen = false;
+          } else if (animatedFlip) {
+            setEnterAnim(true);
+            setBodyReady(false);
+            presence.animatedOpen = true;
+          } else {
+            setEnterAnim(false);
+            setBodyReady(true);
+            presence.animatedOpen = false;
+          }
+        } else {
+          // First render of this component instance: no transition to play
+          // (a freshly loaded page never animates, same as the fork).
+          presence.animatedOpen = false;
+        }
+        // A workspace switch mid-ghost must not perform: drop the exit.
+        if (closeGhost !== null && presence.workspaceId !== region.workspaceId) {
+          setCloseGhost(null);
+        }
+        presence.gate = gateOpen;
+        presence.viewport = viewportWidth;
+        presence.workspaceId = region.workspaceId;
+      }
+      // Stage the body until the shell has painted once (double rAF, with a
+      // timeout fallback for hidden or throttled windows).
+      useEffect(() => {
+        if (enterAnim !== true) return undefined;
+        let raf1 = null;
+        let raf2 = null;
+        let fallback = null;
+        let cancelled = false;
+        const finish = () => {
+          if (cancelled) return;
+          cancelled = true;
+          if (raf1 !== null) window.cancelAnimationFrame(raf1);
+          if (raf2 !== null) window.cancelAnimationFrame(raf2);
+          if (fallback !== null) window.clearTimeout(fallback);
+          setBodyReady(true);
+        };
+        if (typeof window.requestAnimationFrame === "function") {
+          raf1 = window.requestAnimationFrame(() => {
+            raf2 = window.requestAnimationFrame(finish);
+          });
+        }
+        fallback = window.setTimeout(finish, 150);
+        return () => {
+          cancelled = true;
+          if (raf1 !== null) window.cancelAnimationFrame(raf1);
+          if (raf2 !== null) window.cancelAnimationFrame(raf2);
+          if (fallback !== null) window.clearTimeout(fallback);
+        };
+      }, [enterAnim]);
+      // The animation classes must not outlive their animation: fill-mode both
+      // would keep an (identity) transform forever, and a transform makes the
+      // panel a containing block for fixed-position descendants (confirm
+      // overlays). animationend clears them (see the panel below); these
+      // timers are the fallback for missed events.
+      useEffect(() => {
+        if (enterAnim !== true && closeGhost === null) return undefined;
+        const timer = window.setTimeout(
+          () => {
+            if (closeGhost !== null) setCloseGhost(null);
+            setEnterAnim(false);
+          },
+          animatedDurationMs() + 150,
+        );
+        return () => window.clearTimeout(timer);
+      }, [enterAnim, closeGhost]);
+
       // A closed gate renders the REASON, never a silent null — with two
       // legitimate nulls:
       //   - collapsed: the fork gives the column no track, nothing to draw;
@@ -11730,7 +11938,11 @@ window.__ModuleLoader__.load({
         if (region.shown !== true) return null;
         return h(RegionStatus, { t: t, region: region, canShow: props.canShow });
       }
-      if (region.shown !== true || props.canShow !== true) return null;
+      // Steady closed/conceded renders nothing into the track (product
+      // decision). With a slide-out ghost pending, fall through to the panel
+      // below: the identical structure reconciles into the exit class without
+      // unmounting, and the ghost timer / animationend clears it to null.
+      if ((region.shown !== true || props.canShow !== true) && closeGhost === null) return null;
 
       const commit = (next) => props.commitTabs(next);
 
@@ -11910,7 +12122,10 @@ window.__ModuleLoader__.load({
         commit(assignPane(activateInstance(next, key), target, key));
       };
 
-      const body =
+      // Plain function (not a component type): the live panel and the
+      // slide-out ghost both render through it without adding a component to
+      // the tree, so harness component counts stay untouched.
+      const renderBody = () =>
         region.phase === "waiting"
           ? h("div", { className: "wsr-placeholder" }, localized(t, "region.waiting", "正在读取工作区…", "Loading workspaces…"))
           : region.workspaceId === undefined
@@ -12019,13 +12234,27 @@ window.__ModuleLoader__.load({
           event.stopPropagation();
         }
       };
+      // AnimationEnd on the panel root (target-checked: descendant animations
+      // bubble) retires the enter/exit classes promptly.
+      const onPanelAnimationEnd = (event) => {
+        if (event && event.target !== event.currentTarget) return;
+        if (closeGhost !== null) setCloseGhost(null);
+        if (enterAnim === true) setEnterAnim(false);
+      };
+      const panelClassName =
+        "wsr-panel" +
+        (enterAnim === true && closeGhost === null ? " wsr-panelEnter" : "") +
+        (closeGhost !== null ? " wsr-panelExit" : "");
+      const panelWidth =
+        closeGhost !== null ? closeGhost.width : typeof props.width === "number" ? props.width : undefined;
       return h(
         "div",
         {
-          className: "wsr-panel",
+          className: panelClassName,
           "data-workspace-region": true,
           onKeyDownCapture: onColumnKeyDown,
-          style: { width: typeof props.width === "number" ? props.width : undefined },
+          onAnimationEnd: onPanelAnimationEnd,
+          style: { width: panelWidth },
         },
         h("style", null, regionStyle()),
         h(WorkspaceHeader, {
@@ -12087,7 +12316,9 @@ window.__ModuleLoader__.load({
                 sessionId: carrier,
                 onVcsChanged: () => reloadGit(props.ctx, carrier),
               }),
-              h("div", { className: "wsr-body" }, body),
+              // The ghost keeps its already-mounted body through the exit
+              // animation even if a restage was still pending.
+              h("div", { className: "wsr-body" }, bodyReady === true || closeGhost !== null ? renderBody() : null),
               tabNotice !== null
                 ? h(
                     "div",
@@ -12571,8 +12802,12 @@ window.__ModuleLoader__.load({
      * Footer row (sidebar.footer.action)                                   *
      * ------------------------------------------------------------------ */
 
+    // Static sheet, cached: the footer row re-renders on every region change
+    // and this keeps the join off those renders.
+    let footerStyleCache = null;
     function footerStyle() {
-      return [
+      if (footerStyleCache !== null) return footerStyleCache;
+      footerStyleCache = [
         ".wsr-foot{display:flex;align-items:center;gap:8px;box-sizing:border-box;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:var(--dsw-radius-sm);min-width:0}",
         ".wsr-foot[data-wide='true']{margin:0 4px;padding:0 8px;height:30px;text-align:left}",
         ".wsr-foot[data-wide='false']{width:28px;height:28px;padding:0;justify-content:center;flex:none}",
@@ -12586,6 +12821,7 @@ window.__ModuleLoader__.load({
         ".wsr-footLabel{font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
         ".wsr-foot svg{width:15px;height:15px}",
       ].join("\n");
+      return footerStyleCache;
     }
 
     /**

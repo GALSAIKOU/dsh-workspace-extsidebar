@@ -1104,3 +1104,129 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   一致（4-final-restart.png）。
 
 遗留：无（让位栏体行为按决策定稿；0.9.0 发版仍待执行）。
+
+## 2026-12-15 分屏关窗格后显示被关内容（真缺陷修复）
+
+用户报告：分屏模式下关闭其中一个窗格后，屏幕上显示的内容**不是**未关闭窗格
+的内容。定位到根因并修复。
+
+根因（两条渲染路径用了不同的内容来源，退出分屏的转移不对齐）：
+- 分屏（`panes.length >= 2`）逐窗格渲染 `tabs.panes[i]`（`renderPane`）；
+  未分屏（1 格）渲染 `tabs.active.file`（文档化模型：未分屏时 `panes` 是
+  `[null]`，内容区显示激活页签，见 `DEVELOPMENT.md` §3.5）。
+- 关窗格路径 `closePane → removePane → withPanes` 只裁剪 `panes` 数组并重算
+  宽度，**从不回写 `tabs.active.file`**；点窗格只写 `activePane`（`focusPane`）
+  不写 `active.file`；关页签后 `closeInstance` 把 `active` 指到「该类型最后一个
+  实例」也不保证是幸存窗格。
+- 于是分屏 `[A, B]`、`active.file = A` 时关掉窗格 0（A）：`panes = [B]` 收缩为
+  1 格退出分屏，未分屏分支渲染 `active.file` = **A（刚被关掉的内容回来了）**，
+  幸存的 B 消失。反向关窗格 1 时恰好 `active = A` = 幸存内容，看似正常——
+  所以表现为「关哪边结果不一致」。该不一致随持久化落盘，刷新后仍错。
+- ACCEPTANCE N1 只验收「空窗自动移除、2→1 退出分屏」，没有钉住退出分屏后显示
+  谁的内容，因此此前门禁未覆盖。
+
+修复（`client.js` `withPanes`）：真分屏（≥2 格）收缩到 1 格且幸存槽非空时，
+把 `active.file` 同步为幸存 key。`withPanes` 是所有 2→1 路径
+（`removePane`、`compactPanes`←`closeInstance`/`clearPanes`/`closeMany`）的唯一
+汇合点；幸存槽为 null（全空）时不动 `active`。`verify/render-smoke.mjs` 新增
+`pane-exit-survivor` 回归（关窗格退出分屏 / 关另一窗格 / `closeInstance` 重指
+到非幸存邻居 / 收缩到空槽不动 active 四个断言；换回旧实现 exitLeft 断言 FAIL）。
+
+验证：
+- `node --check` + `render-smoke` 34/34 + `run-all.ps1` 5 步全过。
+- 真机 CDP（授权带 `--remote-debugging-port=9222` 重启取证；工作区
+  `436d1be0…`（`E:\work\dsh-plugin`），第二文件经搜索框真实路径打开）：
+  - 案例 A（报告路径）：分屏 `[pane-exit-b, AGENTS]`、active=AGENTS（窗格 1）→
+    关窗格 1 → `panes=[pane-exit-b]` 且 `active.file` 与 DOM 标题均为
+    `plugin/pane-exit-b.md`（幸存内容）。
+  - 案例 B：关窗格 0（非活动）→ 幸存 AGENTS.md 正常显示。
+  - 案例 C：分屏后从页签条关掉 pane-exit-b 页签 → 幸存窗格 AGENTS.md 正常显示。
+  - **前后对照**：`git stash` 回退修复 + 刷新后同路径复现 BUG（关闭 AGENTS
+    窗格后 `active=file:AGENTS.md`、DOM 显示 AGENTS.md——被关内容回来）；
+    `stash pop` 恢复修复后同路径 FIXED。铁证两截图。
+  - `diag.errors` 全程无新增（8 条为历史遗留），状态已恢复并逐字段核对。
+- 证据：`tmp/evidence/pane-exit-01…05 *.png`、`pane-exit-caseA-OLD-code.png`、
+  `pane-exit-caseA-FIXED.png`、`pane-exit-verify.log`、`pane-exit-backup.json`；
+  探针脚本 `tmp/verify-pane-exit-*.mjs`。
+- 插曲：工作区树只有 AGENTS.md 与空目录，第二文件最初用工具栏「新建文件」+
+  CDP 键入创建（Enter 提交在首法失败、逐字符法落到 `plugin/` 下成功）；另在
+  根下建过一个夹具文件，收尾已全部删除（`dsh-plugin` 恢复原内容），页签状态
+  恢复为 `tree + AGENTS.md`、`panes=[null]`、搜索态清零。
+- 收尾：去掉调试端口按原参数（无参）重启 DSH，主进程命令行核对无附加参数，
+  调试端口确认关闭。
+
+遗留：无（ACCEPTANCE 可考虑后续给 N1 补「退出分屏显示幸存内容」一条，本次未改
+验收文档）。
+
+## 2026-12-15 第四栏展开体验优化：滑入/滑出 + 分帧挂载 + boot 延后
+
+用户反馈「第四栏展开很生硬、很卡」，要求功能不变只优化打开体验与速度。双侧探查
+（插件 client.js + fork lib/client.js）定位根因：
+
+1. **生硬主因**：打开时 `canShow` 翻转与面板挂载同一次提交，`.wsr-panel`（absolute
+   右缘锚定 + inline 最终宽）是新挂载节点，fork 的 `transition:width`（fork CSS
+   L166）对首挂载不生效——内容瞬间满宽 pop-in，只有网格轨道与拖柄在缓动；关闭对称
+   瞬失。
+2. **卡的主因**：动画首帧一次性大提交（`regionStyle()` 360 条规则 join 未 memo +
+   FileTabBody 6 订阅 + FileTree 全量挂载）；vcs boot 的 `setTimeout(0)` 只对首次
+   生效、**重开栏时 git 子进程/VCS 探测立即发起**正撞动画帧；`grid-template-columns`
+   是布局动画（fork 契约，不动）。
+
+方案（只改主插件，fork 不动）：
+
+- **在场状态机**（`WorkspaceBarRoot`，hooks 全部无条件置于早退之上）：动画判据 =
+  gate（`shown && canShow`）翻转 + `props.viewportWidth` 与上一帧相同 + 真实 fork
+  frame 存在（`document.querySelector('.dsh4col-frame')`，typeof 守卫）+
+  `prefers-reduced-motion` 未开启——精确镜像 fork `data-animating` 的布防/抑制规则。
+  **render-smoke 的桩 `document` 无 `querySelector`、`ROOT_PROPS` 无 viewportWidth，
+  动画路径在冒烟里恒惰性**，34 场景断言零改动全绿。
+- 打开滑入：render-phase setState（官方「props 变化调 state」模式）挂
+  `wsr-panelEnter`（`@keyframes` translateX(100%)→0，token 与轨道一致：右缘锚定下
+  面板左缘与轨道左缘逐帧重合）；`onAnimationEnd` + 超时（token+150，钳 120–700ms）
+  摘类；类内 `transition:none!important` 压制 fork width 过渡叠加、
+  `will-change:transform`。
+- 关闭滑出：动画关闭时 render-phase 置 `closeGhost={width:最后非零解算宽}`，同一
+  提交内面板 reconcile 成 `wsr-panelExit`（translateX 0→100%、pointer-events:none）
+  不卸载；`onAnimationEnd`/超时后稳态 null。快速重开直接取消 ghost、body 连续；
+  工作区切换/`broken` 立即弃 ghost；resize 让位（viewport 变化）保持瞬时 null；
+  reduced-motion 不建 ghost（否则动画被媒体查询掐掉后 ghost 还挂一个定时器周期）。
+  稳态让位渲染 null 的产品决策（2026-12-15）原样保持。
+- 分帧挂载：动画打开 `bodyReady=false`，首帧只画壳，double-rAF（+150ms 兜底覆盖
+  隐藏窗口）后挂 body；非动画路径恒 true 行为不变。面板 JSX 抽成普通函数（非组件
+  类型，walk 计数不变）供正常/ghost 两路复用。
+- boot 延后：动画打开（含重开）时 boot 定时器改为 `animatedDurationMs()+50`
+  （读 frame computed 的 `--ds-transition-duration-slow`，回退 280，钳 120–700）；
+  非动画路径维持原时序。
+- 样式：`regionStyle`/`footerStyle` 改懒缓存 memo（纯静态已核实）；keyframes 与类
+  规则追加进 regionStyle。zh/en 词典无新文案；fork/持久化键/`toggleRegion` 持久化
+  时机均未动。
+
+验证：
+- 门禁：`node --check` + `check-static` 51 项 + `check-pii`（55 文件 0 命中）+
+  `render-smoke` 34/34 + `run-all.ps1` 5 步全过（客户端半改动，未涉安装路径）。
+- 真机 CDP（授权带 `--remote-debugging-port=9222` 重启取证；记录原命令行
+  `\"E:\work\dsh\DeepSeek Harness.exe\"` 无参、窗口 CSS 矩形 633,285 1928x1114）：
+  - 打开：`wsr-panelEnter` 21 帧、transform `matrix(1,0,0,1,600,0)`→`(0,0)`、grid
+    轨道 0→600px（中栏 1000→400）同步、类摘除干净；帧序证据 t=24 壳（bodyKids=0）→
+    t=40 body 挂载（分帧生效）。
+  - 关闭：`wsr-panelExit` 20 帧、transform 0→600px、稳态 null、无 `[data-wsr-status]`。
+  - boot 延后：页面内 fetch 探针测得 git status 在点击后 **346ms** 才发起（>250ms 阈值）。
+  - 快速连点（开→关→开均在动画窗口内）：面板健康、无类残留、body 不闪。
+  - reduced-motion（Emulation.setEmulatedMedia）：瞬时开合、ghost 样本 0。
+  - 让位回归（user32 MoveWindow + CDP 反馈自适应，innerWidth 592）：稳态 null +
+    footer `data-conceded='true'`（琥珀）+ 无状态面板；恢复瞬时无动画类——产品
+    决策与瞬时语义保持。
+  - `diag.errors` 无新增（现存 8 条为本轮编辑期坏状态经 HMR 打进旧实例的历史
+    残留，时间戳早于本次重启 bootAt）。
+  - 收尾：窗口恢复原几何（页面读数 screenX/Y=633/285、inner 1280x822 与初始一致；
+    DPI 虚拟化坑：无感知进程的 GetWindowRect 返回值≈CSS px，MoveWindow 需 ×1.5
+    物理坐标，见 `tmp/restore-window.mjs`），去掉调试端口按原参数（无参）重启，
+    主进程命令行核对无附加参数、9222 确认关闭；`capture-window` 截图确认第四栏
+    完整恢复（树 + 页签 + 查看器）。
+- 证据：`tmp/evidence/open-feel/`（results.json、open/close-samples.json、
+  01–05 截图）、`tmp/evidence/dsh-20261215-120232.png`；探针脚本
+  `tmp/cdp-open-feel.mjs`、`tmp/cdp-concede.mjs`、`tmp/restore-window.mjs`。
+
+遗留：fork 的 `data-animating` 仍是布局动画（逐帧重排整个 frame），本批目标是
+「不往动画帧叠大提交 + 面板骑轨滑入」；若后续仍感知中栏回流卡顿，可评估 fork 侧
+合成器化（transform 轨道），需另立任务。520px 阈值动画期提前切换的已知遗留不变。
