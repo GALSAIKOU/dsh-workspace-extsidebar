@@ -1898,10 +1898,24 @@ window.__ModuleLoader__.load({
         typeof activePane === "number" && activePane >= 0 && activePane < count
           ? Math.floor(activePane)
           : Math.min(tabs.activePane || 0, count - 1);
+      // Exiting a split (2+ panes -> 1 pane) must surface the SURVIVING pane:
+      // the unsplit body displays `active.file`, not `panes[0]`, so leaving the
+      // active tab pointing at the closed pane's tab (or any other tab) showed
+      // the wrong content after the split closed — closing pane 0 of [A,B]
+      // brought the closed A back instead of the surviving B. Every 2->1 path
+      // funnels through here (removePane / compactPanes), so the survivor
+      // becomes the active tab exactly once, at the moment of exit. A survivor
+      // of null means "nothing left to show" and leaves `active` alone.
+      const collapsedTo = tabs.panes.length >= 2 && count === 1 && next[0] !== null ? next[0] : null;
+      const active =
+        collapsedTo !== null && tabs.active.file !== collapsedTo
+          ? { ...tabs.active, file: collapsedTo }
+          : tabs.active;
       return {
         ...tabs,
         panes: next,
         paneCols: cols,
+        active,
         // Content panes and the tree pane are INDEPENDENT: a split never
         // touches `layout`, and collapsing to one pane never changes the tree
         // either. Dragging a tab only decides what the content area shows.

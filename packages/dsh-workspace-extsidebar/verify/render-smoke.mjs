@@ -2114,6 +2114,68 @@ try {
   console.log(`FAIL  pane compact :: ${error && error.message}`);
 }
 
+let paneExitShowsSurvivorOk = false;
+try {
+  // Exiting a split (2+ panes -> 1) must display the SURVIVING pane's tab: the
+  // unsplit body renders `active.file`, so the collapse has to move the active
+  // tab to the survivor (the reported defect: closing pane 0 of [A,B] with A
+  // active showed the closed A again instead of the surviving B).
+  const two = {
+    ...internals.normalizeTabs(null),
+    instances: [
+      { key: "file:a.ts", type: "file", kind: "file", path: "a.ts", name: "a.ts" },
+      { key: "file:b.ts", type: "file", kind: "file", path: "b.ts", name: "b.ts" },
+    ],
+    active: { file: "file:a.ts", changes: null, git: null, tasks: null, terminal: null },
+    panes: ["file:a.ts", "file:b.ts"],
+    paneCols: [0.5, 0.5],
+    activePane: 0,
+  };
+  // Pane close button on pane 0 (removePane path): the survivor B must take over.
+  const exitLeft = internals.withPanes(two, ["file:b.ts"], 0);
+  if (exitLeft.panes.length !== 1 || exitLeft.panes[0] !== "file:b.ts") {
+    throw new Error(`exit left kept a split: ${JSON.stringify(exitLeft.panes)}`);
+  }
+  if (exitLeft.active.file !== "file:b.ts") {
+    throw new Error(`exit left did not show the survivor: active=${exitLeft.active.file}`);
+  }
+  // Closing the OTHER pane (its key is already the active tab) stays consistent.
+  const exitRight = internals.closeInstance(two, "file:b.ts");
+  if (exitRight.panes.length !== 1 || exitRight.panes[0] !== "file:a.ts" || exitRight.active.file !== "file:a.ts") {
+    throw new Error(`exit right diverged: panes=${JSON.stringify(exitRight.panes)} active=${exitRight.active.file}`);
+  }
+  // closeInstance re-points `active` to the LAST instance of the type, which
+  // need not be the pane survivor: [a,b,c] split [a,c] with c active — closing
+  // c must land on a (the survivor), not b.
+  const three = {
+    ...two,
+    instances: [
+      ...two.instances,
+      { key: "file:c.ts", type: "file", kind: "file", path: "c.ts", name: "c.ts" },
+    ],
+    active: { ...two.active, file: "file:c.ts" },
+    panes: ["file:a.ts", "file:c.ts"],
+    paneCols: [0.5, 0.5],
+    activePane: 1,
+  };
+  const exitSurvivor = internals.closeInstance(three, "file:c.ts");
+  if (exitSurvivor.panes.length !== 1 || exitSurvivor.panes[0] !== "file:a.ts") {
+    throw new Error(`survivor compact failed: ${JSON.stringify(exitSurvivor.panes)}`);
+  }
+  if (exitSurvivor.active.file !== "file:a.ts") {
+    throw new Error(`exit did not show the survivor: active=${exitSurvivor.active.file}`);
+  }
+  // Collapsing to an EMPTY slot (nothing left to show) leaves `active` alone.
+  const emptied = internals.clearPanes(two, ["file:a.ts", "file:b.ts"]);
+  if (emptied.panes.length !== 1 || emptied.panes[0] !== null || emptied.active.file !== "file:a.ts") {
+    throw new Error(`empty exit disturbed active: ${JSON.stringify(emptied.panes)} active=${emptied.active.file}`);
+  }
+  paneExitShowsSurvivorOk = true;
+  console.log("PASS  exiting a split shows the surviving pane's content (active.file follows the survivor)");
+} catch (error) {
+  console.log(`FAIL  pane exit survivor :: ${error && error.message}`);
+}
+
 let treePaneGuardOk = false;
 try {
   // The tree tab must never enter a content pane (showInPanes / focusPaneWithKey / dropIntoPane / normalizeTabs).
