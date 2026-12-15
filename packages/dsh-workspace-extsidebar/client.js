@@ -2862,7 +2862,11 @@ window.__ModuleLoader__.load({
         ".wsr-previewActions{display:flex;align-items:center;gap:6px;flex:none}",
         ".wsr-editor{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-editorBody{flex:1;min-height:0;display:flex;overflow:hidden}",
-        ".wsr-editorGutter{flex:none;padding:8px 8px 8px 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
+        // `overflow:hidden` is REQUIRED for `gutter.scrollTop = area.scrollTop`
+        // to move the line numbers: a visible-overflow flex item is not a
+        // scroll container, so scrollTop stays 0 and the gutter is stuck at 1-32
+        // however far the textarea scrolls.
+        ".wsr-editorGutter{flex:none;overflow:hidden;padding:8px 8px 8px 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
         ".wsr-editorArea{flex:1;min-width:0;height:100%;box-sizing:border-box;border:0;resize:none;padding:8px 12px;background:transparent;color:inherit;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;outline:none;white-space:pre;overflow:auto}",
         ".wsr-conflict{display:flex;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",

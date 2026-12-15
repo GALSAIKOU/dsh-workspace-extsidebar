@@ -2417,6 +2417,23 @@ try {
   console.log(`FAIL  name search options :: ${error && error.message}`);
 }
 
+let gutterScrollOk = false;
+try {
+  // The edit-mode line-number gutter must be its own scroll container: the
+  // scroll sync writes `gutter.scrollTop = area.scrollTop`, which silently
+  // no-ops when the gutter has visible overflow. The reported defect was the
+  // gutter staying on lines 1-32 while the textarea scrolled a large file.
+  const rule = /\.wsr-editorGutter\{([^}]*)\}/.exec(source);
+  if (rule === null) throw new Error("the .wsr-editorGutter CSS rule was not found");
+  if (!/(?:^|;)overflow:(?:hidden|auto|scroll)/.test(rule[1])) {
+    throw new Error("the editor gutter is not a scroll container (overflow is visible)");
+  }
+  gutterScrollOk = true;
+  console.log("PASS  the editor line-number gutter is a scroll container");
+} catch (error) {
+  console.log(`FAIL  editor gutter :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -2450,7 +2467,8 @@ const total =
   (treePaneGuardOk ? 1 : 0) +
   (findReplaceOk ? 1 : 0) +
   (gearIconOk ? 1 : 0) +
-  (nameSearchOptsOk ? 1 : 0);
-const expected = scenarios.length + 32;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}`);
+  (nameSearchOptsOk ? 1 : 0) +
+  (gutterScrollOk ? 1 : 0);
+const expected = scenarios.length + 33;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

@@ -1230,3 +1230,38 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 遗留：fork 的 `data-animating` 仍是布局动画（逐帧重排整个 frame），本批目标是
 「不往动画帧叠大提交 + 面板骑轨滑入」；若后续仍感知中栏回流卡顿，可评估 fork 侧
 合成器化（transform 轨道），需另立任务。520px 阈值动画期提前切换的已知遗留不变。
+
+
+## 2026-12-15 编辑态大文件行号不随滚动（1–32 卡死）
+
+现象：在第四栏打开超大型文件 `packages/dsh-workspace-extsidebar/index.js`（2866 行），
+编辑态用滚轮 / 滚动条滚动正文，行号槽始终显示 1–32，不显示真实行号；预览态正常
+（预览的行号与正文在同一个 `.wsr-code` 滚动容器里，随内容一起滚）。
+
+根因：`.wsr-editorGutter` 在 12-14 反馈 #8（行号槽宽度对齐）中去掉了旧规则的
+`width:42px;overflow:hidden`，只保留自适应宽度与 padding。去掉 `overflow:hidden`
+后它是一个 `overflow:visible` 的 flex 子项——不是滚动容器，浏览器会静默忽略
+`gutter.scrollTop = area.scrollTop`（`SourceEditor.syncScroll`，`client.js` 6978–6982），
+`scrollHeight` 仍等于整份行号高度，但 `scrollTop` 永远是 0，于是首屏 32 行行号固定
+在那里。headless Edge 隔离复现（`tmp/probe/gutter-probe.mjs` / `gutter-probe3.mjs`）：
+无 `overflow:hidden` 时 `g.scrollTop` 在 a.scrollTop=900/20000/40000 后恒为 0；
+加回后同步为 900/20000/40000，首行号随之为 51/1112/2223。
+
+修复：`.wsr-editorGutter` 恢复 `overflow:hidden`（保留 #8 的去固定宽、padding 与
+对齐，N8 的 45.1px 对齐不受影响）。render-smoke 增 `gutter-scroll` 守卫
+（`.wsr-editorGutter` 规则必须含 overflow hidden/auto/scroll；expected scenarios+33）。
+
+验证：
+- `node --check client.js` 通过；`render-smoke` 34/34 + 33 附加项通过；
+  `run-all.ps1` 5 步全过（静态 / PII / 渲染 / 宿主 / 组合）。
+- 真机（运行中的 DSH 第四栏，工作区 dsh-workspace-extsidebar，窗口 1296×828）：
+  - 修复前截图 `tmp/evidence/large-file-repro-before.png` 行号 1–32；
+  - 修复后滚轮滚动编辑区：中段 `large-file-repro-wheel-preview.png` 行号 84–115、
+    继续滚动 `large-file-repro-edit-scroll.png` 行号 117–148，均与正文行号一致
+    （该文件全程处于编辑态，AutoSaveBar 可见；预览态行号与正文同属
+    `.wsr-code` 单一滚动容器，结构上不受此缺陷影响）。
+- 证据：`tmp/evidence/large-file-*`、`crop-head.png`；
+  探针脚本 `tmp/probe/gutter-probe.mjs`、`tmp/probe/gutter-probe3.mjs`
+  （`tmp/probe/` 不入库）。
+
+遗留：无。

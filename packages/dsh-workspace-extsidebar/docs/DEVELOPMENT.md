@@ -454,6 +454,9 @@ AbortController，卸载时取消。
   编辑态自动聚焦 textarea，且头行常驻查找按钮（挂在 `AutoSaveBar` 之外的兄弟位，
   保持 `AutoSaveBar` 纯状态约束），解决自动保存/编辑态无法打开 `FindBar` 的问题。
   预览与编辑的行号槽统一为自适应宽度与一致内边距。
+  行号槽必须声明 `overflow:hidden`（成为可滚动容器），否则 `gutter.scrollTop =
+  area.scrollTop` 会被静默忽略，大文件编辑态行号停在第一屏；render-smoke 的
+  `gutter-scroll` 守卫该规则。
 - **加载与切换性能**：
   - `useWholeText` 首页快绘（首 2000 行返回即渲染，后续页在后台补全）+ 模块级 8 项
     文本 LRU 缓存（保存/重载/刷新/focus/切工作区失效）；
