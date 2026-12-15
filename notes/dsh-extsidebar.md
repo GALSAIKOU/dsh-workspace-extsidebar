@@ -1063,3 +1063,44 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 
 遗留：0.9.0 发版（NOTES.md 既有待办）尚未执行；fork 重基线与围栏适配
 应并入该发版。
+
+## 2026-12-15 让位态栏体不再渲染状态面板（产品决策）
+
+用户决策：让位（conceded，第四栏打开但轨道解算为 0 宽）时**不需要**栏体内的
+「第四栏已打开，但窗口宽度不足暂时让位…」状态面板——底部开关（琥珀图标 + 悬浮
+提示）与设置页状态行已承载全部信息。原实现会把 `RegionStatus` 渲染进 0 宽轨道
+（不可见但存在），让位/恢复的宽度动画期间面板还会闪现。
+
+改动：
+- `WorkspaceBarRoot` 渲染闸门拆分：`broken` 保持栏内 `RegionStatus`（自检失败
+  是底部图标无法描述的真实故障）；让位改为与收起相同的合法 null
+  （`region.shown !== true || props.canShow !== true` → return null）。
+- `regionStatusReason` 删除 conceded 分支（`region.status.conceded` 词条随之消失，
+  该字符串只在栏体路径使用过）；`canShow` 参数不再需要，一并移除。
+- `verify/render-smoke.mjs` 新增 focused 检查 `conceded-null`：canShow=false 渲染
+  只到 shell+root（2 个函数组件、无 `RegionStatus`），恢复 canShow 后栏体回来；
+  汇总与退出码纳入（expected 33→34+2）。这是用户决策驱动的行为钉住，非改绿。
+- 文档：`DEVELOPMENT.md` §6（让位例外说明）、`USAGE.md` 让步态（补「栏体不再
+  显示说明面板」）。
+
+验证：
+- `node --check` + `render-smoke` 34/34 + `run-all.ps1` 5 步全过（静态/PII/渲染
+  34/34/宿主半/组合 6 项）。
+- 真机 CDP（授权带 `--remote-debugging-port=9222` 重启取证）：1280 CSS 宽开右栏
+  （576）即让位。断言：`gate.conceded=true shown=true canShow=false` 且
+  **DOM 无 `[data-wsr-status]`**（决策前的实现会在 0 宽轨道挂载该面板——此断言
+  可区分新旧行为）；入口 `data-conceded="true"`、glyph `rgb(245,158,11)`、悬浮
+  title「第四栏已打开，但窗口过窄暂时让位；点击可将其收起」；让位与恢复两个
+  方向各采样 8–10 帧（60ms）均无状态面板闪现；关闭右栏后 `canShow=true`、轨
+  600、入口回蓝色；`diag.errors` 全程无新增（基线 8 条为升级前历史）。
+- 证据：`tmp/evidence/conceded-null/`（1-wide-open / 2-conceded-cdp /
+  2b-conceded-footer-zoom / 3-restored-cdp / probe.json / probe-restore.json）。
+- 插曲：第一版探针候选按钮过滤漏了第四栏区域，误点「收起第四栏」（shown 被持久
+  化为 false），已用 CDP 点底部开关恢复并核对 tab/网格与测试前一致；v2 轨道解析
+  读了 minmax 下限导致恢复步未点击，v3 补齐。两次失误均留证（0-after-misfire-
+  restore.png）且最终状态核对无误。
+- 收尾：检查 `dsh.layout.widths` 为 null、workspace `shown` 持久化与测试前一致，
+  去掉调试端口按原参数（无参）重启，窗口恢复 950,428 1942×1243，界面与测试前
+  一致（4-final-restart.png）。
+
+遗留：无（让位栏体行为按决策定稿；0.9.0 发版仍待执行）。

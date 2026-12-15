@@ -11376,7 +11376,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The reason the column has no body, in the user's language. */
-    function regionStatusReason(t, region, canShow) {
+    function regionStatusReason(t, region) {
       if (region.broken === true) {
         return localized(
           t,
@@ -11391,14 +11391,6 @@ window.__ModuleLoader__.load({
           "region.status.noFork",
           "四栏布局 fork 未加载（dsh-client-ui-layout-4col），第四栏没有座位。",
           "The four-column fork (dsh-client-ui-layout-4col) is not loaded, so there is no seat.",
-        );
-      }
-      if (canShow !== true) {
-        return localized(
-          t,
-          "region.status.conceded",
-          "第四栏已打开，但窗口宽度不足暂时让位。收起左侧栏或拉宽窗口即可恢复。",
-          "The column is open but conceded for width. Collapse a left column or widen the window.",
         );
       }
       return localized(t, "region.status.unknown", "第四栏暂时没有可绘制的内容。", "The column has nothing to draw right now.");
@@ -11446,7 +11438,7 @@ window.__ModuleLoader__.load({
               "第四栏渲染失败，已停用本次绘制（React 错误）。",
               "The fourth region failed to render and is disabled for this draw (React error).",
             )
-          : regionStatusReason(t, region, props.canShow);
+          : regionStatusReason(t, region);
       const stack =
         props.stack !== undefined && props.stack !== null
           ? compactStack(props.stack)
@@ -11706,18 +11698,25 @@ window.__ModuleLoader__.load({
         carrier,
       ]);
 
-      // A closed gate renders the REASON, never a silent null. The one
-      // legitimate null is a collapsed column: the fork gives it no track, so
-      // there would be nothing to draw into anyway.
+      // A closed gate renders the REASON, never a silent null — with two
+      // legitimate nulls:
+      //   - collapsed: the fork gives the column no track, nothing to draw;
+      //   - conceded (open, but the solve granted a zero-width track): the
+      //     track has no visible surface, and the reason is already carried by
+      //     the footer toggle (amber glyph + tooltip) and the settings row, so
+      //     an in-column status panel would only flash during the
+      //     concede/restore width animation (2026-12-15 product decision).
+      // `broken` keeps the in-column status: the footer glyph cannot describe
+      // a self-check failure.
       // `forkPresent` is deliberately NOT part of this gate: this component
       // can only render because the seat exists — the registration that mounts
       // it runs in the same callback that sets forkPresent, so a stale `false`
       // would blank a perfectly healthy column (the reported defect).
-      if (region.broken === true || props.canShow !== true) {
+      if (region.broken === true) {
         if (region.shown !== true) return null;
         return h(RegionStatus, { t: t, region: region, canShow: props.canShow });
       }
-      if (region.shown !== true) return null;
+      if (region.shown !== true || props.canShow !== true) return null;
 
       const commit = (next) => props.commitTabs(next);
 

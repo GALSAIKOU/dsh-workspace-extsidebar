@@ -785,6 +785,34 @@ try {
   console.log(`FAIL  concession hook order :: ${error && error.message}`);
 }
 
+// A conceded column (open, canShow=false) renders NOTHING into the track: the
+// zero-width track has no visible surface, and the reason lives on the footer
+// toggle (amber glyph + tooltip) and the settings row. An in-column status
+// panel would only flash during the concede/restore width animation, so the
+// 2026-12-15 product decision is: conceded draws null, and only `broken`
+// keeps the RegionStatus panel. This pins that decision. `rendered` lists the
+// function components each render invoked; the conceded pass must stop at
+// shell + root with no body or status panel behind them.
+let concededNullOk = false;
+try {
+  base();
+  renderWithProps({ ...ROOT_PROPS, canShow: false });
+  if (rendered.includes("RegionStatus")) {
+    throw new Error("the conceded render produced a RegionStatus panel");
+  }
+  if (rendered.length !== 2) {
+    throw new Error(`the conceded render drew ${rendered.length} component(s); expected only shell + root`);
+  }
+  renderWithProps({ ...ROOT_PROPS, canShow: true });
+  if (rendered.length <= 2) {
+    throw new Error("restoring canShow drew nothing; the column did not come back");
+  }
+  concededNullOk = true;
+  console.log("PASS  conceded render is empty; restoring canShow draws the body");
+} catch (error) {
+  console.log(`FAIL  conceded null render :: ${error && error.message}`);
+}
+
 // A latched render error must clear when the gate opens again. Retries stop
 // after two attempts, so without this reset the column keeps showing the old
 // failure (with canShow=true in its summary) long after the width returned.
@@ -2339,6 +2367,7 @@ const total =
   (layoutSwitchOk ? 1 : 0) +
   (hookOrderOk ? 1 : 0) +
   (concessionHookOk ? 1 : 0) +
+  (concededNullOk ? 1 : 0) +
   (boundaryRecoverOk ? 1 : 0) +
   (shortcutOk ? 1 : 0) +
   (highlightOk ? 1 : 0) +
@@ -2360,6 +2389,6 @@ const total =
   (findReplaceOk ? 1 : 0) +
   (gearIconOk ? 1 : 0) +
   (nameSearchOptsOk ? 1 : 0);
-const expected = scenarios.length + 31;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 32;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

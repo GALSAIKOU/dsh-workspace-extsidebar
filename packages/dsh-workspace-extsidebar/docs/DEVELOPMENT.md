@@ -554,8 +554,12 @@ $ls = "$env:APPDATA\@deepseek-ai\dsh-desktop\Local Storage\leveldb"
 **空栏的判读顺序**：无 `boot` → 客户端没加载；`rev` 旧 → 缓存；`gate` 里某项为假 →
 闸门；`errors` 非空 → 渲染抛错（此时栏内会显示错误提示，不再是黑块）。
 
-`WorkspaceBarRoot` 不再静默 `return null`：闸门关闭时渲染 `RegionStatus` 说明原因，
-渲染抛错由 `RegionBoundary` 接住并显示错误文本。**任何"空白且无提示"都是回归。**
+`WorkspaceBarRoot` 闸门关闭时渲染 `RegionStatus` 说明原因（自检失败 `broken`），
+渲染抛错由 `RegionBoundary` 接住并显示错误文本。例外是让位态：**第四栏打开但
+`canShow=false`（轨道被解算为 0 宽）时栏体不渲染**——0 宽轨道没有可绘制面，栏内
+状态面板只会在让位/恢复的宽度动画里闪现；原因由底部开关（琥珀图标 + 悬浮提示）与
+设置页状态行承载（2026-12-15 产品决策，render-smoke `conceded-null` 钉住）。除
+让位与收起外，**"空白且无提示"仍是回归**。
 
 ## 7. 常见错误速查
 
