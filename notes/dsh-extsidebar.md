@@ -1265,3 +1265,48 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   （`tmp/probe/` 不入库）。
 
 遗留：无。
+
+
+## 2026-12-16 「在文件管理器中显示」提示「当前环境不支持用系统程序打开」
+
+现象：文件树行 / 文件页签右键「在文件管理器中显示」固定提示
+「当前环境不支持用系统程序打开。」；「打开方式」子菜单也一直是空的。
+
+根因：宿主 DSH v0.2.3-alpha.3 把原生文件操作从 `session` Remote 命名空间迁到
+`desktopFiles`：`session/openWorkspacePath` → `desktopFiles/open`、
+`session/workspacePathApplications` → `desktopFiles/applications`、
+`session/canOpenWorkspacePath` → `desktopFiles/canOpen`，参数与结果不变
+（`docs/upgrade-guide/v0.2.3-alpha.3/desktop-files-remote/guide.zh.md`）。
+插件三处调用仍取 `remote.session.*`，在 0.3.0-rc.2 上恒命中自身的
+`typeof session.openWorkspacePath !== "function"` 守卫，弹出固定文案。旧 API 已不存在。
+这条失败不抛异常、不写 `diag.errors`，所以渲染冒烟 / `node --check` 覆盖不到；
+验收 F9 只断言「菜单出现」，没断言「点完真的打开」，真机也没拦住。
+搜索框输入完整路径能开页签是另一条路径（`res/open` 路由），与此处无关。
+
+修复（仅 `client.js`，无新文案 / 无 fork / 无 Host 改动）：
+- `FileTabBody`：`openPaths` / 应用探测改取 `remote.desktopFiles`，调用
+  `desktopFiles.open({ path, action:"reveal" })` 与 `desktopFiles.applications({ path })`；
+  结果用 `unwrapRemote` 解包（Remote 出错正常不 reject）。
+- `FilePage`：`openSystemPath` 同样改取 `remote.desktopFiles.open`。
+- `inject`：`remote.session` → `remote.desktopFiles`。
+- `render-smoke.mjs`：新增 `desktop-reveal` 组，走真实树行右键菜单 → 点
+  `在文件管理器中显示`，断言 `desktopFiles.open` 收到 `{action:"reveal",path:...}`；
+  expected `scenarios.length + 34`（原 +33）。该组在旧代码下会 FAIL。
+
+验证：
+- 运行时核对：`cordis_inspect` Host 服务目录已无 `openWorkspacePath`，存在
+  `desktopFiles.canOpen/open/applications`，`DesktopFileOpenRequest={action?:'reveal',application?:string,path:string}` → `{opened:true}`。
+- 门禁：`node --check` + `run-all.ps1` 5 步全过（静态 51 / PII 55 文件 0 命中 /
+  渲染 34 场景 + 34 附加项含 desktop-reveal / 宿主半冒烟 / 组合 6）。
+- 真机 CDP（临时 `--remote-debugging-port=9222`；记录原命令行
+  `"F:\AI\dsh\DeepSeek Harness.exe"` 无参、窗口矩形 312,110 1296x828）：
+  右键工作区 `dsh-workspace-extsidebar` 的 `AGENTS.md` 树行 → 点
+  「在文件管理器中显示」→ 栏内通知「已完成。」且非错误、未出现「不支持」文案、
+  新开资源管理器窗口标题 `dsh-workspace-extsidebar`；`diag.rev=0.9.0` 前后一致，
+  `diag.errors` 无新增。先后两次点击（`.git` 目录、`AGENTS.md` 文件）均成功。
+  证据 `tmp/evidence/desktop-reveal/`（01-before / 02-menu / 03-after-click / probe.json）；
+  探针 `tmp/probe/desktop-reveal-probe.mjs`、`cdp-snap.mjs`。
+- 收尾：关闭测试用资源管理器窗口，去掉调试端口按原参数（无参）重启 DSH，
+  主进程命令行核对无 `--remote-debugging-port`。
+
+遗留：无。

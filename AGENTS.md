@@ -38,6 +38,7 @@
 | `tests/` | 自动门禁、隔离安装、真机清单、取证 | `_common.ps1` 为共享函数；所有 `.ps1` 必须 UTF-8 BOM |
 | `docs/LESSONS.md` | 正史：改名口径、安装形态、PS 编码坑、fork 重基线、测试分层 | 维护决策先写这里 |
 | `docs/install-offline.md` | 离线安装说明（也是离线包内 README） | 与 `install.ps1` 参数保持同步 |
+| `docs/TEMP-VERIFICATION-HOME.md` | 临时验证工作区规范（隔离 home / 实例 / 收尾） | 启动 DSH / 写 profile / 有界面复验前先读；禁止反复重启主实例取证 |
 | `notes/` | 任务日志 | 一线一文件；完成后归档 |
 | `dist/`、`tmp/` | 构建产物 / 截图证据 | `.gitignore` 已忽略，不提交 |
 
@@ -183,9 +184,11 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 - **每次改动后自行真机复验（强制）**：用户已授权 agent 自行退出并重启 DSH 客户端，
   不必逐次确认。改完必须按 §4 真机层在运行中的界面实际操作改动路径并留证，**不得**
   用 `render-smoke` / 单元测试 / 代码走查代替；无法复验时明确说明原因与影响。
-  重启前记录主进程命令行与窗口矩形；临时参数（如 `--remote-debugging-port=<port>`）
-  只用于取证，收尾必须去掉并按原参数重启。重启会中断用户当前界面，正在安装 / 卸载时
-  按 §2.5 停手。
+  **取证优先按 `docs/TEMP-VERIFICATION-HOME.md` 用隔离 home / 隔离实例**；只有隔离环境
+  确实覆盖不了被测路径时才动主实例。若动主实例：重启前记录主进程命令行与窗口矩形；
+  临时参数（如 `--remote-debugging-port=<port>`）只用于取证，收尾必须去掉并按原参数重启，
+  并确认调试端口已关闭、单实例 IPC 未让新进程继承旧参数。重启会中断用户当前界面，
+  正在安装 / 卸载时按 §2.5 停手。
 - **遇到歧义**：产品决策以 `插件根/docs/DEVELOPMENT.md` §3 + `tests/ACCEPTANCE.md` 为准；
   仍不明确再问用户。不要用「看起来更好」覆盖既有决定。
 - **记忆纪律与收尾**：
@@ -217,6 +220,8 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 ## 8. 文档地图与阅读顺序
 
 - 维护经验正史：`docs/LESSONS.md`
+- 临时验证工作区规范（任何需要启动 DSH / 写 profile / 有界面复验的任务先读）：
+  `docs/TEMP-VERIFICATION-HOME.md`
 - 架构与契约：`插件根/DESIGN.md` → `插件根/docs/DEVELOPMENT.md`
   （§2 契约、§3 交互决策、§6 调试、§7 速查）
 - 文件页交互：`插件根/docs/DESIGN-files-interaction.md`

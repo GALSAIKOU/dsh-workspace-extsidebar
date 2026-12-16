@@ -8667,25 +8667,31 @@ window.__ModuleLoader__.load({
         );
         refreshAfterWrite();
       };
-      // `openWorkspacePath` verifies a HOST path, so a workspace-relative path
+      // `desktopFiles.open` verifies a HOST path, so a workspace-relative path
       // must be resolved against the workspace root before the call.
+      // DSH v0.2.3-alpha.3 moved these native file actions out of the `session`
+      // Remote namespace into `desktopFiles` (openWorkspacePath → open,
+      // workspacePathApplications → applications); old names are gone in 0.3.0.
       const absolutePath = (path) => {
         const workspacePath = typeof region.workspacePath === "string" ? region.workspacePath : "";
         return path === "" ? workspacePath : `${workspacePath}/${path}`;
       };
+      const desktopFilesOf = () => {
+        const remote = service(props.ctx, "remote");
+        return remote && remote.desktopFiles ? remote.desktopFiles : undefined;
+      };
       const openPaths = async (paths, options) => {
         const extra = options || {};
-        const remote = service(props.ctx, "remote");
-        const session = remote && remote.session;
-        if (session === undefined || typeof session.openWorkspacePath !== "function") {
+        const desktopFiles = desktopFilesOf();
+        if (desktopFiles === undefined || typeof desktopFiles.open !== "function") {
           flash("error", localized(t, "file.openExternal.unavailable", "当前环境不支持用系统程序打开。", "Opening with the system app is unavailable here."));
           return;
         }
         let failed = 0;
         for (const path of paths) {
           try {
-            const result = await session.openWorkspacePath({ path: absolutePath(path), ...extra });
-            if (!result || result.ok !== true) failed += 1;
+            const result = unwrapRemote(await desktopFiles.open({ path: absolutePath(path), ...extra }));
+            if (!result.ok) failed += 1;
           } catch {
             failed += 1;
           }
@@ -9019,19 +9025,20 @@ window.__ModuleLoader__.load({
         }
         let alive = true;
         setOpenApps({ path: menu.path, apps: null });
-        const remote = service(props.ctx, "remote");
-        const session = remote && remote.session;
-        if (session === undefined || typeof session.workspacePathApplications !== "function") {
+        const desktopFiles = desktopFilesOf();
+        if (desktopFiles === undefined || typeof desktopFiles.applications !== "function") {
           setOpenApps({ path: menu.path, apps: [] });
           return undefined;
         }
         const workspacePath = typeof region.workspacePath === "string" ? region.workspacePath : "";
         const absolute = menu.path === "" ? workspacePath : `${workspacePath}/${menu.path}`;
-        session
-          .workspacePathApplications({ path: absolute })
-          .then((apps) => {
+        desktopFiles
+          .applications({ path: absolute })
+          .then((result) => {
             if (!alive) return;
-            const list = Array.isArray(apps) ? apps : apps && Array.isArray(apps.value) ? apps.value : [];
+            const unwrapped = unwrapRemote(result);
+            const value = unwrapped.ok ? unwrapped.value : [];
+            const list = Array.isArray(value) ? value : value && Array.isArray(value.value) ? value.value : [];
             openAppsCacheRef.current.set(menu.path, list);
             setOpenApps({ path: menu.path, apps: list });
           })
@@ -12092,20 +12099,22 @@ window.__ModuleLoader__.load({
       /** Hand a workspace-relative path to the host's opener (reveal / open). */
       const openSystemPath = (path, extra) => {
         const remote = service(props.ctx, "remote");
-        const session = remote && remote.session;
+        const desktopFiles = remote && remote.desktopFiles;
         const workspacePath = typeof region.workspacePath === "string" ? region.workspacePath : "";
         const fail = () => notify("error", localized(t, "tab.actionFailed", "打开失败。", "Open failed."));
-        if (session === undefined || typeof session.openWorkspacePath !== "function") {
+        // Native file actions moved to desktopFiles in DSH v0.2.3-alpha.3;
+        // remote.session.openWorkspacePath no longer exists from 0.3.0 on.
+        if (desktopFiles === undefined || typeof desktopFiles.open !== "function") {
           notify("error", localized(t, "tab.openUnavailable", "当前环境不支持用系统程序打开。", "Opening with the system app is unavailable here."));
           return;
         }
-        void session
-          .openWorkspacePath({
+        void desktopFiles
+          .open({
             path: path === "" ? workspacePath : `${workspacePath}/${path}`,
             ...(extra || {}),
           })
           .then((result) => {
-            if (!result || result.ok !== true) fail();
+            if (!unwrapRemote(result).ok) fail();
           })
           .catch(fail);
       };
@@ -12991,8 +13000,10 @@ window.__ModuleLoader__.load({
      * are late-bound through ctx.get: they may be provided after this fiber
      * activates. `remote` + `remote.workspaceFiles` are declared so the guarded
      * facade admits the nested property access the file page performs.
+     * Native open/reveal moved from `remote.session` to `remote.desktopFiles`
+     * in DSH v0.2.3-alpha.3 (openWorkspacePath → desktopFiles.open).
      */
-    const inject = ["slots", "locale", "shortcuts", "remote", "remote.workspaceFiles", "remote.session"];
+    const inject = ["slots", "locale", "shortcuts", "remote", "remote.workspaceFiles", "remote.desktopFiles"];
 
     let globalErrorHooksInstalled = false;
     /**

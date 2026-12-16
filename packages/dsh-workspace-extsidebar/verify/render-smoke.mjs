@@ -144,6 +144,8 @@ source =
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
+/** Overridable native-file opener installed by the desktop-files regression. */
+let fakeDesktopFiles;
 /** The last tabs object committed by the column (drag/drop assertions). */
 let lastCommit = null;
 const storage = new Map();
@@ -210,6 +212,7 @@ const fakeCtx = new Proxy(
           // and the READY branch is never executed (that gap hid a crash).
           if (name === "remote") {
             return {
+              ...(fakeDesktopFiles ? { desktopFiles: fakeDesktopFiles } : {}),
               workspaceFiles: {
                 async read(_sessionId, filePath, options) {
                   const offset = options && typeof options.offset === "number" ? options.offset : 1;
@@ -1505,6 +1508,53 @@ try {
   console.log(`FAIL  row context menu :: ${error && error.message}`);
 }
 
+// Native file actions moved from remote.session.openWorkspacePath to
+// remote.desktopFiles.open in DSH v0.2.3-alpha.3. The old name is gone in
+// 0.3.0, so "Reveal in file manager" silently hit its unavailable guard.
+// Drive the REAL row menu → reveal action and assert the new namespace,
+// payload and Remote-result unwrapping (the guard-only failure was invisible
+// to render assertions and node --check).
+let desktopRevealOk = false;
+try {
+  const calls = [];
+  fakeDesktopFiles = {
+    async open(request) {
+      calls.push(request);
+      return { ok: true, value: { opened: true } };
+    },
+    async applications() {
+      return { ok: true, value: [] };
+    },
+  };
+  base();
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+  render();
+  const row = collectActions().find(
+    (action) => action.props && action.props.title === "a.md" && typeof action.props.onContextMenu === "function",
+  );
+  if (!row) throw new Error("the file row has no context-menu handler");
+  row.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  render();
+  const revealItem = collectActions().find(
+    (action) =>
+      action.props &&
+      action.props.role === "menuitem" &&
+      (action.props.children === "在文件管理器中显示" || action.props.children === "file.reveal"),
+  );
+  if (!revealItem) throw new Error("the row menu is missing Reveal in file manager");
+  revealItem.onClick({ preventDefault: NOOP, stopPropagation: NOOP });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (calls.length !== 1) throw new Error(`desktopFiles.open was called ${calls.length} time(s), expected 1`);
+  if (calls[0].action !== "reveal") throw new Error(`reveal action missing: ${JSON.stringify(calls[0])}`);
+  if (calls[0].path !== "F:\\demo/a.md") throw new Error(`unexpected host path: ${calls[0].path}`);
+  desktopRevealOk = true;
+  console.log("PASS  reveal opens through desktopFiles with a resolved host path");
+} catch (error) {
+  console.log(`FAIL  desktop reveal :: ${error && error.message}`);
+} finally {
+  fakeDesktopFiles = undefined;
+}
+
 /* ------------------------------------------------------------------ *
  * Tortoise submenus (tree rows and open-tab chips)                    *
  * ------------------------------------------------------------------ */
@@ -2468,7 +2518,8 @@ const total =
   (findReplaceOk ? 1 : 0) +
   (gearIconOk ? 1 : 0) +
   (nameSearchOptsOk ? 1 : 0) +
-  (gutterScrollOk ? 1 : 0);
-const expected = scenarios.length + 33;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}`);
+  (gutterScrollOk ? 1 : 0) +
+  (desktopRevealOk ? 1 : 0);
+const expected = scenarios.length + 34;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

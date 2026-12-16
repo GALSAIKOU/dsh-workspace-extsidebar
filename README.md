@@ -27,6 +27,7 @@ Git / 任务 / 终端工作台与只读查看器。
 │   ├── install-offline.md               # 离线安装说明（也是离线包内的 README）
 │   ├── RELEASE.md                       # 发布流程（版本 / tag / 分支 / 打包 / 回验）
 │   ├── LESSONS.md                       # 维护期踩坑与改名记录
+│   ├── TEMP-VERIFICATION-HOME.md        # 临时验证工作区规范（隔离 home / 实例 / 收尾）
 │   └── MANIFEST.original.json           # 上游离线包原始清单（建仓存档）
 └── notes/                               # 工作区任务线笔记（ZCode）
 ```
@@ -74,6 +75,9 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 真机 UI 验收清单见 [`tests/ACCEPTANCE.md`](tests/ACCEPTANCE.md)；
 取证用 `tests/capture-window.ps1`（PrintWindow，DPI 感知，只截 DSH 窗口，不受遮挡影响）与
 `tests/capture-screen.ps1`（全屏）。
+需要启动 DSH / 写 profile / 做有界面复验时，先读
+[`docs/TEMP-VERIFICATION-HOME.md`](docs/TEMP-VERIFICATION-HOME.md)：用隔离 home / 实例，
+不要在主 DSH 上反复重启取证。
 
 ## 版本维护
 
