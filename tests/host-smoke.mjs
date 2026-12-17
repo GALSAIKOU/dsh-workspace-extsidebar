@@ -1,10 +1,14 @@
 /**
  * Host-half smoke test.
  *
- * Verifies the parts of `index.js` that the client render harness cannot see:
+ * Verifies the parts of the host half that the client render harness cannot
+ * see:
  *  - SVN status parsing (the seven-column format and the `xy` mapping),
- *  - git status / diff over the real `git` binary,
+ *  - git status / diff over the real `git` binary (incl. the unborn-branch
+ *    `## No commits yet on <name>` header),
  *  - non-repository fallback (`vcs: "none"`),
+ *  - external-path tabs: res/open mints a token and fs/save writes through
+ *    it with the same CRLF/conflict contract (stat mints nothing),
  *  - a complete streamed content search with the vendored ripgrep (no
  *    deadline / no record cap: the response must reach `done`).
  *
@@ -21,6 +25,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
 const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
 const { parseSvnStatus } = await import(pathToFileURL(path.join(pluginDir, "vcs.js")).href);
+const { parseStatus } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
 
 let failed = 0;
 function check(name, fn) {
@@ -57,6 +62,17 @@ check("SVN status parser keeps changed paths and drops ignored/external ones", (
   if (!byPath["missing.py"]) throw new Error("missing file missing");
   if (byPath["ignored.log"] || byPath["external"]) throw new Error("ignored/external entries leaked through");
   if (entries.length !== 4) throw new Error(`expected 4 entries, got ${entries.length}`);
+});
+
+check("git status parser maps an unborn branch to its name", () => {
+  const unborn = parseStatus("## No commits yet on master\0\0", "root");
+  if (unborn.isRepo !== true || unborn.branch !== "master") {
+    throw new Error(`unborn branch mismatch: ${JSON.stringify(unborn)}`);
+  }
+  const normal = parseStatus("## main...origin/main [ahead 1, behind 2]\0\0", "root");
+  if (normal.branch !== "main" || normal.upstream !== "origin/main" || normal.ahead !== 1 || normal.behind !== 2) {
+    throw new Error(`branch header mismatch: ${JSON.stringify(normal)}`);
+  }
 });
 
 /* ------------------------------------------------------------------ *
@@ -408,6 +424,59 @@ const escapeProbe = await call("/workspace-region/vcs", "POST", "/workspace-regi
 check("vcs/repo refuses a path outside the workspace", () => {
   if (escapeProbe.code !== 403) throw new Error(escapeProbe.text);
 });
+
+/* ------------------------------------------------------------------ *
+ * External-path tabs: open mints a token; fs/save writes through it   *
+ * ------------------------------------------------------------------ */
+
+{
+  const externalDir = tempDir("wsr-external-");
+  const externalFile = path.join(externalDir, "outside.txt");
+  writeFileSync(externalFile, "before\r\n");
+  // The external file deliberately lives OUTSIDE the workspace root.
+  workspaceRoot = plain;
+  const opened = await call("/workspace-region/res", "POST", "/workspace-region/res/open", {
+    sessionId: "s1",
+    path: externalFile,
+  });
+  const openPayload = JSON.parse(opened.text);
+  const saved = await call("/workspace-region/fs", "POST", "/workspace-region/fs/save", {
+    token: openPayload.token,
+    content: "saved via token\n",
+    expectedMtimeMs: openPayload.mtimeMs,
+  });
+  check("external tab saves through its token and preserves CRLF", () => {
+    const payload = JSON.parse(saved.text);
+    if (payload.ok !== true || typeof payload.mtimeMs !== "number") throw new Error(saved.text);
+    const after = readFileSync(externalFile, "utf8");
+    if (after !== "saved via token\r\n") throw new Error(`external save lost CRLF: ${JSON.stringify(after)}`);
+  });
+
+  const unknownSave = await call("/workspace-region/fs", "POST", "/workspace-region/fs/save", {
+    token: "no-such-token",
+    content: "x",
+  });
+  check("fs/save rejects an unknown token with 404 unknown-token", () => {
+    if (unknownSave.code !== 404) throw new Error(unknownSave.text);
+    if (JSON.parse(unknownSave.text).error.code !== "unknown-token") throw new Error(unknownSave.text);
+  });
+
+  const probed = await call("/workspace-region/res", "POST", "/workspace-region/res/stat", {
+    sessionId: "s1",
+    path: externalFile,
+  });
+  check("res/stat reports the path without minting a token", () => {
+    const payload = JSON.parse(probed.text);
+    if (payload.ok !== true || typeof payload.absolutePath !== "string") throw new Error(probed.text);
+    if ("token" in payload) throw new Error("stat still mints a token");
+  });
+
+  const unknownRaw = await call("/workspace-region/res", "GET", "/workspace-region/res/raw?token=no-such-token");
+  check("res/raw reports an expired token with 404 unknown-token", () => {
+    if (unknownRaw.code !== 404) throw new Error(unknownRaw.text);
+    if (JSON.parse(unknownRaw.text).error.code !== "unknown-token") throw new Error(unknownRaw.text);
+  });
+}
 
 /* ------------------------------------------------------------------ *
  * Content search (vendored ripgrep)                                  *

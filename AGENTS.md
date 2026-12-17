@@ -22,7 +22,8 @@
 | 路径 | 角色 | 关键点 |
 |---|---|---|
 | `插件根/client.js` | 客户端半：第四栏全部 UI、状态、交互（约 8.8k 行） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；改前先定位相关段落 |
-| `插件根/index.js` | Host 半：`/workspace-region/*` 路由 | Node ESM；含连接围栏、工作区包含性检查、原子写；改动需重建 fiber 或重启 DSH |
+| `插件根/index.js` | Host 半入口：`inject` + `apply` + 路由表 | 实现在 `插件根/host/`（共享层 log/wire/router/workspace/chunks/ripgrep/search-globs + `routes/` 按路由组一文件）；Node ESM；含连接围栏、工作区包含性检查、原子写；改动需重建 fiber 或重启 DSH |
+| `插件根/vcs.js` | 纯 SVN 文本解析 | `tests/host-smoke.mjs` 按路径直接 import，保持在插件根不移动 |
 | `插件根/chunks/markdown.js` | 自绘 markdown 渲染器（懒加载 chunk） | 首开 markdown 才注入；不要内联进 `client.js` |
 | `插件根/chunks/mermaid.min.js` | Mermaid 浏览器构建（第三方） | 不手改 |
 | `插件根/locale/{zh,en}.json` | 插件市场元数据（`meta.title` / `meta.description`） | **UI 词典不在这里**，在 `client.js` 顶部 `zh` / `en` 两个对象 |
@@ -114,7 +115,7 @@
 | 改动类型 | 主要文件 | 最低验证 |
 |---|---|---|
 | 第四栏 UI / 交互 / 状态 | `插件根/client.js` | `node --check` + `render-smoke.mjs`；改 `WorkspaceBarRoot` / `FileTabBody` / 查看器后渲染冒烟**必须**跑 |
-| Host 路由 / 文件读写 / Git | `插件根/index.js` | `.\tests\run-all.ps1`；涉及安装/profile 再加 `-WithInstallTempProfile`；真机验证对应页 |
+| Host 路由 / 文件读写 / Git | `插件根/index.js` + `插件根/host/**` | `.\tests\run-all.ps1`；涉及安装/profile 再加 `-WithInstallTempProfile`；真机验证对应页 |
 | 四栏布局 / 座位 / 拖拽 | `forks/dsh-client-ui-layout-4col/lib/client.js` | `.\tests\run-all.ps1 -WithInstallTempProfile` + 真机 R1–R3；页面重启 |
 | 文案 / 本地化 | `插件根/client.js` 的 `zh`/`en`（必要时 `locale/*.json` meta） | `.\tests\check-static.ps1` + `render-smoke.mjs` |
 | 安装 / 打包 | `tools/*.ps1` | `.\tests\run-all.ps1 -WithInstallTempProfile` + `.\tools\build-offline.ps1 -Zip` + SHA256 回验 |

@@ -28,12 +28,17 @@
 │   ├─ SplitPanes     2+ 窗格：拖页签进入创建，拖分隔线改宽度           │
 │   ├─ chunk 加载器    /workspace-region/bundle/* 按需注入                │
 │   └─ rebind()/toggleRegion()/checkIntegrity()                          │
-│  index.js（Host 半）  bundle/fs/git/res 路由：围栏 + 白名单 + ETag     │
+│  index.js（Host 半）  入口：inject + apply + 路由表                    │
+│    └─ host/           实现：log/wire/router/workspace 共享层 +         │
+│                       chunks/ripgrep/search-globs + routes/*（按组）   │
 └───────────────────────────────────────────────────────────────────────┘
 ```
 
 `client.js` / `chunks/*.js` 由 DSH 客户端模块系统或 chunk 加载器直接 `require`/注入；
-`index.js` 是 Host 半（bundle 路由）。修改即生效（插件侧 HMR；**Host 半改动需重建
+`index.js` 是 Host 半入口，实现拆在 `host/`（共享层 `log`/`wire`/`router`/
+`workspace` + `chunks`/`ripgrep`/`search-globs` + `routes/` 按路由组一文件；
+纯 SVN 解析留在插件根 `vcs.js` 供 `tests/host-smoke.mjs` 直接 import）。
+修改即生效（插件侧 HMR；**Host 半改动需重建
 fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；fork 侧需页面重启，见 §5）。
 
 ## 2. 关键契约（不要违反，违反即违反约束 3）
@@ -128,7 +133,7 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - 根保护：`rename`/`remove` 拒绝工作区根（lstat dev/ino 同一性 + 拼写回退）。
 - 名称形状：单段、非 `.`/`..`、无 `<>:"|?*`/控制符/Windows 保留设备名。
 - 错误码：`bad-request` / `outside-workspace` / `already-exists`(409) /
-  `not-found`(404) / `fs-error` / `session-unknown`(404)。
+  `not-found`(404) / `fs-error` / `session-unknown`(404) / `unknown-token`(404)。
 - 客户端：`fsApi(method, payload)` 封装；文件页内联创建/重命名 + 删除二次确认。
 - 未做：删除回收站（规划 §5 风险④，可配置）。
 - **拖拽上传（B3 第四阶段）**：`POST /workspace-region/upload?sessionId&dir&name`
@@ -145,13 +150,20 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   客户端 `TextViewer` 编辑模式：stat 取基线 → textarea 编辑（Ctrl/Cmd+S）→ save；
   脏标记在全局 `editorDirtySource`（按实例 key），实例关闭前弹居中确认弹窗
   （保存并关闭 / 丢弃并关闭 / 取消）。自绘 textarea 编辑器，未引入 CodeMirror。
+- **外部页签保存（token 形式）**：`fs/save` 除 `{sessionId, path, content,
+  expectedMtimeMs}` 外接受 `{token, content, expectedMtimeMs}`（客户端
+  `saveExternal`，完整路径/`~` 打开的外部页签自动保存走这条）。token 是
+  `res/open` 为一个已解析绝对路径铸造的句柄；写入严格限定该路径（不新增任何
+  越界能力），CRLF 保持与 409 `fs-conflict` 语义与工作区保存完全一致；未知/
+  过期 token → 404 `unknown-token`（客户端重新打开文件）。
 
 ### 2.7 Git 读（B4a）
 
 - 路由：`POST /workspace-region/git/<method>`，`<method>` ∈ `status`/`branch`/`diff`/`log`；
   系统 `git` CLI 逐请求 spawn（`-c color.ui=false --no-pager -C <root>`）。
 - `status`：`--porcelain=v1 -z --branch` 解析（NUL 帧、重命名取下一记录、`##` 头解析
-  branch/upstream/ahead/behind）；非仓库（git 128）→ `{ok:true,isRepo:false,entries:[]}`。
+  branch/upstream/ahead/behind；未生分支 `## No commits yet on X` 取 X 为分支名）；
+  非仓库（git 128）→ `{ok:true,isRepo:false,entries:[]}`。
 - 载体会话根：header.cwd → `sessionPersistence.stat(sessionId).header.cwd` →
   `sandboxPolicy.workspaceRoot`（与只读 `workspaceFileScope` 同链）。
 - 客户端：`gitSource`（status）；`ChangesTabBody`（分支底栏 + 分组列表 + diff 预览，
@@ -315,7 +327,7 @@ AbortController，卸载时取消。
 - `file.preview.tooLarge` 文案不再提示"请用下载兜底"，改为"文件过大，无法预览。"。
 
 **保留但不再使用**：宿主侧 `/workspace-region/archive` 与 `/workspace-region/download`
-两个路由仍在 `index.js` 中（保留读取能力，便于将来政策变化时恢复 UI）。
+两个路由仍在（`host/routes/files.js`，由 `index.js` 路由表挂载；保留读取能力，便于将来政策变化时恢复 UI）。
 若将来恢复下载，只需重新挂载 UI 入口，无需改宿主。
 
 **不要**用「用系统程序打开」（`openWorkspacePath`）当作下载的替代品——

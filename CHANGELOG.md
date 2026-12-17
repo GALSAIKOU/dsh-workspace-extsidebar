@@ -17,6 +17,16 @@
   路由级围栏改为兼容两代宿主（优先旧面，缺省用 `isTrustedRequest`），不再声明
   `connection.authentication`，旧版宿主安装不受影响。
 
+### Host 半重构（内部）
+
+- `index.js`（2866 行单文件）拆分为 `host/` 模块：`index.js` 仅保留插件入口
+  （`inject` + `apply` + 路由表），实现按「共享层（log / wire / router /
+  workspace / chunks / ripgrep / search-globs）+ `routes/`（按路由组一文件）」
+  组织；路由路径、方法、NDJSON 帧形、错误码、围栏与包含性语义全部保持不变。
+- 顺手清理：删除死代码与重复实现（NDJSON 头与帧写出 ×3、流式文件回包 ×4、
+  FsError→JSON 错误响应 ×10 各合并为一），统一 res 段分号风格，修正过期注释
+  （头部「两个路由组」、幽灵 `/res/list`、`res/stat` 注释与行为矛盾）。
+
 ### 修复
 
 - 开启自动保存 /「打开即编辑」时，HTML 文件被当作普通文本直接进入编辑态，不能正常查看：
@@ -26,6 +36,22 @@
 - 编辑态查看超大文件时，行号一直停在第一屏（1–32 或首屏可见行数），滚动正文也不会跟着动：
   行号槽 `.wsr-editorGutter` 缺少 `overflow:hidden`，可见溢出元素无法被 `scrollTop` 滚动，
   滚动同步写入被浏览器忽略。补上滚动容器声明后行号随正文同步滚动。
+- 完整路径打开的外部页签编辑后自动保存一直失败（`path is required`）：客户端
+  `saveExternal` 按 token 协议调用 `fs/save`，Host 侧此前未实现。现 token 形式
+  保存落地——写入严格限定 `res/open` 铸造该 token 时的那个绝对路径，CRLF 保持
+  与 `expectedMtimeMs` 409 冲突语义与工作区保存完全一致；未知/过期 token 返回
+  404 `unknown-token`。
+- 无提交的 Git 仓库分支名显示为 "No"：`## No commits yet on master` 头此前取
+  首词当分支名，现解析出真实分支名 `master`。
+- 图片等内联预览的 `res/raw` 在 token 过期后误报 400 "token or path is
+  required"，现在与 `res/read` 一致返回 404 `unknown-token`（客户端按约定
+  重新打开文件即可）。
+- `res/stat` 此前每次探测都铸造一个 token（白耗 512 句柄表，且与注释矛盾）；
+  现不再铸造，探测客户端本就不消费该 token。
+- 打包下载（archive 路由）在本机装了 Git for Windows 时必失败（"tar: Cannot
+  connect to C: resolve failed"）：PATH 里的 GNU tar 把 `-f C:\…` 当远程主机。
+  现在 Windows 上优先使用系统自带的 System32 bsdtar（认盘符），找不到再回退
+  PATH 解析。
 - 文件搜索框去掉浏览器原生的清除按钮，只保留一个自绘清除入口。
 - 右侧栏与第四栏同时打开、两栏已经占满窗口时，中间分隔条拖不动：旧手柄只改
   第四栏偏好，右侧栏不让，求解又把增加量夹回去。现在分隔条按「转移」处理——

@@ -196,7 +196,10 @@ fork 为独立包 **`dsh-client-ui-layout-4col`**（仓库 `forks/dsh-client-ui-
 ```
 package.json          # name=dsh-workspace-extsidebar, dsh.bundle.patch + dsh.client{platform:web}
 cordis.patch.yml      # insert 行：id=workspace-extsidebar
-index.js              # Host 半：可选（设置持久化路由/工作区事件转发用 wire.view）
+index.js              # Host 半入口：inject + apply + 路由表（实现拆在 host/ 模块）
+host/                 # Host 半实现：log/wire/router/workspace 共享层 +
+                      #   chunks/ripgrep/search-globs + routes/*（按路由组一文件）
+vcs.js                # 纯 SVN 文本解析（host-smoke 直接 import，无宿主依赖）
 client.js             # Client 半：__ModuleLoader__.load 惰性工厂
 locale/zh.json en.json
 icon.svg
@@ -246,7 +249,7 @@ docs/DETAIL.md        # 插件详情页
    - 任务页签名先就位（占位），能力按 ROADMAP B5 接入；改动 / Git 已落地。
 6. **设置**：`settings.general.item` 一个开关行（启用/停用第四栏）+ 说明文案（文案里写明需要四栏布局 fork）。
 7. **主题与无障碍**：全部颜色走 `--dsw-alias-*` token；文案走 `ctx.locale`（`workspaceRegion` 命名空间，zh/en）；不引入宿主原语包依赖（自绘控件，复制宿主 markup/CSS 模式）。破坏性或会丢弃状态的确认统一走 `ConfirmDialog`（全窗遮罩 + 居中卡片，危险操作带警告图标与危险色边框，取消默认聚焦，`Esc`/点遮罩取消，操作进行中不可关闭），不再使用顶部/底部内联确认条。
-8. **Host 半**：B1 为空（`apply(){}` 占位）。B3 起承载自建写路由（fs/git/archive），届时用 `webServer.register` + Host 头围栏 + 路径包含检查，并把契约写入 `docs/DEVELOPMENT.md`。
+8. **Host 半**：B1 为空（`apply(){}` 占位）。B3 起承载自建写路由（fs/git/archive），届时用 `webServer.register` + Host 头围栏 + 路径包含检查，并把契约写入 `docs/DEVELOPMENT.md`。0.9.x 起 `index.js` 只保留入口与路由表，实现拆分到 `host/` 模块（共享层 + `routes/` 按路由组一文件）。
 
 ### 3.3 与现有 `dsh-workspace-sidebar` 的关系
 

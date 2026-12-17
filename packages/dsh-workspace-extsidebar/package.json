@@ -27,6 +27,8 @@
   "license": "MIT",
   "files": [
     "index.js",
+    "host/*.js",
+    "host/routes/*.js",
     "client.js",
     "vcs.js",
     "cordis.patch.yml",

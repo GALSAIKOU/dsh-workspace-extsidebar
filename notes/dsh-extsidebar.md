@@ -1394,3 +1394,81 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 
 遗留：无（`sandbox` 属性未含 `allow-same-origin` 是有意设计；srcDoc 中相对路径外部资源
 在无 base URL 时无法加载属于既有沙箱预览行为，不在本次需求范围）。
+
+## 2026-12-17 Host 半完全重构（index.js → host/ 模块化）
+
+背景：`index.js` 长到 2866 行（10 路由组、20 分节、5 个模块级单例、~10 份复制
+的 FsError catch、4 份流式回包、3 份 NDJSON helper，`handleReplace` 靠函数提升
+引用 1600 行后的 `searchGlobArgs`）。用户决策：重构 + 顺手清理；重构落完再发
+0.9.0；`host/` 子目录分模块。
+
+做了什么：
+- `index.js` 2866 → 90 行：仅 `inject` + `apply`/`applyUnsafe` + 10 行路由表
+  （顺序/ kind/label 逐字保留）+ 双代连接围栏（移至 `host/router.js`）。
+- `host/` 8 个共享/支撑模块：`log`（持久化日志）、`wire`（FsError/writeJson/
+  readJsonBody/常量 + 新 `respondError` 与 `ndjsonStream` 收口）、`router`
+  （围栏/safeEffect/failRequest/guardedRoute）、`workspace`（包含性/原子写/
+  名称校验 + 新 `assertSegmentShape`/`crlfOf`/`restoreCrlf`）、`chunks`
+  （CHUNK_DIR 因目录深一层改 `..` 拼回包根）、`ripgrep`（appDir 锚定回包根，
+  删 1797–1802 冗余重复探测块）、`search-globs`（SEARCH_SKIP_DIRS/SET +
+  searchGlobArgs，replace 与 content search 共用，消除跨段提升依赖）。
+- `host/routes/` 10 个路由模块：fs（+外部 token 保存）、replace、git（导出
+  parseStatus/svnInfoHuman/gitRun/svnRun）、tortoise（svnRootOf 复用
+  svnInfoHuman）、upload、files（archive/download/raw + `pipeFileToRes` 收口
+  四份流式回包；导出 contentTypeOf/pipeFileToRes 供 res.js）、clientlog、res
+  （docblock 删幽灵 `/res/list`）、content-search、name-search（修注释笔误
+  "ng"→"rg"）。依赖单向无环；5 个可变单例各留所在模块（ESM 单实例语义不变）。
+- 行为修复（host-smoke 各有断言）：
+  1) **外部页签 token 保存（真机验收 #29 根因修复）**：client `saveExternal`
+     早已按 `{token,content,expectedMtimeMs}` 调 `fs/save`，Host 未实现故报
+     `path is required`。现 `res.js` 导出 `externalTargetOf`（查表+TTL 触碰，
+     未知→404 `unknown-token`），`fs.js` save 的 token 分支与工作区分支共用
+     `saveTextAt` 内核（CRLF 保持 + 409 冲突 + atomicWrite），写入严格限定
+     铸造路径——DESIGN 的 res docblock 本就承诺外部路径"read/write/save/
+     conflict 语义与工作区内一致"，此为补全而非新边界。
+  2) **未生分支名（真机 #28）**：`## No commits yet on master` → branch=
+     `master`（原取首词得 "No"）。
+  3) `res/raw` 过期 token 400 → 404 `unknown-token`（与 read 一致，raw 仅
+     img/media 子资源无 JS 消费差异）。
+  4) `res/stat` 不再铸造 token（client 对 stat 零调用，grep 确认）。
+  5) 删 handleGit 外层不可达 status 拦截（内层 status 已把 "not a repository"
+     映射为 isRepo:false，既有 smoke 断言锁行为）。
+- 配套：`package.json` files 增 `host/*.js` + `host/routes/*.js`（build-offline
+  每条目必须命中 ≥1 文件）；`tests/host-smoke.mjs` 31→36 项（新增未生分支单测、
+  外部 token 保存端到端、未知 token 404、stat 无 token、raw 过期 404）。
+- 文档：AGENTS §1/§3、DEVELOPMENT（§0 结构树/§2.6 错误码+token 契约/§2.7
+  未生分支/§3.4 措辞）、DESIGN（包结构 + §3.2 第 8 条）、CHANGELOG
+  [Unreleased]（重构段 + 4 条修复）、NOTES（#28/#29 销项）、MEMORY（布局事实）。
+
+验证：
+- 逐批门禁：搬移后 host-smoke 31 项全过（与拆分前同数同文）；清理批后全过；
+  行为批后 36 项全过；`node --check` 全绿。
+- 全量门禁与真机复验见下批（待跑）。
+
+真机复验（DSH Desktop 0.3.0-rc.3，`-Dev` junction 新文件自动可见；授权重启取证，
+调试端口收尾已去除、窗口几何与无参命令行复原，证据 `tmp/evidence/host-refactor/`）：
+- 新模块图在真机宿主正常 boot：diag rev=0.9.0、gate 全真、errors 无新增（基线 8 条历史）。
+- 逐路由组：树 res/names（02/03 图）、改动页 git status 非仓库 vcs:none（02 图）、
+  完整路径外部页签 res/open+read（04/05 图）、**#29 修复：外部页签编辑→自动保存落盘
+  （磁盘字节 CRLF 保持，od 验证）+ 06 图**、跨重启 token 过期显示新文案 `this path
+  handle expired`（07 图）、bundle 路由 markdown/xterm 200+ETag、白名单外 404、
+  raw/download 200+attachment、upload 200 写入、clientlog 200 落盘、fs 写链路
+  createFile/stat/save/409 fs-conflict/rename/remove 全过（探针文件即建即删）、
+  内容搜索「2 个匹配」计数（08 图）、终端 PTY `echo ok`→`ok` 回显（09 图）。
+- **顺手修（真机发现的环境性预存缺陷）**：archive 路由在装有 Git for Windows 的
+  机器上必 400——PATH 中 GNU tar 把 `-f C:\…` 当远程主机（"Cannot connect to C:
+  resolve failed"）。Windows 上优先 System32 bsdtar 后真机 200 + PK zip 头
+  （12.8MB 流式回包正常）。该代码为逐字搬移，HEAD 上同样复现，与重构无关。
+- 过程说明：验证中途 DSH 后端连接一次掉线（左下「重新连接中」，全部路由 503 空
+  body，含刚才还 200 的 archive）——属宿主连接状态而非插件故障，干净重启后即恢复；
+  该段复测在重启后的实例上完成。
+- 未真机覆盖：markdown 渲染 UI（bundle 路由 200 + render-smoke 34/34 覆盖渲染层）、
+  git status/diff 真实仓库面板（当前工作区非仓库；host-smoke 用真 git 二进制覆盖）、
+  #28 未生分支（纯解析修复，host-smoke 新单测覆盖）。
+- 收尾：去调试端口按原参数重启（命令行核对无参）、窗口恢复原几何
+  （633,285 1295x829；本机此 PowerShell 上下文 user32 坐标 1:1，无 ×1.5 虚拟化差）、
+  最终状态 10-final-restored.png。
+- 门禁终态：static 68 / pii 0 / render-smoke 34/34 / host-smoke 36/36 /
+  隔离安装 20/20 / build-offline -Zip 61 文件 SHA256 回验全绿；组合校验 5/6——唯一
+  失败项是版本钉（宿主已静默升级 0.3.0-rc.2→rc.3，与重构无关），触发 AGENTS §4
+  「宿主升级三层验收 + fork 重基线评估」待办。
