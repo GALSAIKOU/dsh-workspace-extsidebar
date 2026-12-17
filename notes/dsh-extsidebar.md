@@ -1472,3 +1472,22 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   隔离安装 20/20 / build-offline -Zip 61 文件 SHA256 回验全绿；组合校验 5/6——唯一
   失败项是版本钉（宿主已静默升级 0.3.0-rc.2→rc.3，与重构无关），触发 AGENTS §4
   「宿主升级三层验收 + fork 重基线评估」待办。
+
+## 2026-12-17 提交与远端整合
+
+- 重构批次落盘为 `9b6554c`（rebase 后为 `3268fc2`），历史风格：refactor 摘要 + 正文列要点 + 验证段。
+- 远端 `11f12c3..4ece4a5` 三个提交（均为客户端半 + 文档 + render-smoke，未触 index.js/host/）：
+  `4ece4a5` 搜索结果显示父目录 + HTML 排除在打开即编辑外、`2d7ba15` desktopFiles 迁移修复
+  「在文件管理器中显示」、`8536576` 大文件编辑态行号随滚动。`git rebase origin/main`
+  冲突仅三个文档（CHANGELOG / NOTES 索引行 / notes 任务日志），按时间序双侧保留合入；
+  DEVELOPMENT/AGENTS 自动合并（远端新增 `docs/TEMP-VERIFICATION-HOME.md` 与
+  「取证优先隔离实例」规范——后续真机取证按新规执行，少动主实例）。
+- 合并树门禁：render-smoke 34 场景 +38 项（含远端 search-path / gutter-scroll /
+  desktop-reveal / html-autoedit）、host-smoke 36/36、static 68、pii 0、
+  build-offline -Zip 61 文件 SHA256 回验全绿；组合校验仍 5/6（rc.3 版本钉，待办）。
+- 网络注：GitHub 直连/DNS 均被重置，DoH（dns.alidns.com）解析新 IP +
+  `-c http.curloptResolve=github.com:443:<ip>` 成功 fetch/ls-remote；MEMORY 里
+  2026-12-12 的钉住 IP 已失效，git 操作前先 DoH 探活。
+- 合并态增量风险面：远端四功能均不触 host 路由契约（client 渲染层 / remote API），
+  各自带隔离实例真机证据；host 半证据来自本轮 13 项。合并态未再动主实例（遵守
+  新取证规范）；如需全链合并态真机，按 `docs/TEMP-VERIFICATION-HOME.md` 隔离实例跑。
