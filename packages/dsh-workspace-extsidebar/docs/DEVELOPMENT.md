@@ -438,14 +438,20 @@ AbortController，卸载时取消。
 |---|---|
 | 功能页签显隐 | `prefs.hiddenTypes`；**只留一个时功能页签行自动收起**，且最后一个不可再隐藏 |
 | 紧凑模式 / 文件树排序 | 从文件工具栏**迁移**到设置 |
-| 打开即编辑（非 MD） | `prefs.autoEdit`，普通文本直接进编辑态 |
-| 自动保存 | `prefs.autoSave`，停止输入 800ms 后保存（默认开） |
+| 打开即编辑（非 MD / HTML） | `prefs.autoEdit`，普通文本直接进编辑态；HTML/HTM 与 Markdown 一样不参与自动进入编辑（见下方 `autoEditApplies`） |
+| 自动保存 | `prefs.autoSave`，停止输入 800ms 后保存（默认开；仅对已进入编辑态的文件生效） |
 | Markdown 打开为预览 | `prefs.mdPreview`，关掉则 MD 直接进编辑态 |
 | Markdown 目录 | `prefs.mdToc` |
 | 长行折行 | `prefs.wrapLines`：开 = 视觉折行（逻辑仍是一行），关 = 底部横向滚动条 |
 
 ### 3.8 编辑态、保存与性能缓存
 
+- **自动进入编辑的判定**：`autoEditApplies(path, prefs)` 是唯一入口。非文本永远不进编辑；
+  Markdown（`md`/`markdown`）只服从 `mdPreview === false`；HTML（`html`/`htm`，大小写不敏感）
+  **始终返回 `false`**，与 Markdown 一样排除在「打开即编辑」/自动保存之外，打开先走不透明源
+  沙箱 iframe 预览；用户仍可手动点「编辑」进入源码编辑（保留原有手动编辑与保存/自动保存能力）。
+  其余文本（txt/json/tsx/jsonl 等）服从 `autoEdit === true`。语义与 Markdown 的差异是有意的：
+  Markdown 有关联的「Markdown 打开为预览」开关，HTML 没有独立编辑默认开关。
 - **编辑态跨页签保持**：`useFileEditor` 的重置 effect 依赖 **`[path, sessionId, key]`**，
   只在该文件本身变化时重置。切到别的页签再回来不会把 markdown 打回预览模式。
   编辑器在 `phase !== "ready"` 时不渲染 textarea，避免自动保存把空文档写回磁盘。

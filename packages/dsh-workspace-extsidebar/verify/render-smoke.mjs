@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, shortcutFromEvent, shortcutMatches, normalizeShortcut, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, FindBar, WsrGearIcon }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, FindBar, WsrGearIcon }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -269,6 +269,8 @@ let hookCounts = new Map();
  *  render uses. collectActions() follows a different (path-less) convention,
  *  which collides for repeated same-named siblings such as WsrMenu. */
 let walkCollect = null;
+/** Host elements (e.g. iframe / textarea) seen in the last walkActions pass. */
+let walkHosts = null;
 
 function walk(element, depth, treePath) {
   if (element === null || element === undefined || typeof element === "boolean") return;
@@ -318,6 +320,9 @@ function walk(element, depth, treePath) {
     ) {
       walkCollect.push({ props: props });
     }
+  }
+  if (walkHosts !== null && typeof type === "string") {
+    walkHosts.push(element);
   }
   if (type === React.Fragment || typeof type === "string" || type === undefined) {
     walk(element.props && element.props.children, depth + 1, treePath);
@@ -450,12 +455,19 @@ function click(predicate) {
 function walkActions() {
   let collected = [];
   walkCollect = collected;
+  walkHosts = [];
   try {
     renderWithProps(ROOT_PROPS);
   } finally {
     walkCollect = null;
   }
   return collected;
+}
+
+/** Host elements (iframe / textarea / …) drawn by the latest render. */
+function hostElements() {
+  walkActions();
+  return walkHosts || [];
 }
 
 /* ------------------------------------------------------------------ *
@@ -2467,6 +2479,61 @@ try {
   console.log(`FAIL  name search options :: ${error && error.message}`);
 }
 
+let searchPathLabelOk = false;
+try {
+  if (internals.parentPathOf("src/components/Button.tsx") !== "src/components") {
+    throw new Error("parentPathOf did not return the directory portion of a nested path");
+  }
+  if (internals.parentPathOf("README.md") !== "") {
+    throw new Error("parentPathOf should return '' for a root-level path");
+  }
+  // Render a name search with one nested hit and one root-level hit, then
+  // inspect the raw element tree for the muted path label. Exactly the nested
+  // hit gets a .wsr-rowPath; the root-level hit must not draw an empty label.
+  base(undefined, {
+    search: {
+      query: "Button",
+      mode: "name",
+      matches: [
+        { path: "src/components/Button.tsx", type: "file" },
+        { path: "README.md", type: "file" },
+      ],
+      groups: [],
+      state: "done",
+      truncated: false,
+      shown: 2,
+      scanned: 2,
+      running: false,
+    },
+  });
+  const pathLabels = [];
+  (function find(el, depth) {
+    if (el === null || el === undefined || typeof el !== "object" || depth > 40) return;
+    if (Array.isArray(el)) { el.forEach((c) => find(c, depth + 1)); return; }
+    if (typeof el.type === "function") {
+      hookIndex = 0;
+      hookPath = `spl::${el.type.name || "fn"}::${depth}`;
+      const out = el.type.prototype && typeof el.type.prototype.render === "function"
+        ? new el.type(el.props || {}).render()
+        : el.type(el.props || {});
+      find(out, depth + 1);
+      return;
+    }
+    if (el.props && el.props.className === "wsr-rowPath") pathLabels.push(el.props.children);
+    if (el.props && el.props.children) find(el.props.children, depth + 1);
+  })({ type: rootComponent, props: ROOT_PROPS }, 0);
+  if (pathLabels.length !== 1) {
+    throw new Error(`expected 1 search path label, got ${pathLabels.length}: ${JSON.stringify(pathLabels)}`);
+  }
+  if (pathLabels[0] !== "src/components") {
+    throw new Error(`unexpected search path label: ${pathLabels[0]}`);
+  }
+  searchPathLabelOk = true;
+  console.log("PASS  name search results show the parent path after the file name");
+} catch (error) {
+  console.log(`FAIL  search path label :: ${error && error.message}`);
+}
+
 let gutterScrollOk = false;
 try {
   // The edit-mode line-number gutter must be its own scroll container: the
@@ -2482,6 +2549,127 @@ try {
   console.log("PASS  the editor line-number gutter is a scroll container");
 } catch (error) {
   console.log(`FAIL  editor gutter :: ${error && error.message}`);
+}
+
+// Automatic entry into edit mode is opt-in for plain text, but Markdown and
+// HTML are preview-first: HTML/HTM must never turn into the editor on open
+// just because "open in the editor" (or auto-save) is on. The sandbox preview
+// must render, and the manual Edit button must still work.
+let htmlAutoEditOk = false;
+try {
+  const savedFetch = globalThis.fetch;
+  let statCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/workspace-region/fs/stat")) {
+      statCalls += 1;
+      return new Response(JSON.stringify({ ok: true, path: "x", bytes: 64, mtimeMs: 1700000000000 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Promise(NOOP);
+  };
+  const openWith = async (name, prefs) => {
+    base(undefined, { instances: [file(name)], active: activeFile(name) });
+    internals.prefsSource.set({
+      ...internals.prefsSource.getSnapshot(),
+      mdPreview: true,
+      autoEdit: false,
+      autoSave: true,
+      ...prefs,
+    });
+    render();
+    await flushAsync();
+    await flushAsync();
+    return render();
+  };
+  const namesFor = async (name, prefs) => {
+    statCalls = 0;
+    const names = await openWith(name, prefs);
+    return { names, statCalls };
+  };
+  try {
+    // 1. HTML/HTM (case-insensitive) open as sandbox preview, even with auto-edit on.
+    for (const name of ["page.html", "nested/page.htm", "PAGE.HTML"]) {
+      const { names, statCalls: stats } = await namesFor(name, { autoEdit: true, autoSave: true });
+      if (names.includes("SourceEditor") || names.includes("AutoSaveBar")) {
+        throw new Error(`${name} auto-entered the editor while "open in the editor" and auto-save are on`);
+      }
+      if (stats !== 0) throw new Error(`${name} requested fs/stat on open (${stats})`);
+      if (!names.includes("HtmlViewer")) throw new Error(`${name} did not render the HTML viewer`);
+      const frame = hostElements().find((el) => el.type === "iframe" && el.props && el.props.className === "wsr-htmlFrame");
+      if (frame === undefined) throw new Error(`${name} did not render the sandbox iframe`);
+      if (frame.props.sandbox !== "allow-scripts allow-popups allow-modals") {
+        throw new Error(`${name} sandbox changed: ${String(frame.props.sandbox)}`);
+      }
+      if (typeof frame.props.srcDoc !== "string" || !frame.props.srcDoc.includes("line 1 of")) {
+        throw new Error(`${name} preview iframe has no document text`);
+      }
+      const editButton = walkActions().find(
+        (action) => action.props && action.props["aria-label"] === "编辑" && typeof action.props.onClick === "function",
+      );
+      if (editButton === undefined) throw new Error(`${name} preview lost its manual Edit action`);
+    }
+
+    // 2. Manual Edit on HTML still enters the editor; auto-save status appears.
+    {
+      const opened = await openWith("manual.html", { autoEdit: true, autoSave: true });
+      if (opened.includes("SourceEditor")) throw new Error("manual.html auto-entered the editor before Edit was clicked");
+      statCalls = 0;
+      const edit = walkActions().find(
+        (action) => action.props && action.props["aria-label"] === "编辑" && typeof action.props.onClick === "function",
+      );
+      if (edit === undefined) throw new Error("manual.html preview has no Edit button");
+      edit.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) }, stopPropagation: NOOP, preventDefault: NOOP });
+      await flushAsync();
+      await flushAsync();
+      const editing = render();
+      if (!editing.includes("SourceEditor") || !editing.includes("AutoSaveBar")) {
+        throw new Error(`manual Edit did not open the HTML editor: ${editing.join(",")}`);
+      }
+      if (statCalls < 1) throw new Error("manual Edit did not load the file baseline");
+    }
+
+    // 3. The auto-edit decision matrix: HTML/HTM are excluded regardless of
+    //    the switches; Markdown keeps obeying mdPreview; other text keeps
+    //    obeying autoEdit; non-text stays read-only.
+    {
+      const prefsFor = (overrides) => ({
+        ...internals.prefsSource.getSnapshot(),
+        mdPreview: true,
+        autoEdit: false,
+        autoSave: true,
+        ...overrides,
+      });
+      const cases = [
+        ["page.html", { autoEdit: true, autoSave: true }, false],
+        ["page.html", { autoEdit: true, mdPreview: false }, false],
+        ["page.html", { autoEdit: false }, false],
+        ["page.htm", { autoEdit: true }, false],
+        ["sub/PAGE.HTML", { autoEdit: true, mdPreview: false }, false],
+        ["notes.md", { autoEdit: true, mdPreview: true }, false],
+        ["notes.md", { autoEdit: false, mdPreview: false }, true],
+        ["notes.markdown", { autoEdit: false, mdPreview: false }, true],
+        ["readme.txt", { autoEdit: true }, true],
+        ["readme.txt", { autoEdit: false }, false],
+        ["config.json", { autoEdit: true }, true],
+        ["data.jsonl", { autoEdit: true }, true],
+        ["picture.png", { autoEdit: true }, false],
+      ];
+      for (const [path, overrides, expected] of cases) {
+        const actual = internals.autoEditApplies(path, prefsFor(overrides));
+        if (actual !== expected) {
+          throw new Error(`autoEditApplies(${path}, ${JSON.stringify(overrides)}) = ${actual}, expected ${expected}`);
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+  htmlAutoEditOk = true;
+  console.log("PASS  HTML opens as sandbox preview under auto-edit/auto-save, manual Edit still works, and the auto-edit matrix keeps Markdown/plain text unchanged");
+} catch (error) {
+  console.log(`FAIL  HTML auto-edit exclusion :: ${error && error.message}`);
 }
 
 const total =
@@ -2518,8 +2706,10 @@ const total =
   (findReplaceOk ? 1 : 0) +
   (gearIconOk ? 1 : 0) +
   (nameSearchOptsOk ? 1 : 0) +
+  (searchPathLabelOk ? 1 : 0) +
   (gutterScrollOk ? 1 : 0) +
-  (desktopRevealOk ? 1 : 0);
-const expected = scenarios.length + 34;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}`);
+  (desktopRevealOk ? 1 : 0) +
+  (htmlAutoEditOk ? 1 : 0);
+const expected = scenarios.length + 36;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

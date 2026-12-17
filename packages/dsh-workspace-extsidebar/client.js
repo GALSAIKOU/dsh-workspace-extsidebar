@@ -852,7 +852,7 @@ window.__ModuleLoader__.load({
      *   treeSort      { key: 'name'|'type', dirsFirst }
      *   mdToc         markdown outline panel
      *   mdPreview     markdown opens in preview mode (editing is the alternative)
-     *   autoEdit      non-markdown text opens straight in the editor
+     *   autoEdit      non-markdown/non-HTML text opens straight in the editor
      *   autoSave      that editor saves itself (debounced) instead of waiting
      *   wrapLines     long lines fold inside the width (off = horizontal scroll)
      *   search        the saved workspace-search configuration
@@ -1153,6 +1153,13 @@ window.__ModuleLoader__.load({
       const trimmed = String(path || "").replace(/[\\/]+$/, "");
       const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
       return at === -1 ? trimmed : trimmed.slice(at + 1);
+    }
+
+    /** Directory portion of a workspace-relative path ('' for a root-level entry). */
+    function parentPathOf(path) {
+      const trimmed = String(path || "").replace(/[\\/]+$/, "");
+      const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+      return at === -1 ? "" : trimmed.slice(0, at).replace(/\\/g, "/");
     }
 
     /** A direct child path of one tree level (`''` is the workspace root). */
@@ -2819,6 +2826,7 @@ window.__ModuleLoader__.load({
         ".wsr-rowName{overflow:hidden;text-overflow:ellipsis;min-width:0}",
         ".wsr-rowName[data-dir='true']{font-weight:500}",
         ".wsr-rowName[data-chain='true']{color:var(--dsw-alias-label-primary)}",
+        ".wsr-rowPath{margin-left:6px;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-rowMeta{flex:none;font-size:10px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-rowErr{color:var(--dsw-alias-label-danger,#dc2626);cursor:default}",
         ".wsr-rowErr:hover{background:transparent}",
@@ -5676,6 +5684,9 @@ window.__ModuleLoader__.load({
                 )
               : row.name,
           ),
+          row.search === true && row.contentHunk !== true && parentPathOf(row.path) !== ""
+            ? h("span", { className: "wsr-rowPath" }, parentPathOf(row.path))
+            : null,
           row.contentParent === true && typeof row.hits === "number"
             ? h("span", { className: "wsr-hunkCount" }, String(row.hits))
             : null,
@@ -7943,16 +7954,24 @@ window.__ModuleLoader__.load({
       return ext === "md" || ext === "markdown";
     }
 
+    /** Whether a file extension is an HTML document (sandbox preview). */
+    function isHtmlPath(path) {
+      const ext = extOf(path);
+      return ext === "html" || ext === "htm";
+    }
+
     /**
      * Whether a viewer may ENTER edit mode on its own for this file.
      *
-     * Two independent settings drive it: markdown obeys "open in preview mode"
-     * (editing is the alternative), everything else obeys "open in the editor".
-     * Anything that is not text stays read-only.
+     * Two independent settings drive it: markdown and HTML are preview-first
+     * (HTML is excluded from "open in the editor" like Markdown; it only
+     * enters edit mode when the user clicks Edit), and everything else obeys
+     * "open in the editor". Anything that is not text stays read-only.
      */
     function autoEditApplies(path, prefs) {
       if (!isTextLikePath(path)) return false;
       if (isMarkdownPath(path)) return prefs.mdPreview === false;
+      if (isHtmlPath(path)) return false;
       return prefs.autoEdit === true;
     }
 
@@ -12666,12 +12685,12 @@ window.__ModuleLoader__.load({
           ),
         ),
         h(SettingsRow, {
-          title: localized(t, "settings.autoEdit", "打开即编辑（非 Markdown）", "Open text files in the editor"),
+          title: localized(t, "settings.autoEdit", "打开即编辑（非 Markdown / HTML）", "Open files in the editor (except Markdown / HTML)"),
           hint: localized(
             t,
             "settings.autoEditHint",
-            "开启后，普通文本文件直接进入编辑模式；Markdown 由下面的预览开关决定。",
-            "When on, plain text opens straight in the editor; markdown follows the preview switch below.",
+            "开启后，普通文本文件直接进入编辑模式；Markdown 由下面的预览开关决定，HTML 始终先以沙箱预览打开（仍可手动点编辑）。",
+            "When on, plain text opens straight in the editor; markdown follows the preview switch below, and HTML always opens as a sandboxed preview first (Edit still works).",
           ),
           checked: prefs.autoEdit === true,
           onChange: (next) => set({ autoEdit: next }),

@@ -1310,3 +1310,87 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   主进程命令行核对无 `--remote-debugging-port`。
 
 遗留：无。
+
+## 2026-12-16 文件搜索结果名后展示所在路径
+
+需求：文件搜索展示结果时，在结果名后面显示文件所在（父）目录，便于同名文件区分；
+窄栏优先，不挤占文件名。
+
+实现（仅 `client.js` + `verify/render-smoke.mjs`，无新文案 / 无 fork / 无 Host 改动）：
+- 新增 `parentPathOf(path)`（紧邻 `baseName`）：取工作区相对路径的目录段，反斜杠归一为 `/`，
+  根目录条目返回 `""`。
+- 新增 CSS `.wsr-rowPath`：`margin-left:6px;flex:0 1 auto;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--dsw-alias-label-secondary)`。
+- `renderRow` 在 `row.search===true && row.contentHunk!==true && parentPathOf(row.path)!==""` 时，
+  于 `.wsr-rowName` 后渲染 `<span class="wsr-rowPath">父目录</span>`。
+  名称搜索 / 内容搜索的文件分组行都覆盖；内容命中行（hunk）与根目录文件不显示（避免空标签）。
+  文案是路径数据、非本地化字符串，故 zh/en 词典无需新增键。
+- `render-smoke.mjs`：新增 `search-path` 回归——渲染名称搜索（嵌套命中 + 根命中），
+  断言恰好一个 `.wsr-rowPath` 且文本为 `src/components`；`parentPathOf` 双路径单测；
+  expected `scenarios.length + 34 → +35`。旧代码无该元素会 FAIL。
+
+验证：
+- 门禁：`node --check` + `run-all.ps1` 5 步全过（静态 51 / PII 56 文件 0 命中 /
+  渲染 34 场景 + 35 附加项含 search-path / 宿主半冒烟 / 组合 6）。
+- 真机（C 层，隔离 Web 实例：`DSH_HOME`=临时目录、profile=verify、`install.ps1 -Dev`
+  junction 指向本仓 bundle，headless Edge + CDP 驱动）：打开第四栏 → 文件页签 →
+  名称搜索 `Button`，结果行 `Button.tsx` 名字后显示 `src/components`（计算样式
+  `rgb(97,102,107)` / 10px / nowrap / ellipsis / 6px 左间距）；搜索 `README`，
+  根目录文件 `README.md` 无路径标签；`Runtime.exceptionThrown=[]`。
+  证据 `tmp/evidence/searchpath/`（03-column-open / 04-search-results / 05-root-result /
+  evidence.json）。探针为一次性脚本，验证后已清理。
+- 收尾：隔离 Web 实例已停、夹具文件与临时 home 已删、端口已释放；
+  主 DSH 进程命令行 / 端口 58482 与前置记录一致，未触碰主实例。
+
+遗留：无。
+
+## 2026-12-16 自动保存 / 打开即编辑下单 HTML 仍进入编辑态
+
+需求：开启自动保存时 HTML 像 Markdown 一样排除在「打开即编辑」之外，打开先查看而非编辑。
+
+实现（`client.js` + `verify/render-smoke.mjs` + 文档，无 fork / Host 改动）：
+- 新增 `isHtmlPath(path)`（`extOf` 已小写化，`html` / `htm` 大小写不敏感）。
+  `autoEditApplies` 在 Markdown 判定后追加 `if (isHtmlPath(path)) return false;`——
+  HTML 无论 `autoEdit` / `autoSave` / `mdPreview` 组合如何，都不自动进入编辑态；打开走原有
+  `HtmlViewer` 沙箱 iframe 预览。用户手动点「编辑」仍经 `editor.startEdit()` 进入
+  `SourceEditor`（自动保存状态栏照常），能力未删。Markdown 仍只服从 `mdPreview === false`，
+  其他文本仍只服从 `autoEdit === true`；`autoSave` 本身不改语义（它只在已进入编辑后生效）。
+- 设置项文案 + 提示改为「打开即编辑（非 Markdown / HTML）」并说明 HTML 先沙箱预览、
+  可手动编辑；zh / en 同步。未新增持久化键、未改 `prefs.autoEdit` 存储语义。
+- `render-smoke.mjs`：新增 `html-autoedit` 回归（`walkActions` 同步记录宿主 `iframe`
+  元素，用于断言 `srcDoc` 与 `sandbox`）：开启 `autoEdit:true` + `autoSave:true` 时
+  `page.html` / `nested/page.htm` / `PAGE.HTML` 渲染 `HtmlViewer` + `.wsr-htmlFrame`
+  沙箱 iframe，无 `SourceEditor` / `AutoSaveBar`、无 `fs/stat` 请求；手动点「编辑」后
+  进入编辑器且出现自动保存状态栏；`autoEditApplies` 判定矩阵覆盖 HTML/HTM 各开关组合、
+  Markdown 仍随 `mdPreview`、普通文本仍随 `autoEdit`、图片恒 false。expected +35 → +36。
+  HEAD 旧 client 跑新 smoke 该组 FAIL（旧行为被抓住），新 client `html-autoedit ok`。
+- 文档同步：`docs/DEVELOPMENT.md` §3.7 / §3.8、`docs/USAGE.md`、`CHANGELOG.md` [Unreleased]。
+
+验证：
+- 静态：`node --check` client.js / render-smoke.mjs / 真实运行 bundle 均通过。
+- 门禁：`run-all.ps1` 见下方本轮最终结果；渲染冒烟 34/34 场景 + 36 附加项全过（含 `html-autoedit`）。
+- 真机 C 层（隔离 Web 实例，`DSH_HOME`=临时目录 `dsh-wse-htmledit-*`，profile=verify，
+  `install.ps1 -Dev` junction 指向本仓；headless Edge/CDP + 真实鼠标点击）：
+  第四栏 → 设置：默认 `autoSave=true` / `autoEdit=false`，勾选「打开即编辑」后
+  `localStorage[dsh.workspace-region.v1.prefs.v2]` 同时 `autoEdit:true` + `autoSave:true`；
+  关闭设置，文件树打开 `html-viewer-probe.html`：渲染 `iframe.wsr-htmlFrame`
+  （`sandbox="allow-scripts allow-popups allow-modals"`、`srcDoc` 5566 字符），无 textarea、
+  无自动保存状态栏、保留手动「编辑」按钮；通过 CDP attach 到不透明源 srcdoc iframe 目标
+  验证：标题、内联 CSS 渐变、计数按钮点击 `0→1`、`origin=null`、parent/localStorage 均
+  `SecurityError`；刷新页面后偏好保留（autoEdit/autoSave=true），HTML 页签恢复仍为
+  iframe 预览；手动点「编辑」进入编辑器（textarea 全文与磁盘一致、显示「自动保存已开启」）；
+  点普通文本 `plain-text-autoedit.txt` 仍直接进入编辑器（textarea 内容正确、自动保存状态栏）；
+  切回 HTML 页签仍为沙箱预览；打开/预览/刷新/切页签后磁盘 HTML 字节数不变（自动保存未写入）。
+  `Runtime.exceptionThrown=[]`，无 console error。证据 `tmp/evidence/htmledit/`
+  （01-column-open、02-settings-before、03-settings-autoedit-on、04-html-opened-preview、
+  04b-html-sandbox-view、05-after-reload、06-manual-edit、07-plain-text-auto-edit、
+  08-html-tab-again-preview、evidence.json、run.log）。
+- 说明：验证期间一次 shell 的 `_common.ps1` dot-source 因未带 BOM 被拒绝，脚本继续误把
+  `C:\Users\Administrator` 当作 DSH home 生成过 `profiles\verify` 临时目录；已核对仅含
+  该测试 profile（`dsh-profile-verify`）与指向本仓的 4 个 junction，使用 `rmdir` 移除 junction
+  后彻底删除，真实 `~/.dsh` 未被写入，仓库源文件完好；后续命令改用显式临时目录并成功。
+- 收尾：隔离 Web 实例与 headless Edge 已停，临时 home / 探针 / 夹具工作区 / Edge profile
+  已删除；仅主 DSH PID 14272 与端口 58482 保持原样，未触碰主实例。
+
+遗留：无（`sandbox` 属性未含 `allow-same-origin` 是有意设计；srcDoc 中相对路径外部资源
+在无 base URL 时无法加载属于既有沙箱预览行为，不在本次需求范围）。
