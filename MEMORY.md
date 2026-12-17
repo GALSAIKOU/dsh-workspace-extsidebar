@@ -8,10 +8,11 @@
 - DSH home：`%USERPROFILE%\.dsh`；使用中的 profile：`profiles\desktop`（另有 `profiles\web` 空壳）
 - DSH CLI：`E:\work\dsh\resources\runtime\cli\bin\dsh.cmd`（`--version` / `--profile <p> --dump-config`）
 - DSH 升级渠道：官方滚动链接 `https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe`（GitHub release 无安装包资产）；`resources/app-update.yml` 的 feed 目录对本机返回 404
-- GitHub 推送：本机 DNS 可能把 `github.com` 解析到不可用边缘 IP（2026-12-12 为
-  `57.155.223.240`）；单次推送用
-  `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:20.27.177.113 push origin main`
-  （可先 `curl --resolve` 探活，详见 `docs/LESSONS.md`）
+- GitHub 推送/拉取：本机 DNS 常把 `github.com` 解析到不可用边缘 IP 且 IP 会漂移
+  （2026-12-12 为 `57.155.223.240`，2026-12-17 钉死 IP 也超时）。可靠做法：
+  先 DoH 解析新 IP（`curl "https://dns.alidns.com/resolve?name=github.com&type=A"`），
+  再 `git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:<IP> fetch|push origin`；
+  网络时通时断时多试几次（详见 `docs/LESSONS.md`）
 - 运行时自带 Node 24.22.3（0.3.0-rc.2 起）；系统 Node `C:\Program Files\nodejs\node.exe` v24.14.0
 - DSH Desktop 进程名：`DeepSeek Harness`（安装脚本据此判断是否运行中）
 - 本机 profile 已登记插件：`@linxin666/dsh-remote-web-ui`、`dsh-better-sidebar`、`dsh-ctrl-enter-submit`、`dsh-our-free-model`；本仓新增 `dsh-client-ui-layout-4col` 与 `dsh-workspace-extsidebar`
