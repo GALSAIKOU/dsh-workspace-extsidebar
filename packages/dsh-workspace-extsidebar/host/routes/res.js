@@ -115,10 +115,15 @@ function withinRoot(root, abs) {
 
 /** Split text into pages of at most `limit` lines, mirroring read's shape. */
 function pageText(text, offset, limit) {
+  if (text === '') return { offset, text: '', lines: 0, eof: true }
   const all = text.split('\n')
-  // A trailing newline terminates the last line instead of starting one.
+  // A trailing newline terminates the last line instead of starting one, so
+  // it is not counted as an extra physical line (same contract as the host's
+  // workspace-file read: the page text joins its lines without a final one).
+  if (text.endsWith('\n')) all.pop()
   const last = all.length
-  const start = Math.max(1, Math.min(offset, last))
+  if (offset > last) return { offset, text: '', lines: 0, eof: true }
+  const start = Math.max(1, offset)
   const slice = all.slice(start - 1, start - 1 + limit)
   return {
     offset: start,

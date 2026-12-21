@@ -294,6 +294,23 @@ AbortController，卸载时取消。
   命中 / `openBar` 调用递增 `focusTick`，Markdown 预览自有查找器同样在 `onFind` 递增，
   效果里 `focus()` + `select()`；`autoFocus` 只负责首次挂载。这样查找条已打开、焦点在
   内容区时再按 `Ctrl+F`（无选区）也能回到查找框并全选原查询，且平时渲染不会抢焦点。
+- **物理行跳转（Ctrl+G，2026-12-21）**：列内本地快捷键 `DEFAULT_SHORTCUTS.goToLine`
+  （默认 `Ctrl+G`，随 `prefs.shortcuts.goToLine` 持久化并在设置页快捷键分组录制/重置）。
+  `handleColumnKeyDown` 命中后只派发 pane 作用域的 `wsr:go-to-line`（`detail.paneIndex`），
+  由当前窗格查看器自己的 `useGoToLine` 监听接收并置 `handled`，不串扰分屏另一窗格。
+  焦点在第四栏内但不在窗格上（刚点击文件树行后焦点落到 `<body>` 或树行、页签条）时，
+  若活动元素不是输入框/编辑区，回落到 `tabs.activePane`；焦点在外部可编辑控件时不抢键。
+  `GoToLineBar` 与 `FindBar` 独立（各自维护状态，不共享按钮）；输入框 `inputMode=numeric`，
+  显示 `1–N`，回车提交、`Esc`/关闭按钮退出（`focusTick` 重聚焦机制与 `FindBar` 相同）；
+  越界夹到 `[1, N]`，非法输入保留打开并显示 `请输入 1–N 的行号`。
+  物理行 = 源文件 1 起始行号：`lineCountOfText` / `rawLineStartOffset`（CRLF 安全）定位；
+  文本/代码预览 `scrollCodeToPhysicalLine` 用 DOM `Range` 取行首真实矩形（折行后仍精确）；
+  编辑态 `jumpTextareaToLine` 用 `textareaOffsetOf` 映射文本区偏移，通过同宽 `pre-wrap`
+  镜像测量折行后行顶再设 `scrollTop`，光标落在行列首且行号槽同步；Markdown 块由 chunk
+  的 `data-src-line` 选中最近包含块；JSONL 按 `data-jsonl-line` 选精确行/下一条记录；
+  HTML 沙箱预览无源码映射。内容搜索打开文件时的 `cursorLine` 在文本 / Markdown / JSONL
+  预览也复用同一物理行定位。回归：`render-smoke` 的 `go-to-line`（解析/偏移/Markdown
+  源码行/GoToLineBar/设置默认值），真机隔离 Web 覆盖预览、编辑、Markdown、JSONL、设置。
 - **分屏拖拽**（四处修复叠加，缺一不可）：
   1. `SplitPanes` 用**比例**做拖动基准，且 commit 时读 ref 中的最新 `tabs`，
      不再用手势起始帧的 px；
@@ -337,6 +354,11 @@ AbortController，卸载时取消。
 - 生命周期：`dangerouslySetInnerHTML` 只在 `html` 变化时重写 DOM，搜索高亮
   期间 `html` 不变，因此 React 不会把标记冲掉。
 - 快捷键 Ctrl/Cmd+F 在预览挂载时打开；**收起/展开与文件工具条无关**。
+- 物理行映射（2026-12-21）：`chunks/markdown.js` 的 `sourceLinesOf` 在归一化 CRLF 后
+  跳过 front matter，但保留真实 1 起始行号；每个渲染块带 `data-src-line`（标题、段落、
+  代码块、列表、引用、表格、分割线）。`markdownBlockForPhysicalLine` 取 `<= 行号` 的
+  最近块（早于首块时落到首块），用于 Ctrl+G 与内容搜索结果 `cursorLine` 的预览定位。
+  `markdownToc` 与 `renderMarkdown` 共用同一源码切分，标题 id 保持对齐。
 - `.wsr-previewBody[data-md='true']` 关闭外层滚动，由 `markdownBody` 自己滚，
   避免双滚动条。
 
@@ -463,8 +485,17 @@ AbortController，卸载时取消。
   `*` / `?` / `**` / `[...]` / `{a,b}`、无斜杠按 basename 匹配、正斜杠分隔）过滤：
   排除规则命中的目录不再下探，白名单规则用「探针子路径」判断目录是否可能包含
   命中文件。过滤文本使请求参数超过 6000 字符时两端都回 `filters-too-long`。
-- **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`，
-  可保存 / 应用 / 删除；名字重复时覆盖，空名拒绝。
+- **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`（全局偏好，
+  随 `prefs.v2` 持久化），保存全部 13 个搜索配置字段（`mode` / `include` / `exclude` /
+  `caseSensitive` / `wholeWord` / `regex` / `includeHidden` / `respectGitignore` /
+  5 条默认过滤规则开关），不保存搜索词。名字 trim 后空名拒绝、同名原地覆盖；
+  `normalizePresets` 去空名/重名并丢弃未知字段，`sameSearchPrefs` 判断当前配置是否
+  匹配某个已保存配置（用于菜单 ✓ 与按钮高亮）。菜单（工具栏书签按钮）分区展示
+  切换、管理配置（删除走居中 `ConfirmDialog`）与「恢复默认搜索配置」；过滤面板底部
+  也有「保存为配置…」。切换用 `normalizeSearchPrefs(setup)` 写入 `prefs.search`，同步
+  `tabs.search.mode` 并清掉旧结果，但**保留当前查询**、`searchArmedRef=true` 并递增
+  `searchEpoch` 以立即重跑；切换后若树隐藏且产生结果按既有逻辑自动展开树侧栏。
+  搜索配置保存/切换回归见 `render-smoke` 的 `search-presets`。
 - **名称搜索（无总量上限 + 空目录 + 大小写/正则 + 包含/排除 glob）**：客户端请求
   `GET /workspace-region/res/names?sessionId&q&case&regex&hidden&gitignore&include&exclude`，Host 用
   `rg --files` 列出可见文件（`respectGitignore` / `includeHidden` 语义与宿主搜索
@@ -517,6 +548,7 @@ AbortController，卸载时取消。
 | Markdown 打开为预览 | `prefs.mdPreview`，关掉则 MD 直接进编辑态 |
 | Markdown 目录 | `prefs.mdToc` |
 | 长行折行 | `prefs.wrapLines`：开 = 视觉折行（逻辑仍是一行），关 = 底部横向滚动条 |
+| 页签条行数 | `prefs.instRows`（1 / 2，默认 1）：`data-rows='2'` 时页签换行并在条内纵向滚动；设置页下拉与页签条「▾（更多）」底部快捷按钮共用同一偏好；`revealInScrollBox()` 在打开/切换/恢复页签后把当前页签滚入可视区（单行横向 / 两行纵向，不滚动祖先） |
 
 ### 3.8 编辑态、保存与性能缓存
 
@@ -537,6 +569,30 @@ AbortController，卸载时取消。
   行号槽必须声明 `overflow:hidden`（成为可滚动容器），否则 `gutter.scrollTop =
   area.scrollTop` 会被静默忽略，大文件编辑态行号停在第一屏；render-smoke 的
   `gutter-scroll` 守卫该规则。
+- **行号按物理行显示（2026-12-21）**：
+  - 预览不再用「左列一串行号 + 右列整段文本」两列独立排版（软换行会让两列错位）：
+    每个物理行渲染为 `.wsr-codeRow`（grid：`.wsr-codeNo` 固定宽度行号列 + `.wsr-codeText`
+    可 `pre-wrap` 文本列），同一网格行共享行高，折行后行号仍钉在物理行首行；大文件沿用
+    `CODE_CHUNK_LINES`/`content-visibility` 分块，每块内含 `.wsr-codeRow` 列表。
+    `physicalTextLines(text, lines)` 统一拆分物理行（CRLF/CR/LF 归一，末尾终止符不
+    另起一行；宿主 `lines` 为权威计数，补齐 DSH 以尾部 `\n` 表示的末尾空物理行）。
+    Host `/workspace-region/res/read` 的 `pageText` 与宿主工作区读取对齐：末尾换行
+    不额外计入 `lines`，页文本不带最后一行后的终止符。
+  - 编辑态行号槽虚拟化：`.wsr-editorGutterLayer` 只渲染可见范围 ±2 行，编号的
+    `top` 由离屏 `.wsr-editorMirror`（与 textarea 同字体/宽度/`pre-wrap`）的 DOM
+    `Range` 行首矩形扣半行距测得折行后的物理行顶；`.wsr-editorGutterPad` 高度对齐
+    `textarea.scrollHeight`，滚动仍靠 `gutter.scrollTop = area.scrollTop`。CRLF/CR
+    被 textarea 归一后的尾部空行使 `.wsr-editorMirror` 渲染行数可能多一行，但物理行号
+    只到源文件物理行为止；`ResizeObserver` 在宽度/滚动条变化时清缓存重测。
+    镜像测量只在 `wrapOn && numberCount <= EDITOR_MIRROR_MAX_LINES`（2000 行）时启用；
+    更大的文件回退固定 18px 步进（不因每次按键强制重排整篇镜像，输入延迟从 ~95ms/键
+    降到 ~15–25ms/键），>2000 行且折行时行号槽不再逐行实测。
+    `scrollCodeToPhysicalLine` 优先用 `.wsr-codeRow[data-line]` 的真实矩形定位（分块
+    预览先强制目标块 `content-visibility: visible` 再逐帧修正）；编辑态查找、
+    `Ctrl+G` 跳转后同步行号槽。
+  - `render-smoke` 的 `physical-lines` 回归覆盖 `physicalTextLines`（空文件/末尾换行/
+    CRLF/CR/尾部空物理行）、`buildCodeRowChunks`、预览物理行 `.wsr-codeRow` 编号以及
+    物理行 CSS/镜像/虚拟槽规则（expected `scenarios + 46`）。
 - **加载与切换性能**：
   - `useWholeText` 首页快绘（首 2000 行返回即渲染，后续页在后台补全）+ 模块级 8 项
     文本 LRU 缓存（保存/重载/刷新/focus/切工作区失效）；
@@ -547,6 +603,15 @@ AbortController，卸载时取消。
   - `writePersisted` 单次 `JSON.stringify` 对比原文，`persistTabs` 对连续拖拽做
     150ms 尾随节流；整栏首次展开延后一帧跑 git/VCS 探测；终端 `ResizeObserver`
     rAF 合帧 + 尺寸去重。
+  - 大文本查看器：文本/代码预览 >1500 行或 >400KB 按 `CODE_CHUNK_LINES=100` 分块
+    （`buildCodeRowChunks` + `.wsr-codeChunk{content-visibility:auto}`，块内每物理行一个
+    `.wsr-codeRow`）；JSONL >1000 行按 `JSONL_ROW_HEIGHT=26.5px` 固定行高窗口化（上下
+    `.wsr-jsonlSpacer`，只解析/渲染视口 ±8 行，`scrollJsonlToPhysicalLine` 直接算
+    `scrollTop`）；Markdown `html`/`toc`/`markdownLineCount` 按 `state.text` useMemo，
+    文档内查找最多创建 `FIND_TEXT_LIMIT`（500）个 `<mark>`；`readFullText` 拼接 2000
+    行分页时补回页边界 `\n`（此前 `parts.join("")` 会把每页末行与下页首行合并）。
+    no-wrap 分块额外给 `.wsr-codeChunk{width:max-content;min-width:100%}`，否则
+    `content-visibility` 块会吞掉横向滚动溢出。
 
 ## 4. 扩展点（给后续批次）
 

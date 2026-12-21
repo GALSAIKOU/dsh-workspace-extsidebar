@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, findQueryFromSelection, selectedTextInPane, findInputTextInPane, textareaOffsetOf, FindBar, WsrGearIcon, normalizeSearchPrefs, DEFAULT_SEARCH_PREFS }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, revealInScrollBox, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, findQueryFromSelection, selectedTextInPane, findInputTextInPane, textareaOffsetOf, FindBar, WsrGearIcon, normalizeSearchPrefs, normalizePresets, sameSearchPrefs, DEFAULT_SEARCH_PREFS, DEFAULT_SHORTCUTS, lineCountOfText, rawLineStartOffset, parseLineNumberInput, markdownBlockForPhysicalLine, GoToLineBar, scrollCodeToPhysicalLine, jumpTextareaToLine, scrollJsonlToPhysicalLine, lineOfTextOffset, physicalTextLines, buildCodeRowChunks }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -878,6 +878,144 @@ try {
   console.log(`FAIL  configurable shortcuts :: ${error && error.message}`);
 }
 
+// Physical-line jump (Ctrl+G): offsets count source lines (CRLF included),
+// Markdown blocks carry real source line numbers after front matter, the
+// go-to-line bar submits on Enter / dismisses on Esc, and Settings exposes the
+// configurable default binding.
+let goToLineOk = false;
+try {
+  if (internals.lineCountOfText("") !== 0) throw new Error("empty text should have 0 lines");
+  if (internals.lineCountOfText("a\n") !== 2) throw new Error("a trailing newline should add a physical line");
+  if (internals.lineCountOfText("a\r\nb\r\nc") !== 3) throw new Error("CRLF text line count is wrong");
+  const crlf = "a\r\nb\r\nc";
+  if (internals.rawLineStartOffset(crlf, 1) !== 0) throw new Error("line 1 offset is not 0");
+  if (internals.rawLineStartOffset(crlf, 2) !== 3) throw new Error("line 2 offset across CRLF is wrong");
+  if (internals.rawLineStartOffset(crlf, 3) !== 6) throw new Error("line 3 offset across CRLF is wrong");
+  if (internals.rawLineStartOffset(crlf, 99) !== 6) throw new Error("out-of-range line did not clamp to the last line");
+  if (internals.parseLineNumberInput(" 12 ") !== 12) throw new Error("parseLineNumberInput rejected padded digits");
+  for (const bad of ["", "0", "-1", "abc", "1.5"]) {
+    if (internals.parseLineNumberInput(bad) !== null) {
+      throw new Error(`parseLineNumberInput accepted invalid input ${JSON.stringify(bad)}`);
+    }
+  }
+  if (internals.DEFAULT_SHORTCUTS.goToLine !== "Ctrl+G") {
+    throw new Error(`goToLine default is ${JSON.stringify(internals.DEFAULT_SHORTCUTS.goToLine)}`);
+  }
+  const gEvent = { code: "KeyG", key: "g", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+  if (!internals.shortcutMatches(gEvent, "Ctrl+G")) throw new Error("Ctrl+G did not match");
+  if (internals.shortcutMatches({ ...gEvent, shiftKey: true }, "Ctrl+G")) throw new Error("Ctrl+Shift+G matched Ctrl+G");
+
+  // The markdown chunk keeps physical source line numbers after front matter.
+  const mdPath = path.join(path.dirname(target), "chunks", "markdown.js");
+  const mdWindow = {};
+  new Function("window", fs.readFileSync(mdPath, "utf8"))(mdWindow);
+  const md = mdWindow.__wsrChunks__ && mdWindow.__wsrChunks__.markdown;
+  if (!md) throw new Error("markdown chunk did not register");
+  const mdText = "---\ntitle: x\n---\n# Heading\n\nparagraph\nline2\n\n```js\ncode\n```\n- item\n";
+  const mdHtml = md.renderMarkdown(mdText);
+  for (const needle of [
+    '<h1 id="md-0" data-src-line="4">',
+    '<p data-src-line="6">',
+    '<pre class="wsr-codeBlock" data-src-line="9" data-lang="js">',
+    '<ul data-src-line="12">',
+  ]) {
+    if (!mdHtml.includes(needle)) {
+      throw new Error(`markdown output missing ${needle}: ${mdHtml}`);
+    }
+  }
+  const mdToc = md.markdownToc(mdText);
+  if (mdToc.length !== 1 || mdToc[0].id !== "md-0" || mdToc[0].label !== "Heading") {
+    throw new Error(`markdown TOC mismatch: ${JSON.stringify(mdToc)}`);
+  }
+  const blocks = [4, 9, 12].map((line) => ({ getAttribute: () => String(line) }));
+  const fakeRoot = { querySelectorAll: () => blocks };
+  if (internals.markdownBlockForPhysicalLine(fakeRoot, 10) !== blocks[1]) {
+    throw new Error("line 10 did not resolve to the block starting at line 9");
+  }
+  if (internals.markdownBlockForPhysicalLine(fakeRoot, 1) !== blocks[0]) {
+    throw new Error("a line before the first block did not fall forward");
+  }
+  if (internals.markdownBlockForPhysicalLine(fakeRoot, 99) !== blocks[2]) {
+    throw new Error("a line after the last block did not clamp to the last block");
+  }
+
+  // GoToLineBar: input semantics + focusTick focus/select + error text.
+  const findInput = (el) => {
+    if (el === null || el === undefined || typeof el !== "object") return null;
+    if (Array.isArray(el)) {
+      for (const child of el) {
+        const hit = findInput(child);
+        if (hit !== null) return hit;
+      }
+      return null;
+    }
+    if (el.props && typeof el.props.className === "string" && el.props.className.includes("wsr-goToLineInput")) {
+      return el;
+    }
+    return el.props ? findInput(el.props.children) : null;
+  };
+  hookIndex = 0;
+  hookPath = "gol-test";
+  hookStore = new Map();
+  const barCalls = { submit: 0, close: 0 };
+  const barProps = {
+    t: (key) => key,
+    value: "42",
+    lineCount: 120,
+    focusTick: 0,
+    error: "",
+    onChange: NOOP,
+    onSubmit: () => {
+      barCalls.submit += 1;
+    },
+    onClose: () => {
+      barCalls.close += 1;
+    },
+  };
+  const bar0 = internals.GoToLineBar(barProps);
+  const inputEl = findInput(bar0);
+  if (inputEl === null || !inputEl.props.ref) throw new Error("GoToLineBar input is not ref-attached");
+  const focusCalls = { focus: 0, select: 0 };
+  inputEl.props.ref.current = {
+    focus() {
+      focusCalls.focus += 1;
+    },
+    select() {
+      focusCalls.select += 1;
+    },
+  };
+  hookIndex = 0;
+  internals.GoToLineBar({ ...barProps, focusTick: 1 });
+  if (focusCalls.focus !== 1 || focusCalls.select !== 1) {
+    throw new Error(`focusTick did not focus/select the line input (${JSON.stringify(focusCalls)})`);
+  }
+  inputEl.props.onKeyDown({ key: "Enter", preventDefault: NOOP, stopPropagation: NOOP });
+  if (barCalls.submit !== 1) throw new Error("Enter did not submit the line number");
+  inputEl.props.onKeyDown({ key: "Escape", preventDefault: NOOP, stopPropagation: NOOP });
+  if (barCalls.close !== 1) throw new Error("Escape did not dismiss the line jump bar");
+  const errorJson = JSON.stringify(internals.GoToLineBar({ ...barProps, error: "invalid" }));
+  if (!errorJson.includes("wsr-findErr") || !errorJson.includes("1–120")) {
+    throw new Error("the invalid-input state did not render the range error");
+  }
+
+  // Settings exposes the configurable Ctrl+G binding.
+  base();
+  render();
+  const opened = click((action) => action.label.includes("设置") || /setting/i.test(action.label));
+  if (!opened) throw new Error("the settings button was not found");
+  render();
+  const shortcutValues = collectActions()
+    .filter((action) => action.props && action.props.className === "wsr-setShortcut")
+    .map((action) => action.props.children);
+  if (!shortcutValues.includes("Ctrl+G")) {
+    throw new Error(`settings shortcut fields = ${JSON.stringify(shortcutValues)}`);
+  }
+  goToLineOk = true;
+  console.log("PASS  physical line jump parses lines, maps markdown source lines, and exposes Ctrl+G in Settings");
+} catch (error) {
+  console.log(`FAIL  physical line jump :: ${error && error.message}`);
+}
+
 // Selection → search prefill: Ctrl+F / Ctrl+Shift+F with text selected in the
 // file content area seed the find bar / workspace search box with that text
 // (VSCode-style). Drives the real column keydown handler with a stubbed DOM
@@ -1407,6 +1545,117 @@ try {
   console.log(`FAIL  full-path tab open :: ${error && error.message}`);
 }
 
+// A full path typed into the search box while the content area is SPLIT must
+// open in the FOCUSED pane, not only become an active strip tab next to
+// unchanged panes. Drive the real FileTabBody search input and debounce.
+let pathSplitOk = false;
+await (async () => {
+  const savedFetch = globalThis.fetch;
+  const savedSetTimeout = globalThis.window.setTimeout;
+  const savedClearTimeout = globalThis.window.clearTimeout;
+  const absolute = "F:\\outside\\note.txt";
+  const key = `file:${absolute}`;
+  const payload = { ok: true, absolutePath: absolute, token: "split-token", name: "note.txt" };
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/workspace-region/res/open")) {
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Promise(NOOP);
+  };
+  const openFullPath = async (tabsOverrides) => {
+    base(undefined, tabsOverrides);
+    const timers = [];
+    globalThis.window.setTimeout = (fn, delay, ...args) => {
+      if (delay === 250) {
+        timers.push(() => fn(...args));
+        return -timers.length;
+      }
+      return savedSetTimeout(fn, delay, ...args);
+    };
+    globalThis.window.clearTimeout = (id) => {
+      if (typeof id === "number" && id < 0) return;
+      savedClearTimeout(id);
+    };
+    try {
+      render();
+      const input = walkActions().find(
+        (action) => action.props && action.props.className === "wsr-filebarInput",
+      );
+      if (input === undefined) throw new Error("the file search input was not found");
+      input.props.onChange({ target: { value: absolute } });
+      render();
+    } finally {
+      globalThis.window.setTimeout = savedSetTimeout;
+      globalThis.window.clearTimeout = savedClearTimeout;
+    }
+    if (timers.length === 0) throw new Error("typing a full path scheduled no search run");
+    lastCommit = null;
+    timers[timers.length - 1]();
+    await flushAsync();
+    await flushAsync();
+    if (lastCommit === null) throw new Error("the full-path search did not commit tabs");
+    return lastCommit;
+  };
+  try {
+    // Focused pane 1: pane 0 keeps its file, pane 1 receives the external tab.
+    const right = await openFullPath({
+      layout: "side",
+      instances: [file("a.md"), file("b.md")],
+      panes: [pane("a.md"), pane("b.md")],
+      paneCols: [0.5, 0.5],
+      activePane: 1,
+      active: activeFile("b.md"),
+    });
+    if (right.activePane !== 1) throw new Error(`focused pane moved to ${right.activePane}`);
+    if (right.panes[0] !== pane("a.md") || right.panes[1] !== key) {
+      throw new Error(`focused pane 1 did not receive the opened tab: ${JSON.stringify(right.panes)}`);
+    }
+    if (right.active.file !== key) throw new Error(`the external tab is not active: ${right.active.file}`);
+    const row = right.instances.find((item) => item.key === key);
+    if (row === undefined || row.external !== true || row.token !== "split-token") {
+      throw new Error("the committed external tab row is missing or wrong");
+    }
+    // Focused pane 0: the mirror case catches a hard-coded non-focused index.
+    const left = await openFullPath({
+      layout: "side",
+      instances: [file("a.md"), file("b.md")],
+      panes: [pane("a.md"), pane("b.md")],
+      paneCols: [0.5, 0.5],
+      activePane: 0,
+      active: activeFile("a.md"),
+    });
+    if (left.activePane !== 0) throw new Error(`focused pane moved to ${left.activePane}`);
+    if (left.panes[0] !== key || left.panes[1] !== pane("b.md")) {
+      throw new Error(`focused pane 0 did not receive the opened tab: ${JSON.stringify(left.panes)}`);
+    }
+    // Unsplit: the pane list stays outward-compatible (the single tab is the
+    // active file, not a pane assignment).
+    const single = await openFullPath({
+      layout: "stacked",
+      instances: [file("a.md")],
+      panes: [pane("a.md")],
+      paneCols: [1],
+      activePane: 0,
+      active: activeFile("a.md"),
+    });
+    if (single.active.file !== key) throw new Error("the unsplit open did not activate the external tab");
+    if (single.panes[0] !== pane("a.md")) {
+      throw new Error(`the unsplit open unexpectedly changed the pane list: ${JSON.stringify(single.panes)}`);
+    }
+    pathSplitOk = true;
+    console.log("PASS  full-path open lands in the focused split pane");
+  } catch (error) {
+    console.log(`FAIL  full-path split open :: ${error && error.message}`);
+  } finally {
+    globalThis.fetch = savedFetch;
+    globalThis.window.setTimeout = savedSetTimeout;
+    globalThis.window.clearTimeout = savedClearTimeout;
+  }
+})();
+
 let autoSaveOk = false;
 try {
   const saved = internals.AutoSaveBar({
@@ -1604,8 +1853,64 @@ try {
   const wrapRule = /\.wsr-instbar\[data-rows='2'\]\s\.wsr-instscroll\{([^}]*)\}/.exec(source);
   if (wrapRule === null) throw new Error("the two-row CSS rule was not found");
   if (!/flex-wrap:wrap/.test(wrapRule[1])) throw new Error("the two-row rule does not wrap the strip");
+  // The More dropdown carries the same one-row / two-row switch right on the
+  // strip; it writes the same preference as the settings select.
+  const openedMore = click((action) => action.props && action.props.className === "wsr-instMore");
+  if (!openedMore) throw new Error("the More instances button was not found");
+  render();
+  const rowOpts = () =>
+    collectActions().filter((action) => action.props && action.props.className === "wsr-instRowsOpt");
+  let rowButtons = rowOpts();
+  if (rowButtons.length !== 2) throw new Error(`the More menu does not offer two row-count options: ${rowButtons.length}`);
+  if (rowButtons[1].props["data-active"] !== "true" || rowButtons[0].props["aria-pressed"] !== false) {
+    throw new Error("the More menu does not mark the current two-row choice");
+  }
+  rowButtons[0].onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (internals.prefsSource.getSnapshot().instRows !== 1) {
+    throw new Error(`the More menu did not switch to one row: ${internals.prefsSource.getSnapshot().instRows}`);
+  }
+  render();
+  if (String(stripOf().props["data-rows"]) !== "1") {
+    throw new Error("the strip did not follow the More menu's one-row switch");
+  }
+  rowButtons = rowOpts();
+  if (rowButtons[0].props["data-active"] !== "true" || rowButtons[1].props["aria-pressed"] !== false) {
+    throw new Error("the More menu did not update its pressed state");
+  }
+  rowButtons[1].onClick({ stopPropagation: NOOP, preventDefault: NOOP });
+  if (internals.prefsSource.getSnapshot().instRows !== 2) {
+    throw new Error(`the More menu did not switch back to two rows: ${internals.prefsSource.getSnapshot().instRows}`);
+  }
+  render();
+  if (String(stripOf().props["data-rows"]) !== "2") {
+    throw new Error("the strip did not follow the More menu's two-row switch");
+  }
+  // Active-chip reveal math: two-row mode scrolls vertically, one-row mode
+  // horizontally; an already-visible chip must not move either scroll offset.
+  const boxAt = (scrollTop, scrollLeft, top, bottom, left, right) => ({
+    scrollTop,
+    scrollLeft,
+    getBoundingClientRect: () => ({ top, bottom, left, right }),
+  });
+  const chipAt = (top, bottom, left, right) => ({ getBoundingClientRect: () => ({ top, bottom, left, right }) });
+  const below = boxAt(0, 0, 69, 120, 1332, 1837);
+  if (internals.revealInScrollBox(below, chipAt(173, 195, 1332, 1512)) !== true || below.scrollTop !== 75 || below.scrollLeft !== 0) {
+    throw new Error(`two-row reveal did not scroll the active chip into view: ${JSON.stringify(below)}`);
+  }
+  const beyond = boxAt(0, 0, 69, 120, 1332, 1837);
+  if (internals.revealInScrollBox(beyond, chipAt(73, 95, 1700, 1900)) !== true || beyond.scrollLeft !== 63 || beyond.scrollTop !== 0) {
+    throw new Error(`one-row reveal did not scroll horizontally: ${JSON.stringify(beyond)}`);
+  }
+  const settled = boxAt(12, 20, 69, 120, 1332, 1837);
+  if (internals.revealInScrollBox(settled, chipAt(73, 95, 1400, 1500)) !== false || settled.scrollTop !== 12 || settled.scrollLeft !== 20) {
+    throw new Error("reveal moved a chip that was already inside the viewport");
+  }
+  const above = boxAt(30, 10, 69, 120, 1332, 1837);
+  if (internals.revealInScrollBox(above, chipAt(50, 72, 1400, 1500)) !== true || above.scrollTop !== 11 || above.scrollLeft !== 10) {
+    throw new Error(`reveal did not scroll upward: ${JSON.stringify(above)}`);
+  }
   instRowsOk = true;
-  console.log("PASS  the open-file tab strip switches between one and two rows from the column settings");
+  console.log("PASS  the open-file tab strip switches between one and two rows (settings + More menu) and reveals the active chip");
 } catch (error) {
   console.log(`FAIL  instance strip rows :: ${error && error.message}`);
 }
@@ -1984,6 +2289,99 @@ try {
   console.log(`FAIL  desktop reveal :: ${error && error.message}`);
 } finally {
   fakeDesktopFiles = undefined;
+}
+
+// Copy file name: the tree row menu (single file, directory, multi-select)
+// and the open-tab menu write only the basename to the clipboard.
+let copyNameOk = false;
+try {
+  const copied = [];
+  const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      language: "zh-CN",
+      clipboard: {
+        async writeText(text) {
+          copied.push(text);
+        },
+      },
+    },
+    configurable: true,
+  });
+  const menuItem = (label) => {
+    const actions = walkActions();
+    const item = actions.find(
+      (action) => action.props && action.props.role === "menuitem" && action.props.children === label,
+    );
+    if (!item) {
+      const labels = actions
+        .filter((action) => action.props && action.props.role === "menuitem")
+        .map((action) => action.props.children);
+      throw new Error(`the context menu is missing "${label}": ${JSON.stringify(labels)}`);
+    }
+    return item.props;
+  };
+  const treeRow = (title) => {
+    const row = walkActions().find(
+      (action) => action.props && action.props.title === title && typeof action.props.onContextMenu === "function",
+    );
+    if (!row) throw new Error(`the tree row "${title}" has no context-menu handler`);
+    return row;
+  };
+  const openRowMenu = (title) => {
+    treeRow(title).props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+    render();
+  };
+  try {
+    base();
+    internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+    internals.vcsRepoCache.set("s1|", { at: Date.now(), value: { vcs: null, root: "" } });
+    internals.vcsRepoCache.set("s1|src", { at: Date.now(), value: { vcs: null, root: "" } });
+    render();
+    openRowMenu("a.md");
+    menuItem("复制文件名").onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (copied.length !== 1 || copied[0] !== "a.md") throw new Error(`file row copy-name wrote ${JSON.stringify(copied)}`);
+    render();
+    openRowMenu("src");
+    menuItem("复制文件名").onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (copied.length !== 2 || copied[1] !== "src") throw new Error(`directory row copy-name wrote ${JSON.stringify(copied)}`);
+    // Multi-select copies one basename per line, not the paths.
+    internals.treeSource.set({
+      ...internals.treeSource.getSnapshot(),
+      selected: { "a.md": true, "b.txt": true },
+    });
+    render();
+    openRowMenu("a.md");
+    menuItem("复制文件名（2 项）").onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (copied.length !== 3 || copied[2] !== "a.md\nb.txt") {
+      throw new Error(`multi-select copy-name wrote ${JSON.stringify(copied)}`);
+    }
+    // Open-tab menu: nested path still copies only the file name.
+    base(undefined, {
+      instances: [file("src/components/Deep.tsx")],
+      active: activeFile("src/components/Deep.tsx"),
+    });
+    internals.vcsRepoCache.set("s1|src/components", { at: Date.now(), value: { vcs: null, root: "" } });
+    const chip = walkActions().find(
+      (action) => action.props && action.props.role === "tab" && action.props.className === "wsr-inst",
+    );
+    if (!chip) throw new Error("the open file tab chip was not found");
+    chip.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    menuItem("复制文件名").onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (copied.length !== 4 || copied[3] !== "Deep.tsx") throw new Error(`tab copy-name wrote ${JSON.stringify(copied)}`);
+  } finally {
+    if (navDescriptor) Object.defineProperty(globalThis, "navigator", navDescriptor);
+    else delete globalThis.navigator;
+  }
+  copyNameOk = true;
+  console.log("PASS  copy file name writes the basename from tree rows, multi-select, and open tabs");
+} catch (error) {
+  console.log(`FAIL  copy file name :: ${error && error.message}`);
 }
 
 /* ------------------------------------------------------------------ *
@@ -3325,6 +3723,470 @@ try {
   console.log(`FAIL  HTML auto-edit exclusion :: ${error && error.message}`);
 }
 
+// Large text / JSONL previews: chunked content-visibility rendering and the
+// fixed-height windowing helpers must keep 14k-line files cheap to open.
+let largeFilePerfOk = false;
+try {
+  const sample = "aa\nbb\n\ncc\n";
+  for (let offset = 0; offset <= sample.length; offset += 1) {
+    const want = sample.slice(0, offset).split("\n").length;
+    const got = internals.lineOfTextOffset(sample, offset);
+    if (got !== want) throw new Error(`lineOfTextOffset(${JSON.stringify(sample)}, ${offset}) = ${got}, expected ${want}`);
+  }
+  const bigLines = Array.from({ length: 14000 }, (_, index) => {
+    const n = index + 1;
+    return n % 100 === 0 ? `line ${n} ${"wide ".repeat(24)}end` : `line ${n} payload ${n % 13}`;
+  });
+  const bigText = `${bigLines.join("\n")}\n`;
+  const parsed = internals.physicalTextLines(bigText, 14000);
+  if (parsed.length !== 14000 || parsed[0] !== bigLines[0] || parsed[13999] !== bigLines[13999]) {
+    throw new Error(`physicalTextLines did not preserve 14000 lines: len=${parsed.length}`);
+  }
+  const wrapped = internals.buildCodeRowChunks(parsed, true);
+  if (wrapped.length !== 140) throw new Error(`expected 140 chunks for 14000 lines, got ${wrapped.length}`);
+  const first = wrapped[0];
+  const last = wrapped[wrapped.length - 1];
+  if (first.startLine !== 1 || first.endLine !== 100) throw new Error(`first chunk span wrong: ${JSON.stringify({ start: first.startLine, end: first.endLine })}`);
+  if (last.startLine !== 13901 || last.endLine !== 14000) throw new Error(`last chunk span wrong: ${JSON.stringify({ start: last.startLine, end: last.endLine })}`);
+  if (first.lines.length !== 100 || first.lines[0] !== bigLines[0]) throw new Error("first chunk lines are wrong");
+  if (!last.lines[last.lines.length - 1].endsWith("end")) throw new Error("last chunk lost the 14000th line");
+  const flat = internals.buildCodeRowChunks(parsed, false);
+  if (flat.length !== 140 || flat[0].estimate !== 1800) throw new Error(`unwrapped chunk estimate wrong: ${flat[0].estimate}`);
+  if (!(wrapped[0].estimate > flat[0].estimate)) throw new Error("wrapped estimate should exceed the single-row estimate");
+  const clientSource = fs.readFileSync(target, "utf8");
+  for (const needle of [
+    ".wsr-code[data-chunked='true']",
+    ".wsr-codeRow{display:grid",
+    "content-visibility:auto",
+    "contain-intrinsic-size:auto var(--wsr-chunk-h",
+    ".wsr-jsonl[data-virtual='true']",
+    "EDITOR_MIRROR_MAX_LINES",
+  ]) {
+    if (!clientSource.includes(needle)) throw new Error(`client.css lost the large-file rule: ${needle}`);
+  }
+  largeFilePerfOk = true;
+  console.log("PASS  large text previews chunk lines, keep the gutter span and window JSONL rows");
+} catch (error) {
+  console.log(`FAIL  large-file preview windowing :: ${error && error.message}`);
+}
+
+// Physical source lines drive the preview gutter and the editor gutter: a
+// physical line keeps its own number under soft wrap (wrapped rows never eat
+// or shift the next line's number), CRLF / CR terminators are not content,
+// and a trailing terminator does not add a phantom line. The preview renders
+// one grid row per physical line so the number and wrapped text share the row
+// height; the editor gutter virtualizes numbers at measured physical tops.
+let physicalLinesOk = false;
+await (async () => {
+  try {
+    const P = internals.physicalTextLines;
+    const eqLines = (actual, expected, label) => {
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new Error(`${label}: ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
+      }
+    };
+    eqLines(P("", 0), [], "empty file");
+    eqLines(P("", 1), [""], "file holding one empty physical line");
+    eqLines(P("a\n", 1), ["a"], "trailing terminator is not a line");
+    eqLines(P("a\n", 2), ["a", ""], "host trailing empty physical line");
+    eqLines(P("alpha\r\nbeta\r\ngamma\r", 3), ["alpha", "beta", "gamma"], "CRLF lines must not carry CR into text");
+    eqLines(P("l1\nl2\n", 2), ["l1", "l2"], "provider trailing newline keeps the host count");
+    eqLines(P("a\n\n", 2), ["a", ""], "blank tail line");
+    eqLines(P("a\rb\r", 1), ["a", "b"], "CR-only line breaks are physical");
+    const rowChunks = internals.buildCodeRowChunks(["one", "two", "three"], true);
+    if (
+      rowChunks.length !== 1 ||
+      rowChunks[0].startLine !== 1 ||
+      rowChunks[0].endLine !== 3 ||
+      rowChunks[0].lines.join(",") !== "one,two,three" ||
+      rowChunks[0].estimate < 54
+    ) {
+      throw new Error(`row chunks wrong: ${JSON.stringify(rowChunks)}`);
+    }
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    render();
+    await flushAsync();
+    render();
+    const codeRows = hostElements().filter(
+      (el) => el.props && el.props.className === "wsr-codeRow",
+    );
+    if (codeRows.length !== FIXTURE_LINES) {
+      throw new Error(`plain preview drew ${codeRows.length} physical rows, expected ${FIXTURE_LINES}`);
+    }
+    const numbers = codeRows.map((row) => {
+      const children = Array.isArray(row.props.children) ? row.props.children : [row.props.children];
+      const no = children.find((child) => child && child.props && child.props.className === "wsr-codeNo");
+      return no ? no.props.children : null;
+    });
+    if (numbers.join(",") !== "1,2,3,4,5") {
+      throw new Error(`physical row numbers wrong: ${JSON.stringify(numbers)}`);
+    }
+    if (codeRows[0].props["data-line"] !== 1 || codeRows[FIXTURE_LINES - 1].props["data-line"] !== FIXTURE_LINES) {
+      throw new Error("physical rows lost their data-line anchors");
+    }
+    const clientSource = fs.readFileSync(target, "utf8");
+    for (const needle of [
+      ".wsr-codeRow{display:grid",
+      "grid-template-columns:calc(var(--wsr-line-digits",
+      ".wsr-codeNo{",
+      ".wsr-code[data-wrap='false'] .wsr-codeRow",
+      ".wsr-editorGutterPad{",
+      ".wsr-editorGutterLayer{",
+      ".wsr-editorLineNo{",
+      ".wsr-editorMirror{",
+    ]) {
+      if (!clientSource.includes(needle)) throw new Error(`client.css lost physical-line rule: ${needle}`);
+    }
+    physicalLinesOk = true;
+    console.log("PASS  preview and editor gutters number physical source lines (wrap / CRLF / trailing newline)");
+  } catch (error) {
+    console.log(`FAIL  physical line numbering :: ${error && error.message}`);
+  }
+})();
+
+// Saved search setups: filter configurations can be named, persisted,
+// switched (keeping and re-running the current query), reset to defaults and
+// deleted only after a centered confirmation. The old implementation cleared
+// the query when switching and never mirrored the preset mode into the live
+// search state, so both regressions are asserted end-to-end here.
+let searchPresetsOk = false;
+await (async () => {
+  const PREFS_KEY = "dsh.workspace-region.v1.prefs.v2";
+  const savedPrefs = internals.prefsSource.getSnapshot();
+  const savedStored = globalThis.window.localStorage.getItem(PREFS_KEY);
+  const savedSetTimeout = globalThis.window.setTimeout;
+  const savedClearTimeout = globalThis.window.clearTimeout;
+  const savedFetch = globalThis.fetch;
+  const savedGlobalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  try {
+    // client.js writes through the browser-global `localStorage`; in Node the
+    // stub lives on `window`, so bind the same object globally for this check.
+    if (globalThis.localStorage === undefined) {
+      Object.defineProperty(globalThis, "localStorage", {
+        value: globalThis.window.localStorage,
+        configurable: true,
+      });
+    }
+    // Let any 250ms search debounce left over from the previous suites fire
+    // against the old fixture before we take over the stores and timers.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    // --- normalization / equality helpers ---
+    const normalized = internals.normalizePresets([
+      { name: "  只看 TS  ", mode: "content", include: "*.ts", caseSensitive: true, bogus: true },
+      { name: "   " },
+      { name: "只看 TS", mode: "name" },
+    ]);
+    if (normalized.length !== 1) throw new Error(`normalizePresets kept ${normalized.length} setups (expected 1)`);
+    if (
+      normalized[0].name !== "只看 TS" ||
+      normalized[0].mode !== "content" ||
+      normalized[0].include !== "*.ts" ||
+      normalized[0].caseSensitive !== true
+    ) {
+      throw new Error(`normalizePresets returned the wrong setup: ${JSON.stringify(normalized[0])}`);
+    }
+    if ("bogus" in normalized[0]) throw new Error("normalizePresets leaked an unknown key");
+    if (!internals.sameSearchPrefs({ mode: "content", include: "*.ts", caseSensitive: true }, normalized[0])) {
+      throw new Error("sameSearchPrefs did not match equivalent configs");
+    }
+    if (internals.sameSearchPrefs({ mode: "name", include: "*.ts", caseSensitive: true }, normalized[0])) {
+      throw new Error("sameSearchPrefs matched different configs");
+    }
+
+    // --- drive the real FileTabBody preset menu ---
+    // Keep the search effect's 250ms debounce from firing a real request while
+    // the test inspects committed state.
+    globalThis.fetch = () => new Promise(NOOP);
+    const pendingSearchTimers = [];
+    globalThis.window.setTimeout = (fn, delay, ...args) => {
+      if (delay === 250) {
+        pendingSearchTimers.push(fn);
+        return -pendingSearchTimers.length;
+      }
+      return savedSetTimeout(fn, delay, ...args);
+    };
+    globalThis.window.clearTimeout = (id) => {
+      if (typeof id === "number" && id < 0) return;
+      savedClearTimeout(id);
+    };
+
+    const presetConfig = {
+      ...internals.DEFAULT_SEARCH_PREFS,
+      mode: "content",
+      include: "src/**\n*.ts",
+      exclude: "dist/*",
+      caseSensitive: true,
+      wholeWord: true,
+      includeHidden: true,
+      respectGitignore: false,
+      excludeVcsDirs: false,
+      excludeNodeModules: false,
+      excludeBinary: false,
+      noFollowSymlinks: false,
+      respectDotIgnore: false,
+    };
+    base(undefined, {
+      instances: [file("a.md")],
+      active: activeFile("a.md"),
+      layout: "side",
+      search: {
+        query: "needle",
+        mode: "name",
+        matches: [],
+        groups: [],
+        state: "idle",
+        error: undefined,
+        truncated: false,
+        shown: 0,
+        scanned: 0,
+        running: false,
+      },
+    });
+    internals.prefsSource.set({
+      ...internals.prefsSource.getSnapshot(),
+      search: { ...presetConfig },
+      searchPresets: [],
+    });
+    render();
+
+    const propsOf = (predicate) => {
+      const found = walkActions().find(predicate);
+      return found === undefined ? undefined : found.props;
+    };
+    const labelOf = (children) => {
+      if (!Array.isArray(children)) return children;
+      const first = children[0];
+      if (typeof first === "string") return first;
+      return first && first.props ? first.props.children : undefined;
+    };
+    const menuProps = (label) => {
+      const props = propsOf(
+        (entry) =>
+          entry.props &&
+          entry.props.role === "menuitem" &&
+          labelOf(entry.props.children) === label,
+      );
+      if (props === undefined) {
+        const labels = walkActions()
+          .filter((entry) => entry.props && entry.props.role === "menuitem")
+          .map((entry) => labelOf(entry.props.children));
+        throw new Error(`menu item "${label}" not found (have ${JSON.stringify(labels)})`);
+      }
+      return props;
+    };
+    const clickAction = (props) =>
+      props.onClick({
+        currentTarget: { getBoundingClientRect: () => ({ left: 120, top: 30, bottom: 50, right: 140 }) },
+        preventDefault: NOOP,
+        stopPropagation: NOOP,
+      });
+    const setupButtonProps = () => {
+      const props = propsOf((entry) => entry.props && entry.props["aria-label"] === "搜索配置");
+      if (props === undefined) throw new Error("the search setup button is missing");
+      return props;
+    };
+    const openSetupMenu = () => {
+      clickAction(setupButtonProps());
+      render();
+    };
+    const promptInput = () =>
+      hostElements().find(
+        (el) => el.type === "input" && el.props && el.props.className === "wsr-inlineInput",
+      );
+
+    // Save: the prompt trims the name and writes every config field + persists.
+    openSetupMenu();
+    clickAction(menuProps("保存当前搜索配置…"));
+    render();
+    let input = promptInput();
+    if (input === undefined) throw new Error("the setup name prompt did not open");
+    input.props.onChange({ target: { value: "  只看 TS  " } });
+    render();
+    input = promptInput();
+    if (input === undefined || input.props.value !== "  只看 TS  ") {
+      throw new Error("the setup name prompt lost its value");
+    }
+    input.props.onKeyDown({ key: "Enter", preventDefault: NOOP, isComposing: false });
+    await flushAsync();
+    let prefsNow = internals.prefsSource.getSnapshot();
+    if (!Array.isArray(prefsNow.searchPresets) || prefsNow.searchPresets.length !== 1) {
+      throw new Error(`saving a setup left ${JSON.stringify(prefsNow.searchPresets)}`);
+    }
+    const savedPreset = prefsNow.searchPresets[0];
+    if (savedPreset.name !== "只看 TS") throw new Error(`the setup name was not trimmed: ${savedPreset.name}`);
+    for (const [key, value] of Object.entries(presetConfig)) {
+      if (savedPreset[key] !== value) {
+        throw new Error(`saved setup lost ${key}: ${JSON.stringify(savedPreset[key])} (expected ${JSON.stringify(value)})`);
+      }
+    }
+    const stored = JSON.parse(globalThis.window.localStorage.getItem(PREFS_KEY) || "null");
+    if (
+      stored === null ||
+      !Array.isArray(stored.searchPresets) ||
+      stored.searchPresets[0] === undefined ||
+      stored.searchPresets[0].name !== "只看 TS"
+    ) {
+      throw new Error("the saved setup was not persisted to localStorage");
+    }
+
+    // The toolbar button marks the active setup, and the menu checks it.
+    render();
+    const activeButton = setupButtonProps();
+    if (activeButton["data-pressed"] !== true) throw new Error("the setup button is not pressed for the active setup");
+    if (!String(activeButton.title).includes("只看 TS")) {
+      throw new Error(`the setup button title lost the active name: ${activeButton.title}`);
+    }
+    openSetupMenu();
+    const checked = propsOf(
+      (entry) => entry.props && entry.props.role === "menuitem" && entry.props["aria-checked"] === true,
+    );
+    if (checked === undefined || labelOf(checked.children) !== "只看 TS") {
+      throw new Error(`the active setup was not checked in the menu: ${JSON.stringify(checked && checked.children)}`);
+    }
+    const headers = hostElements()
+      .filter((el) => el.props && el.props.className === "wsr-menuHeader")
+      .map((el) => el.props.children);
+    if (!headers.includes("切换搜索配置") || !headers.includes("管理配置")) {
+      throw new Error(`the setup menu is missing its section headers: ${JSON.stringify(headers)}`);
+    }
+
+    // Switch back to a different config, then apply the saved setup: every
+    // field is restored, the current query is KEPT, and the mode is mirrored
+    // into tabs.search while stale results are dropped.
+    internals.prefsSource.set({
+      ...internals.prefsSource.getSnapshot(),
+      search: { ...internals.DEFAULT_SEARCH_PREFS },
+    });
+    render();
+    if (setupButtonProps()["data-pressed"] === true) {
+      throw new Error("the setup button stayed pressed after the config changed");
+    }
+    openSetupMenu();
+    clickAction(menuProps("只看 TS"));
+    const notices = hostElements()
+      .filter((el) => el.props && String(el.props.className || "").includes("wsr-notice"))
+      .map((el) => el.props.children);
+    prefsNow = internals.prefsSource.getSnapshot();
+    for (const [key, value] of Object.entries(presetConfig)) {
+      if (prefsNow.search[key] !== value) {
+        throw new Error(`switching did not restore ${key}: ${JSON.stringify(prefsNow.search[key])}`);
+      }
+    }
+    const switched = internals.tabsSource.getSnapshot();
+    if (switched.search.query !== "needle") {
+      throw new Error(`switching a setup cleared the query: ${JSON.stringify(switched.search.query)}`);
+    }
+    if (switched.search.mode !== "content") {
+      throw new Error(`switching a setup did not mirror the mode into tabs.search: ${switched.search.mode}`);
+    }
+    if (switched.search.matches !== null || switched.search.state !== "idle") {
+      throw new Error(`switching a setup kept stale results: ${JSON.stringify({ matches: switched.search.matches, state: switched.search.state })}`);
+    }
+    if (!notices.some((text) => String(text).includes("已切换搜索配置：只看 TS"))) {
+      throw new Error(`switching did not report the setup: ${JSON.stringify(notices)}`);
+    }
+
+    // Reset to defaults keeps the query and returns to name mode.
+    render();
+    openSetupMenu();
+    const resetProps = menuProps("恢复默认搜索配置");
+    if (resetProps.disabled === true) throw new Error("the reset-to-default entry is disabled for a custom setup");
+    clickAction(resetProps);
+    render();
+    prefsNow = internals.prefsSource.getSnapshot();
+    if (!internals.sameSearchPrefs(prefsNow.search, internals.DEFAULT_SEARCH_PREFS)) {
+      throw new Error(`reset did not restore the defaults: ${JSON.stringify(prefsNow.search)}`);
+    }
+    if (internals.tabsSource.getSnapshot().search.query !== "needle") {
+      throw new Error("reset cleared the current query");
+    }
+    if (internals.tabsSource.getSnapshot().search.mode !== "name") {
+      throw new Error("reset did not mirror the default name mode");
+    }
+
+    // Saving under an existing name overwrites in place (no duplicates).
+    internals.prefsSource.set({
+      ...internals.prefsSource.getSnapshot(),
+      search: { ...internals.DEFAULT_SEARCH_PREFS, include: "*.md" },
+    });
+    render();
+    openSetupMenu();
+    clickAction(menuProps("保存当前搜索配置…"));
+    render();
+    input = promptInput();
+    if (input === undefined) throw new Error("the overwrite prompt did not open");
+    input.props.onChange({ target: { value: "只看 TS" } });
+    render();
+    input = promptInput();
+    input.props.onKeyDown({ key: "Enter", preventDefault: NOOP, isComposing: false });
+    await flushAsync();
+    prefsNow = internals.prefsSource.getSnapshot();
+    if (prefsNow.searchPresets.length !== 1) {
+      throw new Error(`overwriting created ${prefsNow.searchPresets.length} setups`);
+    }
+    if (prefsNow.searchPresets[0].include !== "*.md") {
+      throw new Error(`overwriting kept the old config: ${JSON.stringify(prefsNow.searchPresets[0])}`);
+    }
+
+    // The filter panel exposes the same save entry.
+    const funnelProps = propsOf((entry) => entry.props && entry.props["aria-label"] === "搜索过滤");
+    if (funnelProps === undefined) throw new Error("the filter button is missing");
+    clickAction(funnelProps);
+    render();
+    const saveShort = propsOf((entry) => entry.props && entry.props.children === "保存为配置…");
+    if (saveShort === undefined) throw new Error("the filter panel is missing its save-as-setup action");
+
+    // Delete goes through the centered confirm dialog; cancel keeps the setup.
+    render();
+    openSetupMenu();
+    clickAction(menuProps("删除配置：只看 TS"));
+    render();
+    if (!render().includes("ConfirmDialog")) throw new Error("deleting a setup did not open the confirm dialog");
+    const cancelProps = propsOf(
+      (entry) => entry.props && entry.props.className === "wsr-inlineBtnGhost" && entry.props.children === "取消",
+    );
+    if (cancelProps === undefined) throw new Error("the delete dialog has no cancel action");
+    clickAction(cancelProps);
+    render();
+    if (internals.prefsSource.getSnapshot().searchPresets.length !== 1) {
+      throw new Error("cancelling the delete dialog removed the setup");
+    }
+    openSetupMenu();
+    clickAction(menuProps("删除配置：只看 TS"));
+    render();
+    const deleteProps = propsOf(
+      (entry) =>
+        entry.props &&
+        entry.props.className === "wsr-inlineBtn wsr-danger" &&
+        entry.props.children === "删除",
+    );
+    if (deleteProps === undefined) throw new Error("the delete dialog has no confirm action");
+    clickAction(deleteProps);
+    render();
+    if (internals.prefsSource.getSnapshot().searchPresets.length !== 0) {
+      throw new Error("confirming the delete dialog did not remove the setup");
+    }
+    const storedAfterDelete = JSON.parse(globalThis.window.localStorage.getItem(PREFS_KEY) || "null");
+    if (storedAfterDelete && Array.isArray(storedAfterDelete.searchPresets) && storedAfterDelete.searchPresets.length !== 0) {
+      throw new Error("the deleted setup is still in localStorage");
+    }
+
+    searchPresetsOk = true;
+    console.log("PASS  search setups save, persist, mark active, switch keeping the query, reset, overwrite and delete with confirmation");
+  } catch (error) {
+    console.log(`FAIL  search setups :: ${error && error.message}`);
+  } finally {
+    internals.prefsSource.set(savedPrefs);
+    if (savedStored === null) globalThis.window.localStorage.removeItem(PREFS_KEY);
+    else globalThis.window.localStorage.setItem(PREFS_KEY, savedStored);
+    globalThis.window.setTimeout = savedSetTimeout;
+    globalThis.window.clearTimeout = savedClearTimeout;
+    globalThis.fetch = savedFetch;
+    if (savedGlobalLocalStorage === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, "localStorage", savedGlobalLocalStorage);
+  }
+})();
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -3341,6 +4203,7 @@ const total =
   (concededNullOk ? 1 : 0) +
   (boundaryRecoverOk ? 1 : 0) +
   (shortcutOk ? 1 : 0) +
+  (goToLineOk ? 1 : 0) +
   (selectionPrefillOk ? 1 : 0) +
   (crlfFindOk ? 1 : 0) +
   (highlightOk ? 1 : 0) +
@@ -3349,6 +4212,7 @@ const total =
   (nameRunOk ? 1 : 0) +
   (searchPersistOk ? 1 : 0) +
   (externalOpenOk ? 1 : 0) +
+  (pathSplitOk ? 1 : 0) +
   (autoSaveOk ? 1 : 0) +
   (emptyEditOk ? 1 : 0) +
   (compactChainOk ? 1 : 0) +
@@ -3366,8 +4230,12 @@ const total =
   (searchPathLabelOk ? 1 : 0) +
   (gutterScrollOk ? 1 : 0) +
   (desktopRevealOk ? 1 : 0) +
+  (copyNameOk ? 1 : 0) +
   (htmlAutoEditOk ? 1 : 0) +
-  (instRowsOk ? 1 : 0);
-const expected = scenarios.length + 41;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}, inst-rows ${instRowsOk ? "ok" : "FAILED"}`);
+  (instRowsOk ? 1 : 0) +
+  (largeFilePerfOk ? 1 : 0) +
+  (physicalLinesOk ? 1 : 0) +
+  (searchPresetsOk ? 1 : 0);
+const expected = scenarios.length + 47;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, go-to-line ${goToLineOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, path-split ${pathSplitOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, copy-name ${copyNameOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}, inst-rows ${instRowsOk ? "ok" : "FAILED"}, large-file ${largeFilePerfOk ? "ok" : "FAILED"}, physical-lines ${physicalLinesOk ? "ok" : "FAILED"}, search-presets ${searchPresetsOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

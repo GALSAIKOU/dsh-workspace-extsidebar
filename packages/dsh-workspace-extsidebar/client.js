@@ -49,7 +49,7 @@ window.__ModuleLoader__.load({
       return { inject: [], apply() {} };
     }
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
+    const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
     const primitives = (() => {
       try {
         return require("@deepseek-ai/dsh-client-ui-primitives");
@@ -76,6 +76,27 @@ window.__ModuleLoader__.load({
     // eof) and are refused past this cap; past the cap the file is read-only,
     // so a save can never truncate it. The old pager UI was removed by request.
     const MAX_EDIT_LINES = 50000;
+    // Large read-only previews (text / code) render as content-visibility
+    // chunks instead of one giant text node: Chromium then lays out and paints
+    // only the chunks near the viewport, so opening a 14k+ line file no longer
+    // freezes the column while scrolling, selecting or finding stays lazy per
+    // chunk, and the line-number gutter is chunked alongside the text so its
+    // width is fixed by the total digit count. Small files keep the original
+    // single-node markup.
+    const CODE_CHUNK_LINES = 100;
+    const LARGE_PREVIEW_LINES = 1500;
+    const LARGE_PREVIEW_BYTES = 400000;
+    // JSONL rows are all parsed/rendered one row at a time; past this line
+    // count the list is windowed to the rows near the scroll viewport instead
+    // of creating tens of thousands of DOM nodes up front.
+    const JSONL_VIRTUAL_LINES = 1000;
+    const JSONL_ROW_HEIGHT = 26.5;
+    // The editor's wrapped-line gutter is measured through an off-screen
+    // mirror of the whole draft, which forces a full text layout per keystroke.
+    // Keep that accurate measurement for normal files; past this many lines
+    // the gutter falls back to the fixed line-height stride so typing a large
+    // file never pays the mirror layout cost on every key.
+    const EDITOR_MIRROR_MAX_LINES = 2000;
     // Search results render in batches so a large result set never blocks the
     // UI in one paint (feedback #2).
     const SEARCH_BATCH = 200;
@@ -97,6 +118,7 @@ window.__ModuleLoader__.load({
     const DEFAULT_SHORTCUTS = {
       findInFile: "Ctrl+F",
       searchFiles: "Ctrl+Shift+F",
+      goToLine: "Ctrl+G",
     };
     const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
     // Stable key names for keys whose `event.key` changes with Shift or layout.
@@ -162,6 +184,7 @@ window.__ModuleLoader__.load({
       "tab.open": "打开",
       "tab.copyRelative": "复制相对路径",
       "tab.copyAbsolute": "复制绝对路径",
+      "tab.copyName": "复制文件名",
       "tab.reveal": "在文件管理器中显示",
       "tab.viewChanges": "查看改动",
       "tab.splitOpen": "并排显示此文件",
@@ -215,6 +238,41 @@ window.__ModuleLoader__.load({
       "file.search.noFollowSymlinks": "不跟随符号链接",
       "file.search.respectDotIgnore": "尊重 .ignore / .rgignore",
       "file.search.filterRules": "默认过滤规则（勾选 = 生效）",
+      "file.search.modeName": "文件名搜索",
+      "file.search.modeContent": "内容搜索",
+      "file.search.placeholderContent": "搜索工作区文件内容…",
+      "file.search.modeSwitch": "切换搜索模式：文件名 / 内容",
+      "file.search.filter": "搜索过滤",
+      "file.search.filterTitle": "搜索过滤（包含 / 排除 / 大小写 / 正则）",
+      "file.search.include": "包含（每行一个 glob）",
+      "file.search.exclude": "排除（每行一个 glob）",
+      "file.search.case": "区分大小写",
+      "file.search.word": "全字匹配",
+      "file.search.regex": "使用正则表达式",
+      "file.search.hidden": "包含隐藏文件",
+      "file.search.gitignore": "尊重 .gitignore",
+      "file.search.filterReset": "重置过滤",
+      "file.search.filterDone": "完成",
+      "file.search.presets": "搜索配置",
+      "file.search.presetsTitle": "保存 / 切换搜索配置",
+      "file.search.presetsActive": "搜索配置（当前：{name}）",
+      "file.search.preset.save": "保存当前搜索配置…",
+      "file.search.preset.saveShort": "保存为配置…",
+      "file.search.preset.name": "为当前搜索配置命名",
+      "file.search.preset.placeholder": "例如：只看 TS 源码",
+      "file.search.preset.saveAction": "保存",
+      "file.search.preset.saved": "已保存搜索配置：{name}",
+      "file.search.preset.updated": "已更新搜索配置：{name}",
+      "file.search.preset.applied": "已切换搜索配置：{name}",
+      "file.search.preset.switchHeader": "切换搜索配置",
+      "file.search.preset.manageHeader": "管理配置",
+      "file.search.preset.delete": "删除配置：{name}",
+      "file.search.preset.deleteTitle": "删除搜索配置？",
+      "file.search.preset.deleteMessage": "确定删除搜索配置「{name}」吗？此操作不可撤销。",
+      "file.search.preset.deleteAction": "删除",
+      "file.search.preset.deleted": "已删除搜索配置：{name}",
+      "file.search.preset.reset": "恢复默认搜索配置",
+      "file.search.preset.resetDone": "已恢复默认搜索配置",
       "file.autosave.saving": "正在自动保存…",
       "file.autosave.pending": "等待自动保存…",
       "file.autosave.saved": "已自动保存 {time}",
@@ -236,6 +294,8 @@ window.__ModuleLoader__.load({
       "file.copy.failed": "复制失败。",
       "file.copy.relative": "复制相对路径",
       "file.copy.absolute": "复制绝对路径",
+      "file.copy.name": "复制文件名",
+      "file.copy.nameMany": "复制文件名（{count} 项）",
       "file.selected.copy": "复制路径（{count} 项）",
       "file.removeSelected": "删除所选",
       "file.viewChanges": "查看改动",
@@ -273,6 +333,10 @@ window.__ModuleLoader__.load({
       "file.find.replacePlaceholder": "替换为…",
       "file.find.replaceOne": "替换",
       "file.find.replaceAll": "全部替换",
+      "file.goToLine.placeholder": "跳转到物理行…",
+      "file.goToLine.inputLabel": "物理行号",
+      "file.goToLine.invalid": "请输入 1–{max} 的行号",
+      "file.goToLine.close": "关闭行跳转",
       "file.search.replaceToggle": "展开 / 收起工作区替换",
       "file.search.replacePlaceholder": "替换为…",
       "file.search.replaceAll": "全部替换",
@@ -391,7 +455,7 @@ window.__ModuleLoader__.load({
       "settings.tortoise.all": "全选",
       "settings.tortoise.none": "全不选",
       "settings.instRows": "页签条行数",
-      "settings.instRowsHint": "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件。",
+      "settings.instRowsHint": "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件；也可在页签条「更多」下拉里切换。",
       "settings.instRowsOne": "一行",
       "settings.instRowsTwo": "两行",
       "settings.groupStrip": "页签条",
@@ -498,6 +562,7 @@ window.__ModuleLoader__.load({
       "tab.open": "Open",
       "tab.copyRelative": "Copy relative path",
       "tab.copyAbsolute": "Copy absolute path",
+      "tab.copyName": "Copy file name",
       "tab.reveal": "Reveal in file manager",
       "tab.viewChanges": "View changes",
       "tab.splitOpen": "Split this file",
@@ -551,6 +616,41 @@ window.__ModuleLoader__.load({
       "file.search.noFollowSymlinks": "Do not follow symbolic links",
       "file.search.respectDotIgnore": "Respect .ignore / .rgignore",
       "file.search.filterRules": "Default filter rules (checked = active)",
+      "file.search.modeName": "Search file names",
+      "file.search.modeContent": "Search contents",
+      "file.search.placeholderContent": "Search workspace file contents…",
+      "file.search.modeSwitch": "Switch mode: file names / contents",
+      "file.search.filter": "Search filters",
+      "file.search.filterTitle": "Search filters (include / exclude / case / regex)",
+      "file.search.include": "Include (one glob per line)",
+      "file.search.exclude": "Exclude (one glob per line)",
+      "file.search.case": "Match case",
+      "file.search.word": "Whole word",
+      "file.search.regex": "Use regex",
+      "file.search.hidden": "Include hidden",
+      "file.search.gitignore": "Respect .gitignore",
+      "file.search.filterReset": "Reset filters",
+      "file.search.filterDone": "Done",
+      "file.search.presets": "Saved search setups",
+      "file.search.presetsTitle": "Save / switch search setups",
+      "file.search.presetsActive": "Search setups (current: {name})",
+      "file.search.preset.save": "Save current search setup…",
+      "file.search.preset.saveShort": "Save as setup…",
+      "file.search.preset.name": "Name this search setup",
+      "file.search.preset.placeholder": "For example: TS sources only",
+      "file.search.preset.saveAction": "Save",
+      "file.search.preset.saved": "Saved search setup: {name}",
+      "file.search.preset.updated": "Updated search setup: {name}",
+      "file.search.preset.applied": "Switched to search setup: {name}",
+      "file.search.preset.switchHeader": "Switch setup",
+      "file.search.preset.manageHeader": "Manage setups",
+      "file.search.preset.delete": "Delete setup: {name}",
+      "file.search.preset.deleteTitle": "Delete search setup?",
+      "file.search.preset.deleteMessage": "Delete the saved search setup \"{name}\"? This cannot be undone.",
+      "file.search.preset.deleteAction": "Delete",
+      "file.search.preset.deleted": "Deleted search setup: {name}",
+      "file.search.preset.reset": "Reset to default search setup",
+      "file.search.preset.resetDone": "Restored the default search setup",
       "file.autosave.saving": "Auto-saving…",
       "file.autosave.pending": "Waiting to auto-save…",
       "file.autosave.saved": "Auto-saved {time}",
@@ -572,6 +672,8 @@ window.__ModuleLoader__.load({
       "file.copy.failed": "Copy failed.",
       "file.copy.relative": "Copy relative path",
       "file.copy.absolute": "Copy absolute path",
+      "file.copy.name": "Copy file name",
+      "file.copy.nameMany": "Copy file names ({count})",
       "file.selected.copy": "Copy paths ({count})",
       "file.removeSelected": "Delete selected",
       "file.viewChanges": "View changes",
@@ -609,6 +711,10 @@ window.__ModuleLoader__.load({
       "file.find.replacePlaceholder": "Replace with…",
       "file.find.replaceOne": "Replace",
       "file.find.replaceAll": "Replace all",
+      "file.goToLine.placeholder": "Go to physical line…",
+      "file.goToLine.inputLabel": "Physical line number",
+      "file.goToLine.invalid": "Enter a line from 1 to {max}",
+      "file.goToLine.close": "Close go to line",
       "file.search.replaceToggle": "Toggle workspace replace",
       "file.search.replacePlaceholder": "Replace with…",
       "file.search.replaceAll": "Replace all",
@@ -727,7 +833,7 @@ window.__ModuleLoader__.load({
       "settings.tortoise.all": "All",
       "settings.tortoise.none": "None",
       "settings.instRows": "Tab strip rows",
-      "settings.instRowsHint": "With two rows the tab strip wraps, so a narrow column shows more open files at once.",
+      "settings.instRowsHint": "With two rows the tab strip wraps, so a narrow column shows more open files at once; you can also switch from the strip's More menu.",
       "settings.instRowsOne": "One row",
       "settings.instRowsTwo": "Two rows",
       "settings.groupStrip": "Tab strip",
@@ -1019,6 +1125,20 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** The complete set of persisted search-configuration keys, in one order. */
+    const SEARCH_PREF_KEYS = Object.keys(DEFAULT_SEARCH_PREFS);
+
+    /**
+     * Whether two search configurations describe the same saved setup.
+     * Normalized on both sides so partial/legacy stored objects still compare
+     * by their effective configuration (a preset carries its `name` too).
+     */
+    function sameSearchPrefs(left, right) {
+      const a = normalizeSearchPrefs(left);
+      const b = normalizeSearchPrefs(right);
+      return SEARCH_PREF_KEYS.every((key) => a[key] === b[key]);
+    }
+
     /** Normalize the saved search setups (a name plus a full config each). */
     function normalizePresets(raw) {
       if (!Array.isArray(raw)) return [];
@@ -1087,6 +1207,7 @@ window.__ModuleLoader__.load({
           return {
             findInFile: normalizeShortcut(raw.findInFile, DEFAULT_SHORTCUTS.findInFile),
             searchFiles: normalizeShortcut(raw.searchFiles, DEFAULT_SHORTCUTS.searchFiles),
+            goToLine: normalizeShortcut(raw.goToLine, DEFAULT_SHORTCUTS.goToLine),
           };
         })(),
         search: normalizeSearchPrefs(value.search),
@@ -2696,6 +2817,14 @@ window.__ModuleLoader__.load({
         ".wsr-instDropdownRow{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;text-align:left}",
         ".wsr-instDropdownRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-instDropdownRow[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        // Quick one-row / two-row switch at the foot of the More menu: it
+        // shares the prefs value with the settings select (either entry point
+        // stays in sync and persists immediately).
+        ".wsr-instRowsRow{display:flex;align-items:center;gap:4px;margin-top:4px;padding:6px 8px 2px;border-top:.5px solid var(--dsw-alias-border-l2)}",
+        ".wsr-instRowsLabel{flex:1;min-width:0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+        ".wsr-instRowsOpt{appearance:none;-webkit-appearance:none;border:.5px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:16px;padding:2px 7px;border-radius:var(--dsw-radius-sm);cursor:pointer;flex:none}",
+        ".wsr-instRowsOpt:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
+        ".wsr-instRowsOpt[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 10%,transparent)}",
         ".wsr-body{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}",
         ".wsr-filebar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);flex:none;min-width:0}",
         // The re-open affordance of a folded toolbar: a slim full-width strip,
@@ -2748,6 +2877,13 @@ window.__ModuleLoader__.load({
         ".wsr-code[data-wrap='true']{min-width:0;max-width:100%;overflow-x:hidden}",
         ".wsr-code[data-wrap='true'] .wsr-codeText{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}",
         ".wsr-code[data-wrap='false']{overflow-x:auto}",
+        ".wsr-code[data-wrap='false'] .wsr-codeRow{display:flex;width:max-content;min-width:100%}",
+        // A content-visibility chunk clips its own horizontal overflow, so in
+        // the no-wrap mode the chunk itself must grow to the widest row for
+        // the outer `.wsr-code` scroll container to get a horizontal scrollbar.
+        ".wsr-code[data-wrap='false'] .wsr-codeChunk{width:max-content;min-width:100%}",
+        ".wsr-code[data-wrap='false'] .wsr-codeNo{flex:none}",
+        ".wsr-code[data-wrap='false'] .wsr-codeText{flex:none;white-space:pre}",
         ".wsr-editorArea{white-space:pre;overflow:auto}",
         ".wsr-editorArea[wrap='soft']{white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:hidden}",
         // ---- settings sheet ---------------------------------------------
@@ -2866,16 +3002,26 @@ window.__ModuleLoader__.load({
         ".wsr-previewTitle{flex:1;min-width:0;font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-secondary)}",
         ".wsr-previewBody{flex:1;min-height:0;overflow:auto;padding:4px 0;display:flex;flex-direction:column}",
         ".wsr-codePane{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
-        ".wsr-code{flex:1;min-height:0;min-width:max-content;max-width:100%;overflow:auto;display:flex;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
+        ".wsr-code{flex:1;min-height:0;min-width:0;max-width:100%;overflow:auto;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
         ".wsr-findBar{display:flex;flex-direction:column;gap:4px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);flex:none}",
         ".wsr-findRow{display:flex;align-items:center;gap:4px;min-width:0}",
         ".wsr-findInput{flex:1;min-width:0;height:24px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;outline:none}",
         ".wsr-findInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-findInput[data-error='true']{border-color:var(--dsw-alias-state-danger,#dc2626)}",
+        ".wsr-goToLineLabel{flex:none;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
+        ".wsr-goToLineRange{flex:none;min-width:34px;text-align:right;font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);white-space:nowrap}",
         ".wsr-findCount{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);min-width:34px;text-align:right;flex:none}",
         ".wsr-findErr{font-size:11px;line-height:14px;color:var(--dsw-alias-state-danger,#dc2626);flex:none;white-space:nowrap}",
-        ".wsr-codeLines{flex:none;padding:0 8px 0 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));user-select:none;border-right:.5px solid var(--dsw-alias-border-l1);white-space:pre}",
-        ".wsr-codeText{padding:0 12px;white-space:pre;min-width:0}",
+        ".wsr-codeRow{display:grid;grid-template-columns:calc(var(--wsr-line-digits,2) * 1ch + 18.5px) minmax(0,1fr);align-items:start;min-height:18px}",
+        ".wsr-codeNo{display:block;box-sizing:border-box;width:calc(var(--wsr-line-digits,2) * 1ch + 18.5px);padding:0 8px 0 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));user-select:none;white-space:pre;line-height:18px;border-right:.5px solid var(--dsw-alias-border-l1)}",
+        ".wsr-codeText{display:block;min-width:0;padding:0 12px;white-space:pre;line-height:18px}",
+        // Large previews: one content-visibility chunk per CODE_CHUNK_LINES
+        // lines. Every physical line is its own grid row (its number and
+        // wrapped text share the row height), so soft-wrapped lines keep
+        // their physical line numbers aligned; off-screen chunks skip
+        // layout/paint until they scroll near the view.
+        ".wsr-code[data-chunked='true']{display:block}",
+        ".wsr-codeChunk{display:block;content-visibility:auto;contain-intrinsic-size:auto var(--wsr-chunk-h,1800px)}",
         ".wsr-placeholder{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:20px 16px;text-align:center;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}",
         // Terminal page (B5): the vendored xterm.css sizes from `.xterm`'s own
         // height, so the screen wrapper must be the flex child that fills.
@@ -2899,13 +3045,21 @@ window.__ModuleLoader__.load({
         ".wsr-termRowMeta{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
         ".wsr-previewActions{display:flex;align-items:center;gap:6px;flex:none}",
         ".wsr-editor{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
-        ".wsr-editorBody{flex:1;min-height:0;display:flex;overflow:hidden}",
+        ".wsr-editorBody{flex:1;min-height:0;display:flex;overflow:hidden;position:relative}",
         // `overflow:hidden` is REQUIRED for `gutter.scrollTop = area.scrollTop`
         // to move the line numbers: a visible-overflow flex item is not a
         // scroll container, so scrollTop stays 0 and the gutter is stuck at 1-32
-        // however far the textarea scrolls.
-        ".wsr-editorGutter{flex:none;overflow:hidden;padding:8px 8px 8px 10px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
+        // however far the textarea scrolls. Numbers are positioned at the
+        // measured top of each physical line (virtualized to the visible
+        // range), so soft wrap keeps them on the source line that owns them.
+        ".wsr-editorGutter{flex:none;overflow:hidden;position:relative;box-sizing:border-box;width:calc(var(--wsr-line-digits,0) * 1ch + 18.5px);color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;user-select:none;white-space:pre;border-right:.5px solid var(--dsw-alias-border-l1)}",
+        ".wsr-editorGutterPad{width:1px;height:0}",
+        ".wsr-editorGutterLayer{position:absolute;top:0;left:0;right:0;height:0}",
+        ".wsr-editorLineNo{position:absolute;left:0;right:0;box-sizing:border-box;padding:0 8px 0 10px;text-align:right;white-space:pre;line-height:18px;height:18px}",
         ".wsr-editorArea{flex:1;min-width:0;height:100%;box-sizing:border-box;border:0;resize:none;padding:8px 12px;background:transparent;color:inherit;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;outline:none;white-space:pre;overflow:auto}",
+        // Off-screen mirror used only to measure physical line tops under
+        // the same font / width / wrap as the textarea (no DOM per line).
+        ".wsr-editorMirror{position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;tab-size:8;padding:0;margin:0;border:0;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
         ".wsr-conflict{display:flex;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-pager{display:flex;align-items:center;gap:6px;flex:none}",
@@ -2952,6 +3106,9 @@ window.__ModuleLoader__.load({
         ".wsr-jsonlIndex{flex:none;width:34px;text-align:right;color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary));font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px}",
         ".wsr-jsonlSummary{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace)}",
         ".wsr-jsonlRowError{color:var(--dsw-alias-label-danger,#dc2626)}",
+        // Windowed JSONL lists pin the row box so spacer math is exact.
+        ".wsr-jsonl[data-virtual='true'] .wsr-jsonlRow{height:26.5px;box-sizing:border-box;overflow:hidden}",
+        ".wsr-jsonlSpacer{pointer-events:none}",
         ".wsr-htmlFrame{flex:1;min-height:0;width:100%;border:0;background:#fff}",
         ".wsr-inlineInput{flex:1;min-width:0;height:26px;padding:0 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;outline:none}",
         ".wsr-inlineInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
@@ -2967,6 +3124,9 @@ window.__ModuleLoader__.load({
         ".wsr-menuRow{display:block;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;text-align:left;padding:6px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;box-sizing:border-box}",
         ".wsr-menuRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-menuRow:disabled{opacity:.5;cursor:default}",
+        ".wsr-menuRow.wsr-menuChecked{color:var(--dsw-alias-state-business-primary,#2563eb);font-weight:500}",
+        ".wsr-menuCheck{float:right;margin-left:8px;color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-menuHeader{padding:4px 8px 2px;font-size:10px;line-height:14px;color:var(--dsw-alias-label-secondary);user-select:none}",
         ".wsr-menuParent{display:flex;align-items:center;justify-content:space-between;gap:8px}",
         ".wsr-menuParent[aria-expanded='true']{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-menuArrow{flex:none;font-size:10px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
@@ -4584,6 +4744,43 @@ window.__ModuleLoader__.load({
      * Components: instance bar (level two)                                 *
      * ------------------------------------------------------------------ */
 
+    /**
+     * Bring `chip` inside the scroll viewport of `box` along whichever axis
+     * actually overflows (horizontal in one-row mode, vertical in two-row
+     * mode), without scrolling ancestors — `scrollIntoView` would also move
+     * the page/window. Returns whether anything was adjusted.
+     */
+    function revealInScrollBox(box, chip) {
+      if (
+        box === null ||
+        box === undefined ||
+        chip === null ||
+        chip === undefined ||
+        typeof box.getBoundingClientRect !== "function" ||
+        typeof chip.getBoundingClientRect !== "function"
+      ) {
+        return false;
+      }
+      const chipRect = chip.getBoundingClientRect();
+      const boxRect = box.getBoundingClientRect();
+      let changed = false;
+      if (chipRect.top < boxRect.top) {
+        box.scrollTop -= boxRect.top - chipRect.top;
+        changed = true;
+      } else if (chipRect.bottom > boxRect.bottom) {
+        box.scrollTop += chipRect.bottom - boxRect.bottom;
+        changed = true;
+      }
+      if (chipRect.left < boxRect.left) {
+        box.scrollLeft -= boxRect.left - chipRect.left;
+        changed = true;
+      } else if (chipRect.right > boxRect.right) {
+        box.scrollLeft += chipRect.right - boxRect.right;
+        changed = true;
+      }
+      return changed;
+    }
+
     function InstanceBar(props) {
       const tabs = useSource(null, tabsSource, (value) => value);
       const dirtyMap = useSource(null, editorDirtySource, (value) => value);
@@ -4620,6 +4817,18 @@ window.__ModuleLoader__.load({
           window.removeEventListener("keydown", onKey);
         };
       }, [dropdown]);
+
+      // Keep the ACTIVE chip inside the visible strip: one-row mode scrolls
+      // horizontally when tabs overflow, while two-row mode caps the band at
+      // two visible rows and scrolls vertically. Opening, switching or
+      // restoring a tab must not leave its chip off-screen.
+      useEffect(() => {
+        const box = barRef.current;
+        if (box === null || box === undefined || typeof box.querySelector !== "function") return;
+        const chip = box.querySelector('.wsr-inst[data-active="true"]');
+        if (chip === null || chip === undefined) return;
+        revealInScrollBox(box, chip);
+      }, [activeKey, type, rows.length, instRows]);
 
       if (rows.length === 0) {
         return h("div", { className: "wsr-instbar", "data-empty": "true", "data-rows": instRows });
@@ -4696,6 +4905,7 @@ window.__ModuleLoader__.load({
           items.push({ id: "open-with", label: localized(t, "file.openDefault", "用默认应用打开", "Open with default app") });
           items.push({ id: "copy-relative", label: localized(t, "tab.copyRelative", "复制相对路径", "Copy relative path") });
           items.push({ id: "copy-absolute", label: localized(t, "tab.copyAbsolute", "复制绝对路径", "Copy absolute path") });
+          items.push({ id: "copy-name", label: localized(t, "tab.copyName", "复制文件名", "Copy file name") });
           items.push({ id: "reveal", label: localized(t, "tab.reveal", "在文件管理器中显示", "Reveal in file manager") });
           items.push({ id: "view-changes", label: localized(t, "tab.viewChanges", "查看改动", "View changes") });
           items.push({ id: "split-open", label: localized(t, "tab.splitOpen", "并排显示此文件", "Split this file") });
@@ -4776,6 +4986,10 @@ window.__ModuleLoader__.load({
         }
         if (id === "copy-absolute") {
           void copyText(absolute);
+          return;
+        }
+        if (id === "copy-name") {
+          void copyText(baseName(path));
           return;
         }
         if (id === "reveal") {
@@ -4991,6 +5205,41 @@ window.__ModuleLoader__.load({
                 },
                 localized(t, "tab.closeAll", "关闭全部", "Close all"),
               ),
+              h(
+                "div",
+                {
+                  className: "wsr-instRowsRow",
+                  role: "group",
+                  "aria-label": localized(t, "settings.instRows", "页签条行数", "Tab strip rows"),
+                },
+                h("span", { className: "wsr-instRowsLabel" }, localized(t, "settings.instRows", "页签条行数", "Tab strip rows")),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-instRowsOpt",
+                    "data-active": instRows === 1 ? "true" : undefined,
+                    "aria-pressed": instRows === 1,
+                    onClick: () => {
+                      if (typeof props.setInstRows === "function") props.setInstRows(1);
+                    },
+                  },
+                  localized(t, "settings.instRowsOne", "一行", "One row"),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-instRowsOpt",
+                    "data-active": instRows === 2 ? "true" : undefined,
+                    "aria-pressed": instRows === 2,
+                    onClick: () => {
+                      if (typeof props.setInstRows === "function") props.setInstRows(2);
+                    },
+                  },
+                  localized(t, "settings.instRowsTwo", "两行", "Two rows"),
+                ),
+              ),
             )
           : null,
         h(WsrMenu, {
@@ -5098,15 +5347,23 @@ window.__ModuleLoader__.load({
             if (item.separator === true) {
               return h("div", { key: item.id, className: "wsr-menuSep" });
             }
+            if (item.header === true) {
+              return h("div", { key: item.id, className: "wsr-menuHeader", role: "presentation" }, item.label);
+            }
             const children = Array.isArray(item.children) ? item.children : null;
             if (children === null || children.length === 0) {
+              const checked = item.checked === true;
               return h(
                 "button",
                 {
                   key: item.id,
                   type: "button",
                   role: "menuitem",
-                  className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : ""),
+                  "aria-checked": checked ? true : undefined,
+                  className:
+                    "wsr-menuRow" +
+                    (checked ? " wsr-menuChecked" : "") +
+                    (item.danger === true ? " wsr-menuDanger" : ""),
                   disabled: item.disabled === true,
                   title: item.title,
                   onMouseEnter: () => {
@@ -5114,7 +5371,12 @@ window.__ModuleLoader__.load({
                   },
                   onClick: () => props.onSelect(item.id),
                 },
-                item.label,
+                checked
+                  ? [
+                      h("span", { key: "label" }, item.label),
+                      h("span", { key: "check", className: "wsr-menuCheck", "aria-hidden": true }, "✓"),
+                    ]
+                  : item.label,
               );
             }
             const expanded = submenu !== null && submenu.id === item.id;
@@ -6127,6 +6389,10 @@ window.__ModuleLoader__.load({
       return at <= 0 ? "" : base.slice(at + 1).toLowerCase();
     }
 
+    function readyWholeTextState(cached) {
+      return { status: "ready", text: cached.text, lines: cached.lines, tooLarge: false, error: undefined };
+    }
+
     /**
      * Read a WHOLE text file for the read-only preview. The host read is page
      * capped, so the read pages internally (readFullText) and the preview
@@ -6134,32 +6400,53 @@ window.__ModuleLoader__.load({
      * the read refuses and the viewer shows the too-large state.
      */
     function useWholeText(ctx, sessionId, path, reloadSeq, target) {
-      const [state, setState] = useState({ status: "loading", text: "", lines: 0, tooLarge: false, error: undefined });
+      const sessionRef = useRef(sessionId);
+      sessionRef.current = sessionId;
+      const workspaceId = regionSource.getSnapshot().workspaceId;
+      const external = target !== null && target !== undefined && target.external === true;
+      const hasCarrier = typeof sessionId === "string" && sessionId !== "";
+      const carrierGate = external === true ? true : hasCarrier;
+      // Cache-first initial state: a cached tab revisit paints its text on
+      // the first commit instead of flashing "reading file…" for one frame.
+      const [state, setState] = useState(() => {
+        const cached = external || hasCarrier ? wholeTextCachePeek(wholeTextCacheKey(path, target, workspaceId)) : undefined;
+        return cached !== undefined
+          ? readyWholeTextState(cached)
+          : { status: "loading", text: "", lines: 0, tooLarge: false, error: undefined };
+      });
       useEffect(() => {
         let alive = true;
         const controller = new AbortController();
-        const workspaceId = regionSource.getSnapshot().workspaceId;
-        setState({ status: "loading", text: "", lines: 0, tooLarge: false, error: undefined });
-        const external = target !== null && target !== undefined && target.external === true;
+        const activeSession = sessionRef.current;
+        const isExternal = target !== null && target !== undefined && target.external === true;
         const files = workspaceFilesOf(ctx);
-        if (!external && (files === undefined || sessionId === null || sessionId === undefined)) {
+        if (!isExternal && (files === undefined || activeSession === null || activeSession === undefined)) {
           setState({ status: "error", text: "", lines: 0, tooLarge: false, error: "no-carrier" });
           return () => controller.abort();
         }
         // Cache hit: a tab revisit / column remount paints instantly (the
         // cache is invalidated by save / reload / refresh / focus / rebind).
-        const cacheKey = wholeTextCacheKey(sessionId, path, target);
+        const cacheKey = wholeTextCacheKey(path, target, workspaceId);
         const cached = wholeTextCacheGet(cacheKey);
         if (cached !== undefined) {
-          setState({ status: "ready", text: cached.text, lines: cached.lines, tooLarge: false, error: undefined });
+          setState((previous) =>
+            previous.status === "ready" &&
+            previous.text === cached.text &&
+            previous.lines === cached.lines &&
+            previous.tooLarge === false &&
+            previous.error === undefined
+              ? previous
+              : readyWholeTextState(cached),
+          );
           return () => {
             alive = false;
           };
         }
+        setState({ status: "loading", text: "", lines: 0, tooLarge: false, error: undefined });
         // First-page fast paint (feedback #2): the preview shows page 1 the
         // moment it lands and the rest of the file streams in behind it.
         let paintedFirst = false;
-        readFullText(ctx, sessionId, path, target, (page) => {
+        readFullText(ctx, activeSession, path, target, (page) => {
           if (paintedFirst || !alive || controller.signal.aborted) return;
           paintedFirst = true;
           setState({ status: "ready", text: page.text, lines: page.lines, tooLarge: false, error: undefined });
@@ -6184,7 +6471,7 @@ window.__ModuleLoader__.load({
           alive = false;
           controller.abort();
         };
-      }, [ctx, sessionId, path, reloadSeq, target]);
+      }, [ctx, workspaceId, path, reloadSeq, target, carrierGate]);
       return state;
     }
 
@@ -6232,6 +6519,29 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Stable `{ external: true, token }` source object per host token. A fresh
+     * object on every FileTabBody render used to make `useWholeText` (whose
+     * effect depends on `target`) reload external tabs whenever git status or
+     * window focus re-rendered the column.
+     */
+    const viewerSourceCache = new Map();
+    function viewerSourceOf(row) {
+      if (row === null || row === undefined || row.external !== true) return undefined;
+      const token = row.token;
+      let source = viewerSourceCache.get(token);
+      if (source === undefined) {
+        source = { external: true, token: token };
+        viewerSourceCache.set(token, source);
+        while (viewerSourceCache.size > 64) {
+          const oldest = viewerSourceCache.keys().next();
+          if (oldest.done === true) break;
+          viewerSourceCache.delete(oldest.value);
+        }
+      }
+      return source;
+    }
+
+    /**
      * Whole-text LRU (feedback #2/#6): switching back to a tab, or remounting
      * the whole column (collapse/expand of the fourth bar), re-serves the last
      * complete read instead of re-paging the file. Entries are invalidated on
@@ -6240,10 +6550,18 @@ window.__ModuleLoader__.load({
      */
     const WHOLE_TEXT_CACHE_MAX = 8;
     const wholeTextCache = new Map();
-    function wholeTextCacheKey(sessionId, path, target) {
+    function wholeTextCacheKey(path, target, workspaceId) {
       const external = target !== null && target !== undefined && target.external === true;
       const token = external ? externalTokenOf(target) : undefined;
-      return external ? `token:${String(token)}` : `${String(sessionId)}\u0000${String(path)}`;
+      if (external) return `token:${String(token)}`;
+      // Keyed by the workbench workspace, never by the carrier session: a
+      // session-list update that changes the carrier must not miss the cache
+      // (or make the editor reset).
+      const scope = typeof workspaceId === "string" && workspaceId !== "" ? workspaceId : "no-workspace";
+      return `${scope}\u0000${String(path)}`;
+    }
+    function wholeTextCachePeek(key) {
+      return wholeTextCache.get(key);
     }
     function wholeTextCacheGet(key) {
       const hit = wholeTextCache.get(key);
@@ -6262,8 +6580,8 @@ window.__ModuleLoader__.load({
         wholeTextCache.delete(oldest.value);
       }
     }
-    function invalidateWholeText(sessionId, path, target) {
-      wholeTextCache.delete(wholeTextCacheKey(sessionId, path, target));
+    function invalidateWholeText(path, target, workspaceId) {
+      wholeTextCache.delete(wholeTextCacheKey(path, target, workspaceId));
     }
     function clearWholeTextCache() {
       wholeTextCache.clear();
@@ -6287,9 +6605,10 @@ window.__ModuleLoader__.load({
         return { ok: false, error: "no-carrier" };
       }
       if (external && token === undefined) return { ok: false, error: "unknown-token" };
-      const parts = [];
       let offset = 1;
       let totalLines = 0;
+      let fullText = "";
+      let pageCount = 0;
       const limit = 2000;
       for (;;) {
         let unwrapped;
@@ -6308,16 +6627,24 @@ window.__ModuleLoader__.load({
         const page = unwrapped.value || {};
         const text = typeof page.text === "string" ? page.text : "";
         const lines = typeof page.lines === "number" ? page.lines : 0;
-        parts.push(text);
+        // One page carries its lines joined by "\n" WITHOUT a trailing newline
+        // (`cutPage`), so a following page must be separated by one. Joining
+        // pages with "" merged the last line of every 2000-line page into the
+        // first line of the next one (and shifted every preview line number
+        // after the first page boundary). If a provider already ended a page
+        // with "\n", do not double it.
+        if (pageCount > 0 && !fullText.endsWith("\n")) fullText += "\n";
+        fullText += text;
+        pageCount += 1;
         totalLines += lines;
-        if (typeof onPage === "function") onPage({ text: parts.join(""), lines: totalLines });
+        if (typeof onPage === "function") onPage({ text: fullText, lines: totalLines });
         if (totalLines > MAX_EDIT_LINES) {
           return { ok: false, error: "too-large", lines: totalLines };
         }
         if (page.eof === true || lines === 0) break;
         offset += lines;
       }
-      return { ok: true, text: parts.join(""), lines: totalLines };
+      return { ok: true, text: fullText, lines: totalLines };
     }
 
     /**
@@ -6325,22 +6652,29 @@ window.__ModuleLoader__.load({
      * the whole document, not the first 500-line page (feedback #7).
      */
     function useFullTextPreview(ctx, sessionId, path, reloadSeq, target) {
+      const sessionRef = useRef(sessionId);
+      sessionRef.current = sessionId;
+      const workspaceId = regionSource.getSnapshot().workspaceId;
+      const external = target !== null && target !== undefined && target.external === true;
+      const hasCarrier = typeof sessionId === "string" && sessionId !== "";
+      const carrierGate = external === true ? true : hasCarrier;
       const [state, setState] = useState({ status: "loading", text: "", lines: 0, error: undefined });
       useEffect(() => {
         let alive = true;
-        const workspaceId = regionSource.getSnapshot().workspaceId;
+        const currentWorkspaceId = regionSource.getSnapshot().workspaceId;
+        const activeSession = sessionRef.current;
         setState({ status: "loading", text: "", lines: 0, error: undefined });
-        const external = target !== null && target !== undefined && target.external === true;
+        const isExternal = target !== null && target !== undefined && target.external === true;
         const files = workspaceFilesOf(ctx);
-        if (!external && (files === undefined || sessionId === null || sessionId === undefined)) {
+        if (!isExternal && (files === undefined || activeSession === null || activeSession === undefined)) {
           setState({ status: "error", text: "", lines: 0, error: "no-carrier" });
           return () => {
             alive = false;
           };
         }
-        readFullText(ctx, sessionId, path, target)
+        readFullText(ctx, activeSession, path, target)
           .then((full) => {
-            if (!alive || regionSource.getSnapshot().workspaceId !== workspaceId) return;
+            if (!alive || regionSource.getSnapshot().workspaceId !== currentWorkspaceId) return;
             if (full.ok !== true) {
               setState({ status: "error", text: "", lines: 0, error: full.error });
               return;
@@ -6348,18 +6682,18 @@ window.__ModuleLoader__.load({
             setState({
               status: "ready",
               text: full.text,
-              lines: full.text.length === 0 ? 0 : full.text.split("\n").length,
+              lines: full.lines,
               error: undefined,
             });
           })
           .catch((error) => {
-            if (!alive || regionSource.getSnapshot().workspaceId !== workspaceId) return;
+            if (!alive || regionSource.getSnapshot().workspaceId !== currentWorkspaceId) return;
             setState({ status: "error", text: "", lines: 0, error: errorMessage(error) });
           });
         return () => {
           alive = false;
         };
-      }, [ctx, sessionId, path, reloadSeq, target]);
+      }, [ctx, workspaceId, path, reloadSeq, target, carrierGate]);
       return state;
     }
 
@@ -6395,6 +6729,7 @@ window.__ModuleLoader__.load({
       // written once for both.
       const external = target !== null && target !== undefined && target.external === true;
       const token = external ? externalTokenOf(target) : undefined;
+      const workspaceId = regionSource.getSnapshot().workspaceId;
       const statTarget = async () => {
         if (!external) return fsApi("stat", { sessionId, path });
         const page = await readExternalPage(token, 1, 1);
@@ -6405,7 +6740,8 @@ window.__ModuleLoader__.load({
       // in the same column does NOT unmount the viewer (the component is kept
       // alive), so the mode survives — that is the fix for "an edited markdown
       // tab came back as a preview after visiting another tab". Only a real
-      // file/session change starts over.
+      // file/workspace change starts over; a carrier session change inside the
+      // same workspace must not discard the draft.
       useEffect(() => {
         setEditing(false);
         setDraft("");
@@ -6416,7 +6752,7 @@ window.__ModuleLoader__.load({
         setConflict(false);
         setLastSavedAt(null);
         setEditorDirty(key, false);
-      }, [path, sessionId, key]);
+      }, [workspaceId, path, key]);
 
       // A closed/unmounted editor must not leave a stale dirty mark behind.
       useEffect(() => () => setEditorDirty(key, false), [key]);
@@ -6505,7 +6841,7 @@ window.__ModuleLoader__.load({
           setEditorDirty(key, false);
           setSaveError(null);
           // Fresh bytes replace whatever the whole-text cache holds.
-          wholeTextCacheSet(wholeTextCacheKey(sessionId, path, target), { text: full.text, lines: full.lines });
+          wholeTextCacheSet(wholeTextCacheKey(path, target, workspaceId), { text: full.text, lines: full.lines });
           setReloadSeq((value) => value + 1);
         } catch (error) {
           setSaveError(errorMessage(error));
@@ -6533,7 +6869,10 @@ window.__ModuleLoader__.load({
           setConflict(false);
           // The preview re-reads (feedback #1) from the FRESH text, not the
           // pre-save cache entry.
-          wholeTextCacheSet(wholeTextCacheKey(sessionId, path, target), { text: draft, lines: draft.length === 0 ? 0 : draft.split("\n").length });
+          wholeTextCacheSet(wholeTextCacheKey(path, target, workspaceId), {
+            text: draft,
+            lines: physicalTextLines(draft).length,
+          });
           setReloadSeq((value) => value + 1);
           // Refresh the tree's Git badges after a write (§6.7).
           try {
@@ -6856,6 +7195,767 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * Go-to-physical-line input bar: a small sibling of FindBar (own state;
+     * the two never drive each other). Enter jumps, Esc / the close button
+     * dismisses and returns focus to the pane.
+     */
+    function GoToLineBar(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const inputRef = useRef(null);
+      const barRef = useRef(null);
+      const focusTick = typeof props.focusTick === "number" ? props.focusTick : 0;
+      const lastFocusTickRef = useRef(0);
+      useEffect(() => {
+        if (focusTick <= 0 || focusTick === lastFocusTickRef.current) return undefined;
+        lastFocusTickRef.current = focusTick;
+        const input = inputRef.current;
+        if (input === null || input === undefined) return undefined;
+        if (typeof input.focus === "function") input.focus();
+        if (typeof input.select === "function") input.select();
+        return undefined;
+      }, [focusTick]);
+      const lineCount = typeof props.lineCount === "number" && props.lineCount > 0 ? Math.floor(props.lineCount) : 1;
+      const hasError = typeof props.error === "string" && props.error !== "";
+      const label = localized(t, "file.goToLine.placeholder", "跳转到物理行…", "Go to physical line…");
+      const dismiss = () => {
+        focusPaneHost(barRef.current);
+        if (typeof props.onClose === "function") props.onClose();
+      };
+      return h(
+        "div",
+        { className: "wsr-findBar wsr-goToLineBar", ref: barRef, "data-wsr-go-to-line": "true" },
+        h(
+          "div",
+          { className: "wsr-findRow" },
+          h("span", { className: "wsr-goToLineLabel", "aria-hidden": "true" }, "#"),
+          h("input", {
+            className: "wsr-findInput wsr-goToLineInput",
+            ref: inputRef,
+            type: "text",
+            inputMode: "numeric",
+            autoFocus: true,
+            value: typeof props.value === "string" ? props.value : "",
+            "data-error": hasError || undefined,
+            placeholder: label,
+            "aria-label": localized(t, "file.goToLine.inputLabel", "物理行号", "Physical line number"),
+            onChange: (event) => {
+              if (typeof props.onChange === "function") props.onChange(event.target.value);
+            },
+            onKeyDown: (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof props.onSubmit === "function") props.onSubmit();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                dismiss();
+              }
+            },
+          }),
+          h("span", { className: "wsr-goToLineRange", "aria-hidden": "true" }, `1–${lineCount}`),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn",
+              "aria-label": localized(t, "file.goToLine.close", "关闭行跳转", "Close go to line"),
+              title: localized(t, "file.goToLine.close", "关闭行跳转", "Close go to line"),
+              onClick: dismiss,
+            },
+            h(WsrCloseIcon, { size: 11 }),
+          ),
+        ),
+        hasError
+          ? h(
+              "div",
+              { className: "wsr-findRow" },
+              h(
+                "span",
+                { className: "wsr-findErr" },
+                formatTemplate(
+                  localized(t, "file.goToLine.invalid", "请输入 1–{max} 的行号", "Enter a line from 1 to {max}"),
+                  { max: lineCount },
+                ),
+              ),
+            )
+          : null,
+      );
+    }
+
+    // ---- physical line jump (Ctrl+G) ------------------------------------
+    // The number the user types is the 1-based PHYSICAL line in the source
+    // file, not a wrapped visual row. Long-line soft wrap turns one line into
+    // several rows, but the jump still targets the source line that owns them.
+
+    /** Number of physical lines: empty text has none; a trailing \n adds one. */
+    function lineCountOfText(text) {
+      if (typeof text !== "string" || text.length === 0) return 0;
+      // Counted in place: a 14k-line file would otherwise allocate a 14k-entry
+      // array on every keystroke / render just to read its length.
+      let count = 1;
+      let at = text.indexOf("\n");
+      while (at !== -1) {
+        count += 1;
+        at = text.indexOf("\n", at + 1);
+      }
+      return count;
+    }
+
+    /** 1-based physical line containing a 0-based character offset in `text`. */
+    function lineOfTextOffset(text, offset) {
+      if (typeof text !== "string" || text.length === 0) return 1;
+      const limit = typeof offset === "number" && Number.isFinite(offset) ? Math.min(Math.max(0, offset), text.length) : 0;
+      let line = 1;
+      let at = text.indexOf("\n");
+      while (at !== -1 && at < limit) {
+        line += 1;
+        at = text.indexOf("\n", at + 1);
+      }
+      return line;
+    }
+
+    /**
+     * Physical lines of a preview as the file owns them: CRLF / CR / LF all
+     * end a line without becoming line content, a trailing terminator ends
+     * the last line instead of opening a new one, and the host's authoritative
+     * `lines` count keeps a trailing empty physical line (which DSH encodes
+     * as a trailing "\n" in the joined page text) from being dropped.
+     */
+    function physicalTextLines(text, authoritative) {
+      const source = typeof text === "string" ? text : "";
+      const target =
+        typeof authoritative === "number" && Number.isFinite(authoritative) && authoritative >= 0
+          ? Math.floor(authoritative)
+          : undefined;
+      if (source === "") {
+        return target === undefined || target === 0 ? [] : Array.from({ length: target }, () => "");
+      }
+      const lines = source.split(/\r\n|\r|\n/);
+      if (lines.length > 0 && (source.endsWith("\n") || source.endsWith("\r"))) lines.pop();
+      if (target !== undefined) {
+        while (lines.length < target) lines.push("");
+      }
+      return lines;
+    }
+
+    /**
+     * Group physical lines for content-visibility chunks (the per-row source
+     * of the large-preview renderer). Each chunk carries its own lines so the
+     * gutter number and the wrapped text share one grid row.
+     */
+    function buildCodeRowChunks(lines, wrap) {
+      const source = Array.isArray(lines) ? lines : [];
+      const chunks = [];
+      for (let start = 0; start < source.length; start += CODE_CHUNK_LINES) {
+        const end = Math.min(source.length, start + CODE_CHUNK_LINES);
+        const slice = source.slice(start, end);
+        let estimate = 0;
+        if (wrap === true) {
+          for (const line of slice) estimate += Math.max(1, Math.ceil(line.length / 72)) * 18;
+        } else {
+          estimate = slice.length * 18;
+        }
+        chunks.push({
+          startLine: start + 1,
+          endLine: end,
+          lines: slice,
+          estimate: Math.max(18, estimate),
+        });
+      }
+      return chunks;
+    }
+
+    /** The textarea's own LF-normalized view of a draft (CRLF / CR → LF). */
+    function textareaDisplayText(text) {
+      return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
+    }
+
+    /** Character offset where each row of `rows.join("\n")` starts. */
+    function lineStartsOfRows(rows) {
+      const starts = new Array(rows.length);
+      let offset = 0;
+      for (let index = 0; index < rows.length; index += 1) {
+        starts[index] = offset;
+        offset += rows[index].length + 1;
+      }
+      return starts;
+    }
+
+    /**
+     * Top of row `rowIndex` inside a single-flow mirror element (same font /
+     * wrap / width as the textarea). Range rects sit at the glyph box, whose
+     * half-leading differs from the line box; subtracting it restores the
+     * exact line-box top even when soft wrap pushed the physical line down.
+     * Returns null for a trailing empty row the browser did not lay out.
+     */
+    function measureMirrorRowTop(mirror, textNode, starts, rowIndex, textLength, lineHeight) {
+      if (mirror === null || mirror === undefined || textNode === null || textNode === undefined) return null;
+      const start = starts[rowIndex];
+      if (typeof start !== "number" || start >= textLength) return null;
+      try {
+        const range = document.createRange();
+        range.setStart(textNode, start);
+        range.setEnd(textNode, Math.min(textLength, start + 1));
+        const rect = range.getBoundingClientRect();
+        if (rect === null || rect === undefined || !(rect.height > 0 || rect.width > 0)) return null;
+        const mirrorRect = mirror.getBoundingClientRect();
+        const halfLeading = Math.max(0, (lineHeight - rect.height) / 2);
+        return Math.max(0, rect.top - mirrorRect.top - halfLeading);
+      } catch (_unavailable) {
+        return null;
+      }
+    }
+
+    /** Raw character offset where 1-based physical `line` starts (clamped). */
+    function rawLineStartOffset(text, line) {
+      if (typeof text !== "string" || text.length === 0) return 0;
+      const total = lineCountOfText(text);
+      const target = Math.max(1, Math.min(Math.floor(Number(line) || 1), total));
+      let offset = 0;
+      for (let current = 1; current < target; current += 1) {
+        const next = text.indexOf("\n", offset);
+        if (next === -1) return text.length;
+        offset = next + 1;
+      }
+      return offset;
+    }
+
+    /** Parse the go-to-line box: positive integers only; null when invalid. */
+    function parseLineNumberInput(value) {
+      const raw = typeof value === "string" ? value.trim() : "";
+      if (!/^\d+$/.test(raw)) return null;
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed <= 0) return null;
+      return parsed;
+    }
+
+    function lineHeightOfElement(element) {
+      try {
+        if (
+          element !== null &&
+          element !== undefined &&
+          typeof window !== "undefined" &&
+          window !== null &&
+          typeof window.getComputedStyle === "function"
+        ) {
+          const value = Number.parseFloat(window.getComputedStyle(element).lineHeight);
+          if (Number.isFinite(value) && value > 0) return value;
+        }
+      } catch (_unavailable) {
+        /* fall through to the CSS default */
+      }
+      return 18;
+    }
+
+    /** Move DOM focus to the pane host so the column shortcut stays reachable. */
+    function focusPaneHost(node) {
+      try {
+        const host =
+          node !== null && node !== undefined && typeof node.closest === "function"
+            ? node.closest("[data-pane-index]")
+            : null;
+        if (host !== null && typeof host.focus === "function") host.focus({ preventScroll: true });
+      } catch (_unavailable) {
+        /* focusing is best effort */
+      }
+    }
+
+    /** The text node + local offset containing a document offset under `root`. */
+    function textNodeAtOffset(root, offset) {
+      if (root === null || root === undefined) return null;
+      const target = Math.max(0, offset);
+      try {
+        if (typeof document !== "undefined" && document !== null && typeof document.createTreeWalker === "function") {
+          const walker = document.createTreeWalker(
+            root,
+            typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4,
+            null,
+          );
+          let remaining = target;
+          let last = null;
+          let node = walker.nextNode();
+          while (node !== null) {
+            const value = typeof node.nodeValue === "string" ? node.nodeValue : "";
+            if (remaining <= value.length) return { node: node, offset: remaining };
+            remaining -= value.length;
+            last = node;
+            node = walker.nextNode();
+          }
+          if (last !== null) {
+            return { node: last, offset: typeof last.nodeValue === "string" ? last.nodeValue.length : 0 };
+          }
+        }
+      } catch (_unavailable) {
+        /* DOM unavailable (smoke) */
+      }
+      return null;
+    }
+
+    /**
+     * Scroll the read-only code pane to a physical line. A DOM Range anchored
+     * at the line's first character gives the real visual row even when soft
+     * wrap put the physical line several rows down (the old `(line - 1) * 18`
+     * formula only worked with wrap off).
+     */
+    function scrollCodeToPhysicalLine(box, line) {
+      if (box === null || box === undefined) return false;
+      const number = Math.floor(Number(line));
+      if (!Number.isFinite(number) || number < 1) return false;
+      const lineHeight = lineHeightOfElement(box);
+      const center = Math.max(0, (box.clientHeight - lineHeight) / 2);
+      // Row-based preview: each physical line owns one row, so the row's
+      // real box is the exact target however many visual rows soft wrap gave
+      // it. Chunked previews may still be on their intrinsic-size hint until
+      // measured; forcing the target chunk visible lays it out first, then the
+      // next frames refine after neighbouring chunks swap hint for height.
+      try {
+        if (typeof box.querySelector === "function") {
+          const row = box.querySelector(`.wsr-codeRow[data-line="${number}"]`);
+          if (row !== null && row !== undefined) {
+            const chunk = typeof row.closest === "function" ? row.closest(".wsr-codeChunk") : null;
+            if (chunk !== null && chunk !== undefined && chunk.style) chunk.style.contentVisibility = "visible";
+            const place = () => {
+              try {
+                const boxRect = box.getBoundingClientRect();
+                const rowRect = row.getBoundingClientRect();
+                const delta = rowRect.top - boxRect.top - center;
+                if (Number.isFinite(delta)) box.scrollTop = Math.max(0, box.scrollTop + delta);
+              } catch (_unavailable) {
+                /* keep the first placement */
+              }
+            };
+            place();
+            if (typeof requestAnimationFrame === "function") {
+              requestAnimationFrame(() => {
+                place();
+                requestAnimationFrame(place);
+              });
+            }
+            return true;
+          }
+        }
+      } catch (_unavailable) {
+        /* fall through to the text-range path */
+      }
+      let chunked = null;
+      try {
+        chunked = typeof box.querySelector === "function" ? box.querySelector(".wsr-codeChunk") : null;
+      } catch (_unavailable) {
+        chunked = null;
+      }
+      if (chunked !== null) return scrollChunkedCodeToPhysicalLine(box, number, lineHeight, center);
+      let textEl = null;
+      try {
+        textEl = typeof box.querySelector === "function" ? box.querySelector(".wsr-codeText") : null;
+      } catch (_unavailable) {
+        textEl = null;
+      }
+      const content = textEl !== null && typeof textEl.textContent === "string" ? textEl.textContent : "";
+      if (
+        content === "" ||
+        typeof document === "undefined" ||
+        document === null ||
+        typeof document.createRange !== "function"
+      ) {
+        box.scrollTop = Math.max(0, (number - 1) * lineHeight - center);
+        return true;
+      }
+      const target = Math.min(number, lineCountOfText(content));
+      const start = rawLineStartOffset(content, target);
+      try {
+        const newlineAt = content.indexOf("\n", start);
+        const lineEnd = newlineAt === -1 ? content.length : newlineAt;
+        let rect = null;
+        if (lineEnd > start) {
+          const info = textNodeAtOffset(textEl, start);
+          if (info !== null) {
+            const range = document.createRange();
+            range.setStart(info.node, info.offset);
+            range.setEnd(info.node, Math.min(info.offset + 1, (info.node.nodeValue || "").length));
+            const candidate = range.getBoundingClientRect();
+            if (candidate !== null && candidate !== undefined && (candidate.height > 0 || candidate.width > 0)) {
+              rect = candidate;
+            }
+          }
+        }
+        if (rect === null && start > 0) {
+          // An empty physical line has no glyph: anchor to the previous line's
+          // last visual row + one line height.
+          const prevInfo = textNodeAtOffset(textEl, start - 1);
+          if (prevInfo !== null) {
+            const prevRange = document.createRange();
+            prevRange.setStart(prevInfo.node, prevInfo.offset);
+            prevRange.setEnd(prevInfo.node, Math.min(prevInfo.offset + 1, (prevInfo.node.nodeValue || "").length));
+            const prevRect = prevRange.getBoundingClientRect();
+            if (prevRect !== null && prevRect !== undefined && (prevRect.height > 0 || prevRect.width > 0)) {
+              rect = { top: prevRect.top + lineHeight, height: lineHeight };
+            }
+          }
+        }
+        if (rect !== null && typeof box.getBoundingClientRect === "function") {
+          const boxRect = box.getBoundingClientRect();
+          const contentTop = box.scrollTop + (rect.top - boxRect.top);
+          box.scrollTop = Math.max(0, contentTop - center);
+          return true;
+        }
+      } catch (_unavailable) {
+        /* fall through to the row-height approximation */
+      }
+      box.scrollTop = Math.max(0, (target - 1) * lineHeight - center);
+      return true;
+    }
+
+    /**
+     * Chunked-preview target for scrollCodeToPhysicalLine: locate the chunk
+     * holding the physical line, force just that chunk to lay out (so the
+     * Range has a real box), then scroll and refine over the next frames while
+     * neighbouring chunks swap their height hint for measured heights.
+     */
+    function scrollChunkedCodeToPhysicalLine(box, number, lineHeight, center) {
+      let chunks = null;
+      try {
+        chunks = typeof box.querySelectorAll === "function" ? box.querySelectorAll(".wsr-codeChunk") : null;
+      } catch (_unavailable) {
+        chunks = null;
+      }
+      if (chunks === null || chunks.length === 0) return false;
+      let targetChunk = null;
+      let startLine = 1;
+      for (const chunk of chunks) {
+        const startAttr = typeof chunk.getAttribute === "function" ? chunk.getAttribute("data-line-start") : null;
+        const endAttr = typeof chunk.getAttribute === "function" ? chunk.getAttribute("data-line-end") : null;
+        const start = Number.parseInt(startAttr === null || startAttr === undefined ? "" : startAttr, 10);
+        const end = Number.parseInt(endAttr === null || endAttr === undefined ? "" : endAttr, 10);
+        if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+        if (number >= start && number <= end) {
+          targetChunk = chunk;
+          startLine = start;
+          break;
+        }
+      }
+      if (targetChunk === null) return false;
+      const cell =
+        typeof targetChunk.querySelector === "function" ? targetChunk.querySelector(".wsr-codeText") : null;
+      try {
+        targetChunk.style.contentVisibility = "visible";
+      } catch (_unavailable) {
+        /* older engine: chunk stays content-visibility:auto */
+      }
+      let relativeTop = Math.max(0, number - startLine) * lineHeight;
+      try {
+        if (
+          cell !== null &&
+          typeof document !== "undefined" &&
+          document !== null &&
+          typeof document.createRange === "function"
+        ) {
+          const content = typeof cell.textContent === "string" ? cell.textContent : "";
+          const localStart = rawLineStartOffset(content, number - startLine + 1);
+          const newlineAt = content.indexOf("\n", localStart);
+          const lineEnd = newlineAt === -1 ? content.length : newlineAt;
+          let rect = null;
+          if (lineEnd > localStart) {
+            const info = textNodeAtOffset(cell, localStart);
+            if (info !== null) {
+              const range = document.createRange();
+              range.setStart(info.node, info.offset);
+              range.setEnd(info.node, Math.min(info.offset + 1, (info.node.nodeValue || "").length));
+              const candidate = range.getBoundingClientRect();
+              if (candidate !== null && candidate !== undefined && (candidate.height > 0 || candidate.width > 0)) {
+                rect = candidate;
+              }
+            }
+          }
+          if (rect === null && localStart > 0) {
+            const prev = textNodeAtOffset(cell, localStart - 1);
+            if (prev !== null) {
+              const prevRange = document.createRange();
+              prevRange.setStart(prev.node, prev.offset);
+              prevRange.setEnd(prev.node, Math.min(prev.offset + 1, (prev.node.nodeValue || "").length));
+              const candidate = prevRange.getBoundingClientRect();
+              if (candidate !== null && candidate !== undefined && (candidate.height > 0 || candidate.width > 0)) {
+                rect = { top: candidate.top + lineHeight, height: lineHeight };
+              }
+            }
+          }
+          if (rect !== null) {
+            const chunkRect = targetChunk.getBoundingClientRect();
+            relativeTop = rect.top - chunkRect.top;
+          }
+        }
+      } catch (_unavailable) {
+        /* keep the per-line approximation */
+      }
+      let chunkTop = 0;
+      let boxTop = 0;
+      try {
+        chunkTop = targetChunk.getBoundingClientRect().top;
+        boxTop = box.getBoundingClientRect().top;
+      } catch (_unavailable) {
+        chunkTop = 0;
+        boxTop = 0;
+      }
+      box.scrollTop = Math.max(0, box.scrollTop + (chunkTop - boxTop) + relativeTop - center);
+      const refine = () => {
+        try {
+          if (cell === null || typeof cell.getBoundingClientRect !== "function") return;
+          const cellRect = cell.getBoundingClientRect();
+          const boxRect = box.getBoundingClientRect();
+          const delta = cellRect.top - boxRect.top + relativeTop - center;
+          if (Number.isFinite(delta) && Math.abs(delta) > 1) {
+            box.scrollTop = Math.max(0, box.scrollTop + delta);
+          }
+        } catch (_unavailable) {
+          /* best effort: initial estimate already moved the view */
+        }
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          refine();
+          requestAnimationFrame(refine);
+        });
+      }
+      return true;
+    }
+
+    /** Offset of a textarea caret inside a hidden mirror with the same wrap. */
+    function textareaValueOffsetTop(area, value, offset) {
+      if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") {
+        return null;
+      }
+      try {
+        const view = typeof window !== "undefined" && window !== null ? window : null;
+        const computed =
+          view !== null && typeof view.getComputedStyle === "function" ? view.getComputedStyle(area) : null;
+        if (computed === null) return null;
+        const mirror = document.createElement("div");
+        const style = mirror.style;
+        style.position = "absolute";
+        style.top = "0";
+        style.left = "-99999px";
+        style.visibility = "hidden";
+        style.pointerEvents = "none";
+        style.boxSizing = "border-box";
+        style.width = `${Math.max(0, area.clientWidth)}px`;
+        style.whiteSpace = area.wrap === "off" ? "pre" : "pre-wrap";
+        style.overflowWrap = "anywhere";
+        style.fontFamily = computed.fontFamily;
+        style.fontSize = computed.fontSize;
+        style.fontWeight = computed.fontWeight;
+        style.fontStyle = computed.fontStyle;
+        style.lineHeight = computed.lineHeight;
+        style.letterSpacing = computed.letterSpacing;
+        style.tabSize = computed.tabSize;
+        style.paddingTop = computed.paddingTop;
+        style.paddingRight = computed.paddingRight;
+        style.paddingBottom = computed.paddingBottom;
+        style.paddingLeft = computed.paddingLeft;
+        mirror.textContent = value.slice(0, offset);
+        const marker = document.createElement("span");
+        marker.textContent = "\u200b";
+        mirror.appendChild(marker);
+        const parent = document.body || document.documentElement;
+        if (parent === null || parent === undefined || typeof parent.appendChild !== "function") return null;
+        parent.appendChild(mirror);
+        const mirrorRect = mirror.getBoundingClientRect();
+        const markerRect = marker.getBoundingClientRect();
+        parent.removeChild(mirror);
+        const top = markerRect.top - mirrorRect.top;
+        return Number.isFinite(top) ? top : null;
+      } catch (_unavailable) {
+        return null;
+      }
+    }
+
+    /** Jump the editor textarea to a physical line: caret at col 1 + scroll. */
+    function jumpTextareaToLine(area, rawText, line) {
+      if (area === null || area === undefined) return false;
+      const source = typeof rawText === "string" ? rawText : typeof area.value === "string" ? area.value : "";
+      const total = lineCountOfText(source);
+      const number = Math.floor(Number(line));
+      const target = Math.max(1, Math.min(Number.isFinite(number) ? number : 1, Math.max(1, total)));
+      const rawStart = rawLineStartOffset(source, target);
+      const normalized = typeof area.value === "string" ? area.value : source.replace(/\r\n/g, "\n");
+      const start = Math.max(0, Math.min(textareaOffsetOf(source, rawStart), normalized.length));
+      const lineHeight = lineHeightOfElement(area);
+      const measured = textareaValueOffsetTop(area, normalized, start);
+      if (typeof area.focus === "function") area.focus();
+      if (typeof area.setSelectionRange === "function") area.setSelectionRange(start, start);
+      let paddingTop = 0;
+      try {
+        const view = typeof window !== "undefined" && window !== null ? window : null;
+        if (view !== null && typeof view.getComputedStyle === "function") {
+          paddingTop = Number.parseFloat(view.getComputedStyle(area).paddingTop) || 0;
+        }
+      } catch (_unavailable) {
+        paddingTop = 0;
+      }
+      const top = measured !== null ? measured : paddingTop + (target - 1) * lineHeight;
+      area.scrollTop = Math.max(0, top - Math.max(0, (area.clientHeight - lineHeight) / 2));
+      return true;
+    }
+
+    /** Rendered markdown block containing a source physical line (chunk attrs). */
+    function markdownBlockForPhysicalLine(root, line) {
+      if (root === null || root === undefined || typeof root.querySelectorAll !== "function") return null;
+      if (typeof line !== "number" || !Number.isFinite(line)) return null;
+      const nodes = root.querySelectorAll("[data-src-line]");
+      let before = null;
+      let beforeLine = -Infinity;
+      let after = null;
+      let afterLine = Infinity;
+      for (const node of nodes) {
+        const attr = typeof node.getAttribute === "function" ? node.getAttribute("data-src-line") : null;
+        const at = Number.parseInt(attr === null ? "" : attr, 10);
+        if (!Number.isFinite(at)) continue;
+        if (at <= line && at > beforeLine) {
+          before = node;
+          beforeLine = at;
+        }
+        if (at >= line && at < afterLine) {
+          after = node;
+          afterLine = at;
+        }
+      }
+      return before !== null ? before : after;
+    }
+
+    function scrollMarkdownToPhysicalLine(root, line) {
+      const block = markdownBlockForPhysicalLine(root, line);
+      if (block === null) return false;
+      try {
+        if (typeof block.scrollIntoView === "function") {
+          block.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+        return true;
+      } catch (_unavailable) {
+        return false;
+      }
+    }
+
+    function scrollJsonlToPhysicalLine(root, line) {
+      if (root === null || root === undefined || typeof root.querySelectorAll !== "function") return false;
+      if (typeof line !== "number" || !Number.isFinite(line)) return false;
+      // Windowed list: only the rows near the viewport exist in the DOM, so
+      // compute the scroll offset from the fixed row height directly.
+      if (typeof root.getAttribute === "function" && root.getAttribute("data-virtual") === "true") {
+        const totalAttr = root.getAttribute("data-line-count");
+        const total = Number.parseInt(totalAttr === null || totalAttr === undefined ? "" : totalAttr, 10);
+        const want = Math.floor(line);
+        const target = Number.isFinite(total) && total > 0 ? Math.max(1, Math.min(want, total)) : Math.max(1, want);
+        const viewport = typeof root.clientHeight === "number" ? root.clientHeight : 0;
+        const center = Math.max(0, (viewport - JSONL_ROW_HEIGHT) / 2);
+        root.scrollTop = Math.max(0, (target - 1) * JSONL_ROW_HEIGHT - center);
+        return true;
+      }
+      const rows = Array.from(root.querySelectorAll("[data-jsonl-line]"));
+      if (rows.length === 0) return false;
+      let before = null;
+      let beforeLine = -Infinity;
+      let after = null;
+      let afterLine = Infinity;
+      let exact = null;
+      for (const row of rows) {
+        const attr = typeof row.getAttribute === "function" ? row.getAttribute("data-jsonl-line") : null;
+        const at = Number.parseInt(attr === null ? "" : attr, 10);
+        if (!Number.isFinite(at)) continue;
+        if (at === line) {
+          exact = row;
+          break;
+        }
+        if (at < line && at > beforeLine) {
+          before = row;
+          beforeLine = at;
+        }
+        if (at > line && at < afterLine) {
+          after = row;
+          afterLine = at;
+        }
+      }
+      const target = exact !== null ? exact : after !== null ? after : before !== null ? before : rows[0];
+      try {
+        if (typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+        return true;
+      } catch (_unavailable) {
+        return false;
+      }
+    }
+
+    /**
+     * Per-viewer go-to-line state + the pane-scoped `wsr:go-to-line` event
+     * listener. The column matches the shortcut and emits the event; only the
+     * viewer in the focused pane handles it. Invalid input stays open with an
+     * inline error; out-of-range numbers clamp to the first/last line.
+     */
+    function useGoToLine(options) {
+      const opts = options !== null && typeof options === "object" ? options : {};
+      const enabled = opts.enabled !== false;
+      const paneIndex = opts.paneIndex;
+      const lineCount = typeof opts.lineCount === "number" && opts.lineCount > 0 ? Math.floor(opts.lineCount) : 0;
+      const [open, setOpen] = useState(false);
+      const [value, setValue] = useState("");
+      const [error, setError] = useState("");
+      const [focusTick, setFocusTick] = useState(0);
+      const onJumpRef = useRef(null);
+      onJumpRef.current = typeof opts.onJump === "function" ? opts.onJump : null;
+      useEffect(() => {
+        if (!enabled) {
+          setOpen(false);
+          setValue("");
+          setError("");
+          return undefined;
+        }
+        const onGo = (event) => {
+          const detail = event && event.detail;
+          if (!detail || detail.paneIndex !== paneIndex) return;
+          setOpen(true);
+          setError("");
+          setFocusTick((tick) => tick + 1);
+          detail.handled = true;
+        };
+        window.addEventListener("wsr:go-to-line", onGo);
+        return () => window.removeEventListener("wsr:go-to-line", onGo);
+      }, [enabled, paneIndex]);
+      return {
+        open: open,
+        value: value,
+        error: error,
+        focusTick: focusTick,
+        lineCount: lineCount,
+        change: (next) => {
+          setValue(typeof next === "string" ? next : "");
+          setError("");
+        },
+        close: () => {
+          setOpen(false);
+          setValue("");
+          setError("");
+        },
+        submit: () => {
+          if (lineCount <= 0) {
+            setOpen(false);
+            setValue("");
+            setError("");
+            return;
+          }
+          const parsed = parseLineNumberInput(value);
+          if (parsed === null) {
+            setError("invalid");
+            return;
+          }
+          const line = Math.min(Math.max(1, parsed), lineCount);
+          if (onJumpRef.current !== null) onJumpRef.current(line);
+          setOpen(false);
+          setValue("");
+          setError("");
+        },
+      };
+    }
+
     // The cap keeps a one-letter query in a huge file from building an
     // unbounded index; the UI only ever shows "n/N".
     const FIND_TEXT_LIMIT = 500;
@@ -7175,9 +8275,225 @@ window.__ModuleLoader__.load({
     function SourceEditor(props) {
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const gutterRef = useRef(null);
+      const gutterPadRef = useRef(null);
+      const gutterLayerRef = useRef(null);
+      const mirrorRef = useRef(null);
       const areaRef = useRef(null);
       const draft = props.draft;
-      const lineCount = draft.length === 0 ? 0 : draft.split("\n").length;
+      const lineCount = lineCountOfText(draft);
+      const wrapOn = props.wrap !== false;
+      const mirrorEnabled = wrapOn && lineCount > 0 && lineCount <= EDITOR_MIRROR_MAX_LINES;
+      // The textarea normalizes CRLF / CR to LF in its displayed value; the
+      // mirror must see exactly that text to reproduce the same soft wraps.
+      const mirrorText = useMemo(
+        () => (mirrorEnabled ? textareaDisplayText(draft) : ""),
+        [draft, mirrorEnabled],
+      );
+      const mirrorRows = useMemo(() => {
+        if (!mirrorEnabled) return [];
+        return mirrorText === "" ? [""] : mirrorText.split("\n");
+      }, [mirrorText, mirrorEnabled]);
+      const mirrorStarts = useMemo(() => lineStartsOfRows(mirrorRows), [mirrorRows]);
+      // Physical line numbers: the source owns one number per physical line,
+      // not per wrapped visual row. A CRLF / CR artifact the textarea turned
+      // into a trailing newline is not a source line; keep the host count too
+      // (a canonical trailing "\n" can encode a real trailing empty line).
+      const numberCount = useMemo(() => {
+        if (draft === "") return 0;
+        if (!mirrorEnabled) return lineCount;
+        let count = mirrorRows.length;
+        if (count > 1 && mirrorRows[count - 1] === "" && mirrorText.endsWith("\n") && !draft.endsWith("\n")) {
+          count -= 1;
+        }
+        return Math.max(lineCount, count);
+      }, [draft, lineCount, mirrorEnabled, mirrorRows, mirrorText]);
+      const gutterDigits = String(numberCount === 0 ? 0 : String(numberCount).length);
+      const gutterLayoutRef = useRef({
+        version: -1,
+        width: -1,
+        tops: new Map(),
+        rangeKey: "",
+      });
+      const gutterVersionRef = useRef(0);
+      const paintRef = useRef(null);
+      const readAreaPadding = () => {
+        const result = { top: 8, left: 0, right: 0 };
+        try {
+          if (typeof window !== "undefined" && window !== null && typeof window.getComputedStyle === "function") {
+            const area = areaRef.current;
+            if (area !== null && area !== undefined) {
+              const cs = window.getComputedStyle(area);
+              const top = Number.parseFloat(cs.paddingTop);
+              const left = Number.parseFloat(cs.paddingLeft);
+              const right = Number.parseFloat(cs.paddingRight);
+              if (Number.isFinite(top)) result.top = top;
+              if (Number.isFinite(left)) result.left = left;
+              if (Number.isFinite(right)) result.right = right;
+            }
+          }
+        } catch (_unavailable) {
+          /* keep defaults */
+        }
+        return result;
+      };
+      // Content top of a physical line, measured from the off-screen mirror
+      // (Range rect → line-box top via half-leading). Falls back to the
+      // single-row estimate when DOM measurement is unavailable.
+      const editorLineTop = (lineNumber) => {
+        const area = areaRef.current;
+        if (area === null || area === undefined) return null;
+        const padding = readAreaPadding();
+        const index = Math.max(0, Math.floor(Number(lineNumber) || 1) - 1);
+        if (!mirrorEnabled) return padding.top + index * 18;
+        const mirror = mirrorRef.current;
+        if (mirror === null || mirror === undefined) return padding.top + index * 18;
+        const textNode =
+          mirror.firstChild !== null && mirror.firstChild !== undefined && mirror.firstChild.nodeType === 3
+            ? mirror.firstChild
+            : null;
+        const rowTop = measureMirrorRowTop(mirror, textNode, mirrorStarts, index, mirrorText.length, 18);
+        if (rowTop !== null) return padding.top + rowTop;
+        try {
+          return padding.top + mirror.getBoundingClientRect().height;
+        } catch (_unavailable) {
+          return padding.top + index * 18;
+        }
+      };
+      // Virtualized gutter: only the line numbers intersecting the visible
+      // range (plus two lines of overscan) exist in the DOM, positioned at
+      // each physical line's measured top inside the synced scroll content.
+      const paintEditorNumbers = (force) => {
+        const area = areaRef.current;
+        const gutter = gutterRef.current;
+        const layer = gutterLayerRef.current;
+        if (area === null || area === undefined || gutter === null || gutter === undefined) return;
+        if (layer === null || layer === undefined) return;
+        if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return;
+        if (typeof area.getBoundingClientRect !== "function") return;
+        const padding = readAreaPadding();
+        const layout = gutterLayoutRef.current;
+        const width = typeof area.clientWidth === "number" ? area.clientWidth : 0;
+        const mirror = mirrorRef.current;
+        let reset = false;
+        if (layout.version !== gutterVersionRef.current) reset = true;
+        if (layout.width !== width) reset = true;
+        if (reset) {
+          layout.version = gutterVersionRef.current;
+          layout.width = width;
+          layout.tops.clear();
+          layout.rangeKey = "";
+          if (mirrorEnabled && mirror !== null && mirror !== undefined && mirror.style) {
+            mirror.style.width = `${Math.max(0, width - padding.left - padding.right)}px`;
+          }
+        }
+        if (gutterPadRef.current !== null && gutterPadRef.current !== undefined) {
+          const height = typeof area.scrollHeight === "number" ? area.scrollHeight : 0;
+          gutterPadRef.current.style.height = `${Math.max(0, height)}px`;
+        }
+        gutter.scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+        const count = numberCount;
+        if (count <= 0) {
+          if (layout.rangeKey !== "") {
+            while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
+            layout.rangeKey = "";
+          }
+          return;
+        }
+        const topOfRow = (index) => {
+          const cached = layout.tops.get(index);
+          if (cached !== undefined) return cached;
+          let top;
+          if (!mirrorEnabled) {
+            top = padding.top + index * 18;
+          } else {
+            const mirrorEl = mirrorRef.current;
+            let rowTop = null;
+            if (mirrorEl !== null && mirrorEl !== undefined) {
+              const textNode =
+                mirrorEl.firstChild !== null && mirrorEl.firstChild !== undefined && mirrorEl.firstChild.nodeType === 3
+                  ? mirrorEl.firstChild
+                  : null;
+              rowTop = measureMirrorRowTop(mirrorEl, textNode, mirrorStarts, index, mirrorText.length, 18);
+              if (rowTop === null) {
+                try {
+                  rowTop = mirrorEl.getBoundingClientRect().height;
+                } catch (_unavailable) {
+                  rowTop = index * 18;
+                }
+              }
+            } else {
+              rowTop = index * 18;
+            }
+            top = padding.top + rowTop;
+          }
+          layout.tops.set(index, top);
+          return top;
+        };
+        const scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+        const viewport = typeof area.clientHeight === "number" ? area.clientHeight : 0;
+        const overscan = 36;
+        const upperBound = (targetY) => {
+          let lo = 0;
+          let hi = count;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (topOfRow(mid) <= targetY) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo;
+        };
+        const start = Math.max(0, upperBound(scrollTop - overscan) - 1);
+        const end = Math.min(count, upperBound(scrollTop + viewport + overscan));
+        const rangeKey = `${start}:${end}`;
+        if (!force && layout.rangeKey === rangeKey) return;
+        layout.rangeKey = rangeKey;
+        const fragment = document.createDocumentFragment();
+        for (let index = start; index < end; index += 1) {
+          const span = document.createElement("span");
+          span.className = "wsr-editorLineNo";
+          span.setAttribute("data-line", String(index + 1));
+          span.textContent = String(index + 1);
+          span.style.top = `${topOfRow(index)}px`;
+          fragment.appendChild(span);
+        }
+        while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
+        layer.appendChild(fragment);
+      };
+      paintRef.current = paintEditorNumbers;
+      const syncScroll = () => {
+        if (gutterRef.current !== null && areaRef.current !== null) {
+          gutterRef.current.scrollTop = areaRef.current.scrollTop;
+        }
+        if (typeof paintRef.current === "function") paintRef.current();
+      };
+      useLayoutEffect(() => {
+        gutterVersionRef.current += 1;
+        if (typeof paintRef.current === "function") paintRef.current(true);
+      }, [draft, wrapOn, numberCount]);
+      useEffect(() => {
+        if (!mirrorEnabled) return undefined;
+        const area = areaRef.current;
+        if (area === null || area === undefined) return undefined;
+        const refresh = () => {
+          gutterLayoutRef.current.width = -1;
+          if (typeof paintRef.current === "function") paintRef.current();
+        };
+        if (typeof ResizeObserver === "function") {
+          const observer = new ResizeObserver(refresh);
+          observer.observe(area);
+          return () => observer.disconnect();
+        }
+        if (
+          typeof window !== "undefined" &&
+          window !== null &&
+          typeof window.addEventListener === "function" &&
+          typeof window.removeEventListener === "function"
+        ) {
+          window.addEventListener("resize", refresh);
+          return () => window.removeEventListener("resize", refresh);
+        }
+        return undefined;
+      }, [mirrorEnabled]);
       // Same string finder as the read-only code preview; only the reveal step
       // differs: an editor moves the caret/selection, a preview only scrolls.
       // The open state is CONTROLLED when the viewer passes findOpen /
@@ -7199,10 +8515,38 @@ window.__ModuleLoader__.load({
             textareaOffsetOf(draft, match.at),
             textareaOffsetOf(draft, match.at + match.len),
           );
-          const line = draft.slice(0, match.at).split("\n").length;
-          area.scrollTop = Math.max(0, (line - 1) * 18 - area.clientHeight / 2);
+          const line = lineOfTextOffset(draft, match.at);
+          const top = editorLineTop(line);
+          area.scrollTop = Math.max(0, (top !== null ? top : (line - 1) * 18) - area.clientHeight / 2);
+          syncScroll();
         },
       });
+      // Physical-line jump (Ctrl+G) while this editor is mounted. It moves the
+      // caret to column 1 of the requested source line and centers it,
+      // honoring the same soft-wrap mode as the textarea.
+      const goToLine = useGoToLine({
+        paneIndex: props.paneIndex,
+        lineCount: Math.max(1, lineCount),
+        onJump: (line) => {
+          jumpTextareaToLine(areaRef.current, draft, line);
+          if (gutterRef.current !== null && areaRef.current !== null) {
+            gutterRef.current.scrollTop = areaRef.current.scrollTop;
+          }
+          if (typeof paintRef.current === "function") paintRef.current();
+        },
+      });
+      const goToLineBar = goToLine.open
+        ? h(GoToLineBar, {
+            t: t,
+            value: goToLine.value,
+            lineCount: Math.max(1, lineCount),
+            focusTick: goToLine.focusTick,
+            error: goToLine.error,
+            onChange: goToLine.change,
+            onSubmit: goToLine.submit,
+            onClose: goToLine.close,
+          })
+        : null;
       // Entering edit mode (or remounting for a tab that is already editing)
       // puts the caret in the textarea: without this the focus falls to <body>
       // right after the toolbar Edit button unmounts, and the pane-scoped
@@ -7230,11 +8574,6 @@ window.__ModuleLoader__.load({
         if (find.query === "" || find.patternError !== null) return;
         // The WHOLE document, not just the 500 matches the badge displays.
         props.onDraftChange(finderReplaceAll(draft, find.query, replaceValue, find.matchCase, find.useRegex));
-      };
-      const syncScroll = () => {
-        if (gutterRef.current !== null && areaRef.current !== null) {
-          gutterRef.current.scrollTop = areaRef.current.scrollTop;
-        }
       };
       return h(
         "div",
@@ -7276,15 +8615,20 @@ window.__ModuleLoader__.load({
               onReplaceAll: replaceAll,
             })
           : null,
+        goToLineBar,
         h(
           "div",
           { className: "wsr-editorBody" },
           h(
             "div",
-            { className: "wsr-editorGutter", ref: gutterRef, "aria-hidden": "true" },
-            // One text node (not one div per line): a 50k-line file would other-
-            // wise render 50k gutter elements.
-            lineCount === 0 ? "" : Array.from({ length: lineCount }, (_, index) => String(index + 1)).join("\n"),
+            {
+              className: "wsr-editorGutter",
+              ref: gutterRef,
+              "aria-hidden": "true",
+              style: { "--wsr-line-digits": gutterDigits },
+            },
+            h("div", { className: "wsr-editorGutterPad", ref: gutterPadRef }),
+            h("div", { className: "wsr-editorGutterLayer", ref: gutterLayerRef }),
           ),
           h("textarea", {
             ref: areaRef,
@@ -7317,6 +8661,9 @@ window.__ModuleLoader__.load({
               }
             },
           }),
+          mirrorEnabled
+            ? h("div", { className: "wsr-editorMirror", ref: mirrorRef, "aria-hidden": "true" }, mirrorText)
+            : null,
         ),
         props.saveError ? h("div", { className: "wsr-notice wsr-noticeError" }, props.saveError) : null,
       );
@@ -7416,7 +8763,13 @@ window.__ModuleLoader__.load({
         prefs,
       } = useFileEditor(props.ctx, props.sessionId, props.path, key, t, props.source);
       const state = useWholeText(props.ctx, props.sessionId, props.path, reloadSeq, props.source);
-      const lineCount = state.status === "ready" ? state.lines : 0;
+      // One row per physical source line: soft wrap may give a line several
+      // visual rows, but its number stays on the row that owns the source line.
+      const previewLines = useMemo(
+        () => (state.status === "ready" ? physicalTextLines(state.text, state.lines) : []),
+        [state.status, state.text, state.lines],
+      );
+      const lineCount = state.status === "ready" ? previewLines.length : 0;
 
       const editBar =
         prefs.autoSave === true
@@ -7439,11 +8792,33 @@ window.__ModuleLoader__.load({
         enabled: !editing,
         paneIndex: props.paneIndex,
         onReveal: (match) => {
-          const line = previewSubject.slice(0, match.at).split("\n").length;
+          const line = lineOfTextOffset(previewSubject, match.at);
           const box = codeRef.current;
-          if (box !== null) box.scrollTop = Math.max(0, (line - 1) * 18 - box.clientHeight / 2);
+          if (box !== null) scrollCodeToPhysicalLine(box, line);
         },
       });
+      const goToLine = useGoToLine({
+        enabled: !editing && state.status === "ready" && lineCount > 0,
+        paneIndex: props.paneIndex,
+        lineCount: lineCount,
+        onJump: (line) => {
+          const box = codeRef.current;
+          scrollCodeToPhysicalLine(box, line);
+          focusPaneHost(box);
+        },
+      });
+      const goToLineBar = goToLine.open
+        ? h(GoToLineBar, {
+            t: t,
+            value: goToLine.value,
+            lineCount: Math.max(1, lineCount),
+            focusTick: goToLine.focusTick,
+            error: goToLine.error,
+            onChange: goToLine.change,
+            onSubmit: goToLine.submit,
+            onClose: goToLine.close,
+          })
+        : null;
       const findBar = !editing && find.open
         ? h(FindBar, {
             t: t,
@@ -7519,15 +8894,24 @@ window.__ModuleLoader__.load({
         if (cursorLine <= 1 || editing) return;
         const box = codeRef.current;
         if (box === null) return;
-        const target = Math.max(0, (cursorLine - 1) * 18 - box.clientHeight / 2);
-        box.scrollTop = target;
+        scrollCodeToPhysicalLine(box, cursorLine);
       }, [cursorLine, editing, lineCount]);
-      const codeLines = Array.from({ length: lineCount }, (_, index) => `${index + 1}\n`).join("");
-      // The read-mode text, as lines. `state.text` is the exact file text, so a
-      // split/join round-trip reproduces it byte for byte (including the
-      // trailing newline) — the previous code read an undeclared `textLines`,
-      // a ReferenceError that blanked the column the moment a text file opened.
-      const textLines = typeof state.text === "string" ? state.text.split("\n") : [];
+      const codeView = useMemo(() => {
+        if (editing || state.status !== "ready") return null;
+        if (lineCount <= 0) return null;
+        const text = typeof state.text === "string" ? state.text : "";
+        if (lineCount > LARGE_PREVIEW_LINES || text.length > LARGE_PREVIEW_BYTES) {
+          return { chunked: true, chunks: buildCodeRowChunks(previewLines, wrap) };
+        }
+        return { chunked: false, lines: previewLines };
+      }, [editing, state.status, state.text, lineCount, previewLines, wrap]);
+      const codeRow = (lineNumber, lineText) =>
+        h(
+          "div",
+          { key: lineNumber, className: "wsr-codeRow", "data-line": lineNumber },
+          h("span", { className: "wsr-codeNo", "aria-hidden": "true" }, String(lineNumber)),
+          h("span", { className: "wsr-codeText" }, lineText),
+        );
       const body =
         state.status !== "ready" ? (
           h(ViewerState, { t: t, state: state })
@@ -7562,11 +8946,33 @@ window.__ModuleLoader__.load({
             "div",
             { className: "wsr-codePane" },
             findBar,
+            goToLineBar,
             h(
               "div",
-              { className: "wsr-code", ref: codeRef, "data-wrap": wrap ? "true" : "false" },
-              h("div", { className: "wsr-codeLines" }, codeLines),
-              h("div", { className: "wsr-codeText" }, textLines.join("\n")),
+              {
+                className: "wsr-code",
+                ref: codeRef,
+                "data-wrap": wrap ? "true" : "false",
+                "data-chunked": codeView !== null && codeView.chunked ? "true" : undefined,
+                style: { "--wsr-line-digits": String(Math.max(1, String(Math.max(1, lineCount)).length)) },
+              },
+              codeView !== null && codeView.chunked
+                ? codeView.chunks.map((chunk) =>
+                    h(
+                      "div",
+                      {
+                        key: chunk.startLine,
+                        className: "wsr-codeChunk",
+                        "data-line-start": chunk.startLine,
+                        "data-line-end": chunk.endLine,
+                        style: { "--wsr-chunk-h": `${chunk.estimate}px` },
+                      },
+                      chunk.lines.map((lineText, offset) => codeRow(chunk.startLine + offset, lineText)),
+                    ),
+                  )
+                : codeView !== null && Array.isArray(codeView.lines)
+                  ? codeView.lines.map((lineText, index) => codeRow(index + 1, lineText))
+                  : null,
             ),
           );
       return h(ViewerShell, { t: t, path: props.path, actions: h(React.Fragment, null, actions, props.actions), belowHead: props.belowHead, onReload: props.onReload, closePreview: props.closePreview }, body);
@@ -7600,9 +9006,28 @@ window.__ModuleLoader__.load({
       }, []);
 
       const ready = state.status === "ready";
-      const html = ready && renderer !== null ? renderer.renderMarkdown(state.text) : "";
-      const toc = ready && renderer !== null ? renderer.markdownToc(state.text) : [];
+      // Rendering the document and its TOC is linear in file size; memoize by
+      // the loaded text so typing in the find box / toggling the TOC / any
+      // column re-render never reparses a large markdown file.
+      const html = useMemo(
+        () => (ready && renderer !== null ? renderer.renderMarkdown(state.text) : ""),
+        [ready, renderer, state.text],
+      );
+      const toc = useMemo(
+        () => (ready && renderer !== null ? renderer.markdownToc(state.text) : []),
+        [ready, renderer, state.text],
+      );
       const rendering = ready && renderer === null;
+      const markdownLineCount = useMemo(() => (ready ? lineCountOfText(state.text) : 0), [ready, state.text]);
+      const goToLine = useGoToLine({
+        enabled: !editor.editing && ready && renderer !== null && markdownLineCount > 0,
+        paneIndex: props.paneIndex,
+        lineCount: markdownLineCount,
+        onJump: (line) => {
+          scrollMarkdownToPhysicalLine(bodyRef.current, line);
+          focusPaneHost(bodyRef.current);
+        },
+      });
 
       // ---- In-document find (markdown) -----------------------------------
       // Rendered markdown has no text nodes to highlight in place without
@@ -7657,12 +9082,17 @@ window.__ModuleLoader__.load({
         let hits = 0;
         const opts = { matchCase: findMatchCase, useRegex: findUseRegex };
         for (const node of texts) {
+          // Cap the marks created in the live DOM: a single letter in a large
+          // markdown document matches tens of thousands of nodes, and wrapping
+          // every one of them froze typing in the find box.
+          if (hits >= FIND_TEXT_LIMIT) break;
           const value = node.nodeValue || "";
           const found = findTextMatches(value, findQuery, opts);
           if (found.length === 0) continue;
           const frag = document.createDocumentFragment();
           let from = 0;
           for (const match of found) {
+            if (hits >= FIND_TEXT_LIMIT) break;
             if (match.at > from) frag.appendChild(document.createTextNode(value.slice(from, match.at)));
             const mark = document.createElement("mark");
             mark.setAttribute("data-wsr-find", String(hits));
@@ -7754,6 +9184,18 @@ window.__ModuleLoader__.load({
             canReplace: false,
           })
         : null;
+      const goToLineBar = goToLine.open
+        ? h(GoToLineBar, {
+            t: t,
+            value: goToLine.value,
+            lineCount: Math.max(1, markdownLineCount),
+            focusTick: goToLine.focusTick,
+            error: goToLine.error,
+            onChange: goToLine.change,
+            onSubmit: goToLine.submit,
+            onClose: goToLine.close,
+          })
+        : null;
 
       // Mermaid blocks load their runtime lazily on first use, then render.
       useEffect(() => {
@@ -7785,6 +9227,16 @@ window.__ModuleLoader__.load({
           alive = false;
         };
       }, [html]);
+
+      // A content-search hit opens the markdown tab at its physical source
+      // line: jump to the rendered block whose source span contains it.
+      const markdownCursorLine = typeof props.cursorLine === "number" && props.cursorLine > 1 ? props.cursorLine : 1;
+      useEffect(() => {
+        if (markdownCursorLine <= 1 || editor.editing || !ready || renderer === null) return;
+        const root = bodyRef.current;
+        if (root === null) return;
+        scrollMarkdownToPhysicalLine(root, markdownCursorLine);
+      }, [markdownCursorLine, editor.editing, ready, renderer, html]);
 
       const editBar =
         editor.prefs.autoSave === true
@@ -7910,6 +9362,7 @@ window.__ModuleLoader__.load({
         "div",
         { className: "wsr-mdShell" },
         findBar,
+        goToLineBar,
         body,
       );
       return h(ViewerShell, { t: t, path: props.path, actions: h(React.Fragment, null, actions, props.actions), belowHead: props.belowHead, mdShell: true, onReload: props.onReload, closePreview: props.closePreview }, shellBody);
@@ -7948,24 +9401,89 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const editor = useFileEditor(props.ctx, props.sessionId, props.path, fileInstanceKey(props.path), t, props.source);
       const state = useWholeText(props.ctx, props.sessionId, props.path, editor.reloadSeq, props.source);
-      const records = state.status === "ready" ? state.text.split("\n").map(parseJsonlLine) : [];
       const listRef = useRef(null);
       const previewSubject = state.status === "ready" ? state.text : "";
+      const jsonlLineCount = state.status === "ready" ? lineCountOfText(state.text) : 0;
+      // A 14k-line JSONL used to parse + render 14k cards up front; past the
+      // threshold only the rows around the scroll viewport are parsed and
+      // mounted, with fixed-height spacers carrying the rest of the list.
+      const virtual = jsonlLineCount > JSONL_VIRTUAL_LINES;
+      const [listScrollTop, setListScrollTop] = useState(0);
+      const [listHeight, setListHeight] = useState(0);
+      const rawLines = useMemo(
+        () => (state.status === "ready" && !editor.editing ? state.text.split("\n") : []),
+        [state.status, state.text, editor.editing],
+      );
+      const records = useMemo(
+        () => (!virtual && !editor.editing ? rawLines.map(parseJsonlLine) : []),
+        [rawLines, virtual, editor.editing],
+      );
+      useEffect(() => {
+        if (!virtual || editor.editing || state.status !== "ready") return undefined;
+        const list = listRef.current;
+        if (list === null || list === undefined) return undefined;
+        setListScrollTop(list.scrollTop);
+        const measure = () => setListHeight(list.clientHeight);
+        measure();
+        let observer = null;
+        if (typeof ResizeObserver === "function") {
+          observer = new ResizeObserver(measure);
+          observer.observe(list);
+        }
+        return () => {
+          if (observer !== null) observer.disconnect();
+        };
+      }, [virtual, editor.editing, state.status, jsonlLineCount]);
+      const onListScroll = (event) => {
+        if (!virtual) return;
+        const list = event.currentTarget;
+        if (list !== null && list !== undefined) setListScrollTop(list.scrollTop);
+      };
       const [editFindOpen, setEditFindOpen] = useState(false);
       const find = useTextFinder({
         subject: previewSubject,
         enabled: !editor.editing,
         paneIndex: props.paneIndex,
         onReveal: (match) => {
-          const line = previewSubject.slice(0, match.at).split("\n").length;
+          const line = lineOfTextOffset(previewSubject, match.at);
           const root = listRef.current;
           if (root === null || typeof root.querySelector !== "function") return;
+          if (virtual) {
+            scrollJsonlToPhysicalLine(root, line);
+            return;
+          }
           const row = root.querySelector(`[data-jsonl-line="${String(line)}"]`);
           if (row !== null && typeof row.scrollIntoView === "function") {
             row.scrollIntoView({ block: "center", inline: "nearest" });
           }
         },
       });
+      const goToLine = useGoToLine({
+        enabled: !editor.editing && state.status === "ready" && jsonlLineCount > 0,
+        paneIndex: props.paneIndex,
+        lineCount: jsonlLineCount,
+        onJump: (line) => {
+          scrollJsonlToPhysicalLine(listRef.current, line);
+          focusPaneHost(listRef.current);
+        },
+      });
+      const goToLineBar = goToLine.open
+        ? h(GoToLineBar, {
+            t: t,
+            value: goToLine.value,
+            lineCount: Math.max(1, jsonlLineCount),
+            focusTick: goToLine.focusTick,
+            error: goToLine.error,
+            onChange: goToLine.change,
+            onSubmit: goToLine.submit,
+            onClose: goToLine.close,
+          })
+        : null;
+      const jsonlCursorLine = typeof props.cursorLine === "number" && props.cursorLine > 1 ? props.cursorLine : 1;
+      useEffect(() => {
+        if (jsonlCursorLine <= 1 || editor.editing || state.status !== "ready") return;
+        scrollJsonlToPhysicalLine(listRef.current, jsonlCursorLine);
+      }, [jsonlCursorLine, editor.editing, state.status, jsonlLineCount]);
       const findBar = !editor.editing && find.open
         ? h(FindBar, {
             t: t,
@@ -8036,6 +9554,38 @@ window.__ModuleLoader__.load({
               h(WsrEditIcon, { size: 13 }),
             ),
           );
+      // Windowed list geometry (only meaningful while `virtual` is true).
+      const recordCount = virtual ? jsonlLineCount : records.length;
+      const virtualOverscan = 8;
+      const viewportHeight = listHeight > 0 ? listHeight : 600;
+      const firstVisible = virtual
+        ? Math.max(0, Math.floor(listScrollTop / JSONL_ROW_HEIGHT) - virtualOverscan)
+        : 0;
+      const lastVisible = virtual
+        ? Math.min(jsonlLineCount, firstVisible + Math.ceil(viewportHeight / JSONL_ROW_HEIGHT) + virtualOverscan * 2)
+        : 0;
+      const virtualRows = [];
+      if (virtual) {
+        for (let index = firstVisible; index < lastVisible; index += 1) {
+          const record = parseJsonlLine(rawLines[index] || "");
+          if (record.ok === false) {
+            virtualRows.push(
+              record.error === ""
+                ? h("div", { key: index, className: "wsr-jsonlRow", "data-jsonl-line": index + 1, style: { visibility: "hidden" }, "aria-hidden": "true" })
+                : h("div", { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow wsr-jsonlRowError" }, `${index + 1}: ${record.error}`),
+            );
+          } else {
+            virtualRows.push(
+              h(
+                "div",
+                { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow" },
+                h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
+                h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
+              ),
+            );
+          }
+        }
+      }
       const body =
         editor.editing ? (
           h(SourceEditor, {
@@ -8056,27 +9606,56 @@ window.__ModuleLoader__.load({
           })
         ) :state.status !== "ready" ? (
           h(ViewerState, { t: t, state: state })
-        ) : records.length === 0 ? (
+        ) : recordCount === 0 ? (
           h("div", { className: "wsr-empty" }, localized(t, "file.preview.empty", "该文件为空。", "This file is empty."))
         ) : h(
             "div",
             { className: "wsr-codePane" },
             findBar,
+            goToLineBar,
             h(
               "div",
-              { className: "wsr-jsonl", ref: listRef },
-              records.map((record, index) =>
-                record.ok === false
-                  ? record.error === ""
-                    ? null
-                    : h("div", { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow wsr-jsonlRowError" }, `${index + 1}: ${record.error}`)
-                  : h(
-                      "div",
-                      { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow" },
-                      h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
-                      h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
-                    ),
-              ),
+              virtual
+                ? {
+                    className: "wsr-jsonl",
+                    ref: listRef,
+                    "data-virtual": "true",
+                    "data-line-count": String(jsonlLineCount),
+                    onScroll: onListScroll,
+                  }
+                : { className: "wsr-jsonl", ref: listRef },
+              virtual
+                ? [
+                    firstVisible > 0
+                      ? h("div", {
+                          key: "spacer-top",
+                          className: "wsr-jsonlSpacer",
+                          style: { height: `${firstVisible * JSONL_ROW_HEIGHT}px` },
+                          "aria-hidden": "true",
+                        })
+                      : null,
+                    ...virtualRows,
+                    lastVisible < jsonlLineCount
+                      ? h("div", {
+                          key: "spacer-bottom",
+                          className: "wsr-jsonlSpacer",
+                          style: { height: `${(jsonlLineCount - lastVisible) * JSONL_ROW_HEIGHT}px` },
+                          "aria-hidden": "true",
+                        })
+                      : null,
+                  ]
+                : records.map((record, index) =>
+                    record.ok === false
+                      ? record.error === ""
+                        ? null
+                        : h("div", { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow wsr-jsonlRowError" }, `${index + 1}: ${record.error}`)
+                      : h(
+                          "div",
+                          { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow" },
+                          h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
+                          h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
+                        ),
+                  ),
             ),
           );
       return h(ViewerShell, { t: t, path: props.path, actions: h(React.Fragment, null, actions, props.actions), belowHead: props.belowHead, onReload: props.onReload, closePreview: props.closePreview }, body);
@@ -8499,6 +10078,7 @@ window.__ModuleLoader__.load({
       // re-run counter (Enter), and a local name prompt for saving a setup.
       const [filterOpen, setFilterOpen] = useState(false);
       const [presetMenu, setPresetMenu] = useState(null); // { x, y }
+      const [presetDelete, setPresetDelete] = useState(null); // preset name pending confirm
       const [searchEpoch, setSearchEpoch] = useState(0);
       const [namePrompt, setNamePrompt] = useState(null); // { title, value, resolve }
       // Workspace replace (content mode only, feedback #5): the collapsible
@@ -8510,9 +10090,14 @@ window.__ModuleLoader__.load({
       const [replaceProgress, setReplaceProgress] = useState(null); // string | null
       const replaceProgressAtRef = useRef(0);
       const replaceAbortRef = useRef(null);
-      const askForName = (title, placeholder) =>
+      const askForName = (title, placeholder, initial) =>
         new Promise((resolve) => {
-          setNamePrompt({ title: title, placeholder: placeholder, value: "", resolve: resolve });
+          setNamePrompt({
+            title: title,
+            placeholder: placeholder,
+            value: typeof initial === "string" ? initial : "",
+            resolve: resolve,
+          });
         });
       /** Commit a patch to the live search state (query / results).
        *  This is the local alias of `commitSearch` bound to this component.
@@ -9095,8 +10680,18 @@ window.__ModuleLoader__.load({
           return;
         }
         // Commit on the NEWEST tabs snapshot: the request may have outlived a
-        // commit made while it was in flight.
-        props.commitTabs(openExternalInstance(tabsSource.getSnapshot(), payload));
+        // commit made while it was in flight. In a content split the tab lands
+        // in the FOCUSED pane (the same rule as a tree click / search hit):
+        // leaving the pane list alone made the file only an active strip tab
+        // while every pane kept showing its old content.
+        const current = tabsSource.getSnapshot();
+        const next = openExternalInstance(current, payload);
+        const key = next.active.file;
+        props.commitTabs(
+          next !== current && paneCountOf(current) >= 2 && typeof key === "string" && key !== ""
+            ? assignPane(next, current.activePane, key)
+            : next,
+        );
         setQuery("");
       };
 
@@ -9125,6 +10720,7 @@ window.__ModuleLoader__.load({
         if (multi) {
           return [
             { id: "bulk:copy", label: formatTemplate(localized(t, "file.selected.copy", "复制路径（{count} 项）", "Copy paths ({count})"), selectedPaths.length) },
+            { id: "bulk:copy-name", label: formatTemplate(localized(t, "file.copy.nameMany", "复制文件名（{count} 项）", "Copy file names ({count})"), selectedPaths.length) },
             { id: "bulk:open", label: localized(t, "file.openExternal", "打开方式", "Open with") },
             { id: "bulk:delete", label: localized(t, "file.removeSelected", "删除所选", "Delete selected"), danger: true },
             { id: "bulk:clear", label: localized(t, "file.select.clear", "清除", "Clear") },
@@ -9150,6 +10746,9 @@ window.__ModuleLoader__.load({
         items.push({ id: "sep1", separator: true });
         items.push({ id: "copy-relative", label: localized(t, "file.copy.relative", "复制相对路径", "Copy relative path") });
         items.push({ id: "copy-absolute", label: localized(t, "file.copy.absolute", "复制绝对路径", "Copy absolute path") });
+        if (menu.path !== "") {
+          items.push({ id: "copy-name", label: localized(t, "file.copy.name", "复制文件名", "Copy file name") });
+        }
         if (!isDir) {
           items.push({ id: "view-changes", label: localized(t, "file.viewChanges", "查看改动", "View changes") });
         }
@@ -9247,6 +10846,10 @@ window.__ModuleLoader__.load({
           void copyText(absolute);
           return;
         }
+        if (id === "copy-name") {
+          void copyText(baseName(path));
+          return;
+        }
         if (id === "view-changes") {
           props.commitTabs(openChangesInstance(tabsSource.getSnapshot(), path));
           return;
@@ -9261,6 +10864,10 @@ window.__ModuleLoader__.load({
         }
         if (id === "bulk:copy") {
           void copyText(selectedPaths.join("\n"));
+          return;
+        }
+        if (id === "bulk:copy-name") {
+          void copyText(selectedPaths.map(baseName).join("\n"));
           return;
         }
         if (id === "bulk:open") {
@@ -9596,21 +11203,109 @@ window.__ModuleLoader__.load({
         h("span", { className: "wsr-searchModeText" }, modeLabel),
       );
 
+      const presetList = Array.isArray(prefs.searchPresets) ? prefs.searchPresets : [];
+      const activePreset =
+        presetList.find((preset) => sameSearchPrefs(preset, searchPrefs)) || null;
+      const searchIsDefault = sameSearchPrefs(searchPrefs, DEFAULT_SEARCH_PREFS);
+
+      /** Persist the live search configuration under a (trimmed) name. */
+      const saveCurrentPreset = (name) => {
+        const trimmed = typeof name === "string" ? name.trim() : "";
+        if (trimmed === "") return;
+        const latestPrefs = prefsValue();
+        const config = normalizeSearchPrefs(latestPrefs.search);
+        const exists = latestPrefs.searchPresets.some((preset) => preset.name === trimmed);
+        const entry = { name: trimmed, ...config };
+        const nextPresets = exists
+          ? latestPrefs.searchPresets.map((preset) => (preset.name === trimmed ? entry : preset))
+          : [...latestPrefs.searchPresets, entry];
+        props.setSearchPresets(nextPresets);
+        flash(
+          "done",
+          formatTemplate(
+            exists
+              ? localized(t, "file.search.preset.updated", "已更新搜索配置：{name}", "Updated search setup: {name}")
+              : localized(t, "file.search.preset.saved", "已保存搜索配置：{name}", "Saved search setup: {name}"),
+            { name: trimmed },
+          ),
+        );
+      };
+      const promptSavePreset = () => {
+        askForName(
+          localized(t, "file.search.preset.name", "为当前搜索配置命名", "Name this search setup"),
+          localized(t, "file.search.preset.placeholder", "例如：只看 TS 源码", "For example: TS sources only"),
+          activePreset === null ? "" : activePreset.name,
+        ).then((name) => {
+          if (name === null) return;
+          saveCurrentPreset(name);
+        });
+      };
+      /**
+       * Switch the live configuration to a saved setup (or the defaults).
+       * The current query is KEPT and re-run with the new filters: switching
+       * a setup changes how the search runs, it is not a new search.
+       */
+      const applySearchSetup = (setup, doneMessage) => {
+        const config = normalizeSearchPrefs(setup);
+        props.updateSearchPrefs(config);
+        // Keep the query, drop the stale result set, and mirror the mode into
+        // the per-workspace search state so the result list renders with the
+        // mode it was actually run in.
+        patchTabsSearch({
+          mode: config.mode,
+          matches: null,
+          groups: [],
+          totalHits: 0,
+          state: "idle",
+          running: false,
+          error: undefined,
+        });
+        setFilterOpen(false);
+        searchArmedRef.current = true;
+        setSearchEpoch((value) => value + 1);
+        if (typeof doneMessage === "string" && doneMessage !== "") flash("done", doneMessage);
+      };
       const presetItems = () => {
         const rows = [
           { id: "preset:save", label: localized(t, "file.search.preset.save", "保存当前搜索配置…", "Save current search setup…") },
         ];
-        const presets = prefs.searchPresets;
-        if (Array.isArray(presets) && presets.length > 0) {
-          rows.push({ id: "preset:sep", separator: true });
-          for (const preset of presets) {
-            rows.push({ id: `preset:apply:${preset.name}`, label: preset.name });
+        if (presetList.length > 0) {
+          rows.push({ id: "preset:sep1", separator: true });
+          rows.push({
+            id: "preset:listHeader",
+            header: true,
+            label: localized(t, "file.search.preset.switchHeader", "切换搜索配置", "Switch setup"),
+          });
+          for (const preset of presetList) {
+            rows.push({
+              id: `preset:apply:${preset.name}`,
+              label: preset.name,
+              checked: activePreset !== null && activePreset.name === preset.name,
+            });
           }
           rows.push({ id: "preset:sep2", separator: true });
-          for (const preset of presets) {
-            rows.push({ id: `preset:delete:${preset.name}`, label: formatTemplate(localized(t, "file.search.preset.delete", "删除配置：{name}", "Delete setup: {name}"), { name: preset.name }) });
+          rows.push({
+            id: "preset:manageHeader",
+            header: true,
+            label: localized(t, "file.search.preset.manageHeader", "管理配置", "Manage setups"),
+          });
+          for (const preset of presetList) {
+            rows.push({
+              id: `preset:delete:${preset.name}`,
+              label: formatTemplate(
+                localized(t, "file.search.preset.delete", "删除配置：{name}", "Delete setup: {name}"),
+                { name: preset.name },
+              ),
+              danger: true,
+            });
           }
         }
+        rows.push({ id: "preset:sep3", separator: true });
+        rows.push({
+          id: "preset:reset",
+          label: localized(t, "file.search.preset.reset", "恢复默认搜索配置", "Reset to default search setup"),
+          disabled: searchIsDefault,
+        });
         return rows;
       };
 
@@ -9713,7 +11408,7 @@ window.__ModuleLoader__.load({
             "data-pressed": filterActive || undefined,
             "aria-expanded": filterOpen,
             "aria-label": localized(t, "file.search.filter", "搜索过滤", "Search filters"),
-            title: localized(t, "file.search.filter", "搜索过滤（包含 / 排除 / 大小写 / 正则）", "Search filters (include / exclude / case / regex)"),
+            title: localized(t, "file.search.filterTitle", "搜索过滤（包含 / 排除 / 大小写 / 正则）", "Search filters (include / exclude / case / regex)"),
             onClick: () => setFilterOpen((value) => !value),
           },
           h(WsrFilterIcon, { size: 12 }),
@@ -9723,8 +11418,17 @@ window.__ModuleLoader__.load({
           {
             type: "button",
             className: "wsr-searchFilter",
+            "data-pressed": activePreset !== null || undefined,
+            "aria-expanded": presetMenu !== null,
+            "aria-haspopup": "menu",
             "aria-label": localized(t, "file.search.presets", "搜索配置", "Saved search setups"),
-            title: localized(t, "file.search.presets", "保存 / 切换搜索配置", "Save / switch search setups"),
+            title:
+              activePreset === null
+                ? localized(t, "file.search.presetsTitle", "保存 / 切换搜索配置", "Save / switch search setups")
+                : formatTemplate(
+                    localized(t, "file.search.presetsActive", "搜索配置（当前：{name}）", "Search setups (current: {name})"),
+                    { name: activePreset.name },
+                  ),
             onClick: (event) => {
               const rect = event.currentTarget.getBoundingClientRect ? event.currentTarget.getBoundingClientRect() : null;
               setPresetMenu(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 80, y: 120 });
@@ -9810,6 +11514,15 @@ window.__ModuleLoader__.load({
                 {
                   type: "button",
                   className: "wsr-inlineBtnGhost",
+                  onClick: () => promptSavePreset(),
+                },
+                localized(t, "file.search.preset.saveShort", "保存为配置…", "Save as setup…"),
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-inlineBtnGhost",
                   onClick: () => {
                     props.updateSearchPrefs({
                       include: "",
@@ -9888,39 +11601,37 @@ window.__ModuleLoader__.load({
           )
         : null;
 
-      // ---- saved setups ---------------------------------------------------
-      /** Replace the whole saved-search part of the preferences in one commit. */
-      const applySearchSetup = async (setup) => {
-        props.updateSearchPrefs(setup);
-        setFilterOpen(false);
-        // A saved setup is a different question: clear results and re-run.
-        setQuery("");
-        patchTabsSearch({ query: "", matches: null, groups: [], totalHits: 0, state: "idle", running: false });
-      };
+      // ---- saved setups menu actions --------------------------------------
       const onPresetSelect = (id) => {
         setPresetMenu(null);
         if (id === "preset:save") {
-          askForName(
-            localized(t, "file.search.preset.name", "为当前搜索配置命名", "Name this search setup"),
-            localized(t, "file.search.preset.placeholder", "例如：只看 TS 源码", "For example: TS sources only"),
-          ).then((name) => {
-            if (name === null) return;
-            const existing = prefs.searchPresets.filter((preset) => preset.name !== name);
-            props.setSearchPresets([...existing, { name, ...searchPrefs }]);
-            flash("done", formatTemplate(localized(t, "file.search.preset.saved", "已保存搜索配置：{name}", "Saved search setup: {name}"), { name }));
-          });
+          promptSavePreset();
           return;
         }
         if (id.startsWith("preset:apply:")) {
           const name = id.slice("preset:apply:".length);
           const preset = prefs.searchPresets.find((item) => item.name === name);
           if (preset === undefined) return;
-          void applySearchSetup(preset);
+          applySearchSetup(
+            preset,
+            formatTemplate(
+              localized(t, "file.search.preset.applied", "已切换搜索配置：{name}", "Switched to search setup: {name}"),
+              { name },
+            ),
+          );
           return;
         }
         if (id.startsWith("preset:delete:")) {
           const name = id.slice("preset:delete:".length);
-          props.setSearchPresets(prefs.searchPresets.filter((item) => item.name !== name));
+          if (!prefs.searchPresets.some((item) => item.name === name)) return;
+          setPresetDelete(name);
+          return;
+        }
+        if (id === "preset:reset") {
+          applySearchSetup(
+            DEFAULT_SEARCH_PREFS,
+            localized(t, "file.search.preset.resetDone", "已恢复默认搜索配置", "Restored the default search setup"),
+          );
         }
       };
       // Pane count / split flag are computed BEFORE the toolbar: the layout
@@ -10389,7 +12100,7 @@ window.__ModuleLoader__.load({
           ctx: props.ctx,
           sessionId: carrier,
           path: row.path,
-          source: row.external === true ? { external: true, token: row.token } : undefined,
+          source: viewerSourceOf(row),
           cursorLine: row.cursorLine || 1,
           t: t,
           onReload: requestReload,
@@ -10597,6 +12308,45 @@ window.__ModuleLoader__.load({
           })
         : null;
 
+      // Deleting a saved search setup is permanent: confirm in the shared
+      // centered dialog instead of removing it on a single menu click.
+      const presetDeleteBar = presetDelete !== null
+        ? h(ConfirmDialog, {
+            t: t,
+            tone: "danger",
+            title: localized(t, "file.search.preset.deleteTitle", "删除搜索配置？", "Delete search setup?"),
+            message: formatTemplate(
+              localized(
+                t,
+                "file.search.preset.deleteMessage",
+                "确定删除搜索配置「{name}」吗？此操作不可撤销。",
+                "Delete the saved search setup \"{name}\"? This cannot be undone.",
+              ),
+              { name: presetDelete },
+            ),
+            onCancel: () => setPresetDelete(null),
+            actions: [
+              {
+                tone: "danger",
+                label: localized(t, "file.search.preset.deleteAction", "删除", "Delete"),
+                onClick: () => {
+                  const name = presetDelete;
+                  const latest = prefsValue().searchPresets;
+                  props.setSearchPresets(latest.filter((preset) => preset.name !== name));
+                  setPresetDelete(null);
+                  flash(
+                    "done",
+                    formatTemplate(
+                      localized(t, "file.search.preset.deleted", "已删除搜索配置：{name}", "Deleted search setup: {name}"),
+                      { name },
+                    ),
+                  );
+                },
+              },
+            ],
+          })
+        : null;
+
       return h(
         React.Fragment,
         null,
@@ -10628,6 +12378,7 @@ window.__ModuleLoader__.load({
         bulkConfirmBar,
         reloadConfirmBar,
         replaceConfirmBar,
+        presetDeleteBar,
         // Row / selection context menu (right click). It was defined but never
         // mounted, so right-clicking a tree row produced no menu at all.
         h(WsrMenu, {
@@ -10650,7 +12401,17 @@ window.__ModuleLoader__.load({
         namePrompt !== null
           ? h(
               "div",
-              { className: "wsr-overlay", role: "dialog", "aria-modal": "true" },
+              {
+                className: "wsr-overlay",
+                role: "dialog",
+                "aria-modal": "true",
+                "aria-label": namePrompt.title,
+                onMouseDown: (event) => {
+                  if (event.target !== event.currentTarget) return;
+                  namePrompt.resolve(null);
+                  setNamePrompt(null);
+                },
+              },
               h(
                 "div",
                 { className: "wsr-overlayCard" },
@@ -10660,6 +12421,7 @@ window.__ModuleLoader__.load({
                   autoFocus: true,
                   value: namePrompt.value,
                   placeholder: namePrompt.placeholder,
+                  "aria-label": namePrompt.title,
                   onChange: (event) => setNamePrompt((current) => (current === null ? current : { ...current, value: event.target.value })),
                   onKeyDown: (event) => {
                     if (event.isComposing === true) return;
@@ -12621,7 +14383,9 @@ window.__ModuleLoader__.load({
         if (tabs.activeType !== "file") return;
         const matchesSearchFiles = shortcutMatches(event, prefs.shortcuts.searchFiles);
         const matchesFindInFile = !matchesSearchFiles && shortcutMatches(event, prefs.shortcuts.findInFile);
-        if (!matchesSearchFiles && !matchesFindInFile) return;
+        const matchesGoToLine =
+          !matchesSearchFiles && !matchesFindInFile && shortcutMatches(event, prefs.shortcuts.goToLine);
+        if (!matchesSearchFiles && !matchesFindInFile && !matchesGoToLine) return;
         let activeElement = null;
         try {
           activeElement = typeof document !== "undefined" && document !== null ? document.activeElement : null;
@@ -12664,6 +14428,64 @@ window.__ModuleLoader__.load({
         // Ctrl+F only means "find in this file" when focus is in a file pane;
         // elsewhere the browser/host find keeps working.
         if (matchesFindInFile && paneElement === null) return;
+        // Ctrl+G is the pane's physical-line jump: only the viewer in the
+        // focused pane handles it, so a split's other viewer stays put. When
+        // the click that opened a file unmounts the tree row, focus falls to
+        // <body>; a fresh column interaction (tree row, tab strip) therefore
+        // falls back to the active pane instead of requiring a second click
+        // inside the content.
+        if (matchesGoToLine) {
+          let targetPane = paneElement;
+          if (targetPane === null) {
+            const tagOf = (node) =>
+              node !== null && node !== undefined && typeof node.tagName === "string"
+                ? node.tagName.toUpperCase()
+                : "";
+            const editable = (node) => {
+              const tag = tagOf(node);
+              return (
+                tag === "INPUT" ||
+                tag === "TEXTAREA" ||
+                tag === "SELECT" ||
+                (node !== null && node !== undefined && node.isContentEditable === true)
+              );
+            };
+            if (editable(activeElement) || editable(target)) return;
+            let insideColumn = false;
+            try {
+              insideColumn =
+                (target !== null &&
+                  typeof target.closest === "function" &&
+                  target.closest("[data-workspace-region]") !== null) ||
+                (activeElement !== null &&
+                  typeof activeElement.closest === "function" &&
+                  activeElement.closest("[data-workspace-region]") !== null);
+            } catch (_unavailable) {
+              insideColumn = false;
+            }
+            const bodyFocus =
+              activeElement === null ||
+              activeElement === undefined ||
+              (typeof document !== "undefined" &&
+                document !== null &&
+                (activeElement === document.body || activeElement === document.documentElement));
+            if (!insideColumn && !bodyFocus) return;
+          }
+          const parsedPane =
+            targetPane !== null && typeof targetPane.getAttribute === "function"
+              ? Number(targetPane.getAttribute("data-pane-index"))
+              : NaN;
+          const detail = {
+            paneIndex: Number.isFinite(parsedPane) ? parsedPane : tabs.activePane,
+            handled: false,
+          };
+          if (emitColumnEvent("wsr:go-to-line", detail) && detail.handled) {
+            event.preventDefault();
+            event.stopPropagation();
+            shortcutHandledRef.current = true;
+          }
+          return;
+        }
         // Text selected inside the content pane seeds the box the shortcut
         // opens (VSCode-style): Ctrl+F → in-file find, Ctrl+Shift+F → workspace
         // search. Outside a pane (toolbar, tree) there is no selection to take.
@@ -12798,6 +14620,7 @@ window.__ModuleLoader__.load({
                 tortoise: prefs.tortoise,
                 sessionId: carrier,
                 onVcsChanged: () => reloadGit(props.ctx, carrier),
+                setInstRows: (rows) => commitPrefs({ instRows: rows === 2 ? 2 : 1 }),
               }),
               // The ghost keeps its already-mounted body through the exit
               // animation even if a restage was still pending.
@@ -13111,7 +14934,7 @@ window.__ModuleLoader__.load({
             "span",
             { className: "wsr-setText" },
             h("span", { className: "wsr-setTitle" }, localized(t, "settings.instRows", "页签条行数", "Tab strip rows")),
-            h("span", { className: "wsr-setHint" }, localized(t, "settings.instRowsHint", "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件。", "With two rows the tab strip wraps, so a narrow column shows more open files at once.")),
+            h("span", { className: "wsr-setHint" }, localized(t, "settings.instRowsHint", "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件；也可在页签条「更多」下拉里切换。", "With two rows the tab strip wraps, so a narrow column shows more open files at once; you can also switch from the strip's More menu.")),
           ),
           h(
             "select",
@@ -13287,6 +15110,30 @@ window.__ModuleLoader__.load({
             t: t,
             value: prefs.shortcuts.searchFiles,
             onChange: (value) => set({ shortcuts: { ...prefs.shortcuts, searchFiles: value } }),
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-setRow" },
+          h(
+            "span",
+            { className: "wsr-setText" },
+            h("span", { className: "wsr-setTitle" }, localized(t, "settings.shortcut.goToLine", "跳转到行（物理行）", "Go to line (physical)")),
+            h(
+              "span",
+              { className: "wsr-setHint" },
+              localized(
+                t,
+                "settings.shortcut.goToLineHint",
+                "输入物理行号并跳转到文件对应行（长行折行时仍按源文件行号）。",
+                "Type a physical line number to jump to that source line (even when long lines wrap).",
+              ),
+            ),
+          ),
+          h(ShortcutField, {
+            t: t,
+            value: prefs.shortcuts.goToLine,
+            onChange: (value) => set({ shortcuts: { ...prefs.shortcuts, goToLine: value } }),
           }),
         ),
         h(
