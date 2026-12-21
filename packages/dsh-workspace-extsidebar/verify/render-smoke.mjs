@@ -607,6 +607,7 @@ function base(regionOverrides, tabsOverrides) {
     autoEdit: false,
     autoSave: true,
     wrapLines: true,
+    instRows: 1,
     tortoise: { enabled: true, hidden: { svn: [], git: [] } },
   });
   resetState(regionOverrides, tabsOverrides);
@@ -1559,6 +1560,54 @@ try {
   console.log(`PASS  settings sheet opens and ${controls.length} switches toggle`);
 } catch (error) {
   console.log(`FAIL  settings sheet :: ${error && error.message}`);
+}
+
+// The open-file tab strip can be one row or two. The choice is a global
+// preference kept in the column settings, and the strip carries it as a
+// `data-rows` attribute so the CSS can wrap the chips onto a second line.
+let instRowsOk = false;
+try {
+  base(undefined, { instances: [file("a.md"), file("b.md")], active: activeFile("a.md") });
+  render();
+  const stripOf = () => hostElements().find((el) => el.props && el.props.className === "wsr-instbar");
+  let strip = stripOf();
+  if (strip === undefined) throw new Error("the instance strip did not render");
+  if (String(strip.props["data-rows"]) !== "1") {
+    throw new Error(`the instance strip does not default to one row: ${strip.props["data-rows"]}`);
+  }
+  // Open the settings sheet and flip the row count to two.
+  const opened = click((action) => action.props && action.props["aria-haspopup"] === "dialog");
+  if (!opened) throw new Error("the settings button was not found in the title row");
+  render();
+  const rowSelect = collectActions().find(
+    (action) =>
+      action.onChange &&
+      action.props &&
+      action.props.className === "wsr-setSelect" &&
+      (action.props.value === "1" || action.props.value === "2"),
+  );
+  if (rowSelect === undefined) throw new Error("the tab-strip row count select was not found in the settings");
+  rowSelect.onChange({ target: { value: "2" } });
+  if (internals.prefsSource.getSnapshot().instRows !== 2) {
+    throw new Error(`the row count was not stored: ${internals.prefsSource.getSnapshot().instRows}`);
+  }
+  // Close the sheet: the strip now wraps onto two rows.
+  const closed = click((action) => action.props && action.props.className === "wsr-iconBtn");
+  if (!closed) throw new Error("the settings close button was not found");
+  render();
+  strip = stripOf();
+  if (strip === undefined) throw new Error("the instance strip did not render after closing the settings");
+  if (String(strip.props["data-rows"]) !== "2") {
+    throw new Error(`the instance strip did not switch to two rows: ${strip.props["data-rows"]}`);
+  }
+  // The flag must actually drive the layout: the two-row rule wraps the chips.
+  const wrapRule = /\.wsr-instbar\[data-rows='2'\]\s\.wsr-instscroll\{([^}]*)\}/.exec(source);
+  if (wrapRule === null) throw new Error("the two-row CSS rule was not found");
+  if (!/flex-wrap:wrap/.test(wrapRule[1])) throw new Error("the two-row rule does not wrap the strip");
+  instRowsOk = true;
+  console.log("PASS  the open-file tab strip switches between one and two rows from the column settings");
+} catch (error) {
+  console.log(`FAIL  instance strip rows :: ${error && error.message}`);
 }
 
 // Closing the workbench tab types: each type must render from the type bar.
@@ -3317,7 +3366,8 @@ const total =
   (searchPathLabelOk ? 1 : 0) +
   (gutterScrollOk ? 1 : 0) +
   (desktopRevealOk ? 1 : 0) +
-  (htmlAutoEditOk ? 1 : 0);
-const expected = scenarios.length + 40;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
+  (htmlAutoEditOk ? 1 : 0) +
+  (instRowsOk ? 1 : 0);
+const expected = scenarios.length + 41;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}, inst-rows ${instRowsOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

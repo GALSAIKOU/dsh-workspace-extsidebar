@@ -394,6 +394,7 @@ window.__ModuleLoader__.load({
       "settings.instRowsHint": "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件。",
       "settings.instRowsOne": "一行",
       "settings.instRowsTwo": "两行",
+      "settings.groupStrip": "页签条",
       "git.svnUnsupported": "SVN 工作副本不支持提交图与历史；请在「变更」页查看差异。",
       "file.git.badge": "查看改动：{path}",
       "git.clean": "工作区没有改动。",
@@ -729,6 +730,7 @@ window.__ModuleLoader__.load({
       "settings.instRowsHint": "With two rows the tab strip wraps, so a narrow column shows more open files at once.",
       "settings.instRowsOne": "One row",
       "settings.instRowsTwo": "Two rows",
+      "settings.groupStrip": "Tab strip",
       "git.svnUnsupported": "An SVN working copy has no commit graph or history here; open the Changes page for its diffs.",
       "file.git.badge": "View changes: {path}",
       "git.clean": "No changes in the working tree.",
@@ -2659,10 +2661,20 @@ window.__ModuleLoader__.load({
         ".wsr-type:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}",
         ".wsr-type[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 10%,transparent)}",
         ".wsr-typeBadge{font-size:10px;line-height:12px;min-width:14px;text-align:center;padding:0 3px;border-radius:8px;background:var(--dsw-alias-interactive-bg-active);color:inherit}",
-        ".wsr-instbar{display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);min-height:30px}",
+        ".wsr-instbar{display:flex;align-items:center;gap:4px;padding:4px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);min-height:30px;position:relative}",
         ".wsr-instbar[data-empty='true']{padding:0;border-bottom:0;min-height:0}",
         ".wsr-instscroll{display:flex;align-items:center;gap:4px;flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--dsw-alias-border-l2) transparent;padding-bottom:1px}",
-        ".wsr-instscroll::-webkit-scrollbar{height:4px}",
+        // Two-row mode: the strip wraps onto a second line so a narrow column
+        // shows more open files at once. The band stays two chip rows tall
+        // (22px chip + 4px row gap); tabs beyond that scroll inside it.
+        ".wsr-instbar[data-rows='2'] .wsr-instscroll{flex-wrap:wrap;align-content:flex-start;row-gap:4px;overflow-x:hidden;overflow-y:auto;max-height:50px}",
+        // border-box: the base rule caps the CONTENT box at 180px, so the chip
+        // is 192px wide with its padding — wider than a narrow column. Here the
+        // chip must never exceed the column itself.
+        ".wsr-instbar[data-rows='2'] .wsr-inst{box-sizing:border-box;max-width:min(180px,100%)}",
+        // The right-hand buttons belong to the FIRST row, not to the band.
+        ".wsr-instbar[data-rows='2'] .wsr-instMore,.wsr-instbar[data-rows='2'] .wsr-instAdd{align-self:flex-start;margin-top:2px}",
+        ".wsr-instscroll::-webkit-scrollbar{height:4px;width:4px}",
         ".wsr-instscroll::-webkit-scrollbar-thumb{background:var(--dsw-alias-border-l2);border-radius:2px}",
         ".wsr-instscroll::-webkit-scrollbar-track{background:transparent}",
         ".wsr-inst{display:flex;align-items:center;gap:5px;flex:none;max-width:180px;padding:3px 6px;border-radius:var(--dsw-radius-sm);font-size:12px;line-height:16px;cursor:pointer;color:var(--dsw-alias-label-secondary);background:transparent;border:0;appearance:none;-webkit-appearance:none;text-align:left}",
@@ -2678,7 +2690,9 @@ window.__ModuleLoader__.load({
         ".wsr-instClose svg{width:10px;height:10px}",
         ".wsr-instMore{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 4px;border-radius:var(--dsw-radius-sm);font:inherit;font-size:11px;line-height:14px;flex:none}",
         ".wsr-instMore:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
-        ".wsr-instDropdown{position:absolute;right:8px;top:64px;z-index:20;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;min-width:180px;max-width:260px;max-height:50vh;overflow-y:auto}",
+        // Anchored to the strip itself (`.wsr-instbar` is the positioned
+        // ancestor), so the menu always hangs below it — one row or two.
+        ".wsr-instDropdown{position:absolute;right:8px;top:100%;margin-top:2px;z-index:20;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;min-width:180px;max-width:260px;max-height:50vh;overflow-y:auto}",
         ".wsr-instDropdownRow{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;text-align:left}",
         ".wsr-instDropdownRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-instDropdownRow[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb)}",
@@ -4607,7 +4621,9 @@ window.__ModuleLoader__.load({
         };
       }, [dropdown]);
 
-      if (rows.length === 0) return h("div", { className: "wsr-instbar", "data-empty": "true" });
+      if (rows.length === 0) {
+        return h("div", { className: "wsr-instbar", "data-empty": "true", "data-rows": instRows });
+      }
 
       const ordered = rows;
       const hidden = [];
@@ -4891,7 +4907,7 @@ window.__ModuleLoader__.load({
 
       return h(
         "div",
-        { className: "wsr-instbar", role: "tablist", "aria-label": localized(t, "setting.title", "工作区侧边栏（第四栏）", "Workspace sidebar (fourth region)") },
+        { className: "wsr-instbar", role: "tablist", "aria-label": localized(t, "setting.title", "工作区侧边栏（第四栏）", "Workspace sidebar (fourth region)"), "data-rows": instRows },
         h(
           "div",
           { className: "wsr-instscroll", ref: barRef },
@@ -13085,6 +13101,30 @@ window.__ModuleLoader__.load({
             disabled: shown.length <= 1 && shown.includes(type),
             onChange: () => toggleType(type),
           }),
+        ),
+        // ---- instance strip (the open-file tab row) ---------------------
+        h("div", { className: "wsr-setGroup" }, localized(t, "settings.groupStrip", "页签条", "Tab strip")),
+        h(
+          "div",
+          { className: "wsr-setRow" },
+          h(
+            "span",
+            { className: "wsr-setText" },
+            h("span", { className: "wsr-setTitle" }, localized(t, "settings.instRows", "页签条行数", "Tab strip rows")),
+            h("span", { className: "wsr-setHint" }, localized(t, "settings.instRowsHint", "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件。", "With two rows the tab strip wraps, so a narrow column shows more open files at once.")),
+          ),
+          h(
+            "select",
+            {
+              className: "wsr-setSelect",
+              value: prefs.instRows === 2 ? "2" : "1",
+              onChange: (event) => {
+                set({ instRows: String(event.target.value) === "2" ? 2 : 1 });
+              },
+            },
+            h("option", { value: "1" }, localized(t, "settings.instRowsOne", "一行", "One row")),
+            h("option", { value: "2" }, localized(t, "settings.instRowsTwo", "两行", "Two rows")),
+          ),
         ),
         // ---- files ---------------------------------------------------
         h("div", { className: "wsr-setGroup" }, localized(t, "settings.groupFiles", "文件", "Files")),

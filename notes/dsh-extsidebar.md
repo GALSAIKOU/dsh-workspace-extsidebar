@@ -1805,3 +1805,26 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   evidence.json + routes-probe.txt）。
 - 收尾：隔离 Web 与 Edge 已停、端口释放，临时 home / 默认工作区夹具 6 文件 / Edge
   profile / 临时 rg 副本 / worktree 均删除；主 DSH 实例未触碰。
+
+## 2026-12-21 实例（页签）条一行 / 两行可切
+
+- 需求：窄栏下实例条单行只能看到 1–2 个已打开文件。加「页签条行数」设置（默认一行，
+  保持原行为），选两行时页签换行显示，窄栏也能同时看到更多文件。
+- 实现：`client.js` 状态层已有 `instRows` 偏好（此前只在 prefs 里存着、没有入口也没人用），
+  本次补齐整条链路：设置页新增「页签条」分组（`settings.groupStrip` + zh/en 词典）与
+  「页签条行数」下拉（`settings.instRows*`）；实例条根节点挂 `data-rows={instRows}`
+  （含空态）；CSS 据此分支——两行时 `.wsr-instscroll` 换行（`flex-wrap:wrap`、
+  `align-content:flex-start`、`row-gap:4px`、`overflow-y:auto`、高度封顶 50px），
+  `.wsr-inst` 宽度上限改 `min(180px,100%)`（原基础规则把内容盒封在 180px，
+  加 padding 后芯片实际 192px，窄栏会溢出），右侧「更多 / 新增」按钮 `align-self:flex-start`
+  固定在第一行；实例条下拉菜单由固定 `top:64px` 改为锚定条本身（`.wsr-instbar` 设为
+  `position:relative`，菜单 `top:100%`），一行 / 两行都贴在条下而不是压在内容上。
+- 测试：`render-smoke` 增 `inst-rows` 场景——条默认 `data-rows=1` → 打开设置页改下拉 →
+  prefs 写入 2 → 关闭后条变 `data-rows=2` → 断言两行 CSS 规则含 `flex-wrap:wrap`
+  （expected `scenarios+41`）。`base()` 补 `instRows: 1` 默认值。
+- 门禁：`node --check` OK；check-static 67 项、check-pii 12 项（扫 73 文件 0 命中）、
+  render-smoke 34/34 + `inst-rows` 全过。
+- 真机复验（隔离 Web + headless Edge/CDP）：一行 7 芯片可见 2 个（单行 y=69，
+  `flex-wrap:nowrap`）；切两行后可见 4 个（双行 y=69/95，`flex-wrap:wrap`、
+  `overflow-y:auto`、`scrollHeight 101 > clientHeight 51`）；刷新后仍是两行（偏好持久化生效）；
+  `errors: []`。证据 `tmp/evidence/inst-rows/`（6 截图 + result.json + run.log）。
