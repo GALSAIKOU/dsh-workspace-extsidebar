@@ -391,6 +391,9 @@ const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toL
 const markerOuter = tempDir("wsr-marker-");
 const markerNested = path.join(markerOuter, "sub");
 mkdirSync(path.join(markerNested, ".svn"), { recursive: true });
+// A real SVN 1.7+ working copy carries a non-empty `.svn/wc.db`; an empty
+// `.svn` folder is a placeholder Tortoise itself ignores.
+writeFileSync(path.join(markerNested, ".svn", "wc.db"), "SQLite format 3\u0000\n");
 writeFileSync(path.join(markerNested, "a.txt"), "nested svn marker\n");
 writeFileSync(path.join(markerOuter, "plain.txt"), "plain\n");
 workspaceRoot = markerOuter;
@@ -398,7 +401,7 @@ const markerProbe = await call("/workspace-region/vcs", "POST", "/workspace-regi
   sessionId: "s1",
   path: "sub/a.txt",
 });
-check("vcs/repo prefers a nested .svn marker over the workspace root", () => {
+check("vcs/repo prefers a nested .svn working copy over the workspace root", () => {
   const payload = JSON.parse(markerProbe.text);
   if (payload.ok !== true || payload.vcs !== "svn") throw new Error(markerProbe.text);
   if (!samePath(payload.root, markerNested)) throw new Error(markerProbe.text);
@@ -436,11 +439,22 @@ if (hasGit) {
   mkdirSync(path.join(svnNested, ".svn"), { recursive: true });
   writeFileSync(path.join(svnNested, "a.txt"), "nested svn in git\n");
   workspaceRoot = outerGit;
+  const emptyMarker = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    path: "sub/a.txt",
+  });
+  check("vcs/repo ignores an empty .svn placeholder and falls back to the outer git repo", () => {
+    const payload = JSON.parse(emptyMarker.text);
+    if (payload.ok !== true || payload.vcs !== "git") throw new Error(emptyMarker.text);
+    if (!samePath(payload.root, outerGit)) throw new Error(emptyMarker.text);
+  });
+
+  writeFileSync(path.join(svnNested, ".svn", "wc.db"), "SQLite format 3\u0000\n");
   const preference = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
     sessionId: "s1",
     path: "sub/a.txt",
   });
-  check("vcs/repo prefers a nested SVN working copy over an outer git repo", () => {
+  check("vcs/repo prefers a real nested SVN working copy over an outer git repo", () => {
     const payload = JSON.parse(preference.text);
     if (payload.ok !== true || payload.vcs !== "svn") throw new Error(preference.text);
     if (!samePath(payload.root, svnNested)) throw new Error(preference.text);
@@ -520,6 +534,7 @@ check("vcs/repo refuses a path outside the workspace", () => {
   // Tortoise menus on a full-path external tab resolve through its token.
   const repoDir = tempDir("wsr-ext-repo-");
   mkdirSync(path.join(repoDir, ".svn"), { recursive: true });
+  writeFileSync(path.join(repoDir, ".svn", "wc.db"), "SQLite format 3\u0000\n");
   const repoTarget = path.join(repoDir, "tracked.txt");
   writeFileSync(repoTarget, "tracked\n");
   const repoOpen = await call("/workspace-region/res", "POST", "/workspace-region/res/open", {

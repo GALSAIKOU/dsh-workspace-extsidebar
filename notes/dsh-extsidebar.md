@@ -1605,3 +1605,51 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   截图中底层文字被模糊压暗、菜单项清晰。证据 `tmp/evidence/menu-frost/`
   （light / dark 截图 + `evidence.json`）。隔离 Web 进程、Edge、临时 home、
   探针与 Edge profile 已清理，主实例未触碰。
+
+## 2026-12-21 嵌套仓库查看日志打开父仓库日志（根因与占位标记校验）
+
+- 现象：父子仓库嵌套时，右键子仓库文件页签 → TortoiseSVN 显示日志，打开的却是父仓库日志。
+- 根因：用户测试工作区 `tmp/svn-nested-fixture/workspace`（真实父 SVN 工作副本）里的
+  `nested-svn/.svn`、`nested-git/.git`、`nested-dot/.git`、`.hidden-repo/.git` 都是**空
+  占位目录**（早期为菜单门控手造的假标记，不是真实工作副本）。Host `nearestVcs` 此前
+  只 `pathExists(.git/.svn)`，于是判定 `nested-svn` 是子 SVN 仓库并启用菜单；Tortoise
+  拿到子文件路径后忽略空 `.svn`、向上解析到父 SVN 工作副本，于是显示父仓库日志。
+  Git 假 `.git` 同样会报“没找到有效的 git 版本库”。
+- 修复（`host/routes/tortoise.js`）：新增 `isGitWorkTree(dir)`（`.git` 目录含 `HEAD`，
+  或 `.git` 文件 `gitdir:` 目标目录含 `HEAD`）与 `isSvnWorkingCopy(dir)`（`.svn/wc.db`
+  为非空文件）；`nearestVcs` 只认有效标记，空/坏占位跳过并继续向上，与 Tortoise 解析一致。
+- 测试：`tests/host-smoke.mjs` 将原假 `.svn` 夹具改为真实 `wc.db`；新增用例
+  `vcs/repo ignores an empty .svn placeholder and falls back to the outer git repo`；
+  原 `prefers a nested SVN working copy over an outer git repo` 改为有效 `wc.db` 后仍过；
+  外部 token 仓库夹具补 `wc.db`。新增/调整项全部 PASS（其余 13 项 ripgrep 用例因本机
+  `rg.exe` 无法运行失败，与本次无关）。
+- 真机对照（真实嵌套工作副本，均在当前工作区 `tmp/` 下新建）：
+  - `tmp/nested-vcs-matrix`：SVN/SVN、SVN/Git、Git/SVN、Git/Git、`svn:externals`、
+    同仓库父/子 WC、父目录已版本化的子 WC，Tortoise 日志均为子仓库提交；
+  - `tmp/submod-matrix`：Git 父仓库 + submodule 子仓库，TortoiseGit 日志为 `CHILD-SUB`；
+  - `tmp/svn-nested-fixture/workspace`：旧夹具已把 `nested-svn` 重建为真实独立 SVN 子 WC
+    （`CHILD-SVN r1/r2`），`nested-git` 重建为真实 Git 子仓库（`CHILD-GIT r1/r2`），
+    直接启动 TortoiseSVN 日志已截图为子仓库提交；
+    `tmp/evidence/tortoise-nested-log/` 01–08。
+- 验证：`node --check`、render-smoke 34/34 全绿；host-smoke 新检查全过；
+  已知遗留：本轮工作树包含其它任务未提交改动（client 菜单磨砂 / 名称搜索 glob / 树定位），
+  未混合提交。
+
+## 2026-12-21 文件搜索路径错误提示在清空搜索后残留
+
+- 现象：文件搜索框输入目录完整路径（如 `F:/.../vendor`）会提示
+  「该路径不是文件（目录请用文件树打开）。」；删空搜索内容后该红色提示常驻。
+- 根因：`FileTabBody` 的 notice 只由下一次 `flash()` 或非错误提示的 3.5s 定时器清理；
+  `setQuery("")` / 输入变化并不会触碰 notice，且 `openPathAsTab` 的异步失败响应也没有
+  请求代次校验。
+- 修复（仅 `client.js`）：
+  - 抽出 `clearNotice()`；新增 `useEffect(..., [query])`，查询内容任何变化都清掉旧提示。
+  - `openPathAsTab(raw, requestId)` 用 `searchRequestRef` 判过期；清空/替换查询后迟到的
+    `/res/open` 成功或失败响应直接丢弃，不再回写提示或打开过期页签。
+- 验证：
+  - `node --check`、`check-static` 68 项、`check-pii` 12 项、`render-smoke` 34/34 + 全附加项。
+  - 真机 C 层隔离 Web 实例（临时 `DSH_HOME` + `verify` profile + `install.ps1 -Dev` + headless
+    Edge/CDP）：输入目录路径出现错误提示 → 点清除按钮提示消失；再次输入错误提示出现 →
+    `Ctrl+A`+`Backspace` 清空提示消失；输入后立即清除无迟到提示；无运行时异常。证据
+    `tmp/evidence/search-notice-clear/`（01–05 截图 + evidence.json）。
+  - 收尾：隔离实例端口 5899 释放、临时 home / probe / Edge profile 清理，主 DSH 未触碰。

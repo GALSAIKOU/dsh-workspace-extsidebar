@@ -9,6 +9,8 @@
 
 ## 待办
 
+- [x] 2026-12-21 嵌套仓库查看日志打开父仓库日志：根因是旧测试工作区 `tmp/svn-nested-fixture/workspace` 的 `nested-svn/.svn`、`nested-git/.git` 等是空占位目录，而 `nearestVcs` 只看标记是否存在；Tortoise 忽略空占位后回落到父 SVN 工作副本。现 `nearestVcs` 校验真实标记（`isGitWorkTree`：`.git/HEAD` 或 `gitdir:` 目标含 `HEAD`；`isSvnWorkingCopy`：非空 `.svn/wc.db`），无效占位跳过并按祖先仓库处理；`host-smoke` 增空 `.svn` 占位回退外层 git 用例、外部 token 仓库夹具补 `wc.db`；旧夹具已重建真实 `nested-svn` / `nested-git` 子仓库；真实嵌套矩阵（SVN/SVN、SVN/Git、Git/SVN、Git/Git、externals、submodule、同仓库父子 WC）均验证日志为子仓库提交，证据 `tmp/evidence/tortoise-nested-log/`。
+
 - [x] 2026-12-21 右键菜单 / 页签「更多」下拉磨砂背景：`.wsr-menu` 去掉 `var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-base))`（自定义皮肤下退化为全透明），改为宿主菜单表面 token `--dsw-specific-menu`（经 `--dsw-menu-surface-fill`，亮/暗 0.70 / 0.64 透明）+ `--dsw-menu-backdrop-filter`（`blur(40px) saturate(150%)`）；磨砂层放 `.wsr-menu::before`（避免 `backdrop-filter` 成为 fixed 子菜单包含块），滚动移到内层 `.wsr-menuList`；`.wsr-instDropdown` 同步使用同组 token。验证：`node --check`、`render-smoke` 34/34 全项、`check-static` 68 项、`check-pii` 12 项全过；隔离 Web 实例 + headless Edge/CDP 真机复验：右击 `notes.md` 页签，菜单覆盖预览文字 301px，浅色解析 `rgba(252,253,254,0.7)` / 暗色 `rgba(48,49,54,0.64)` + `blur(40px) saturate(1.5)`，截图可读，证据 `tmp/evidence/menu-frost/`；隔离实例 / 临时 home / 探针已清理。
 
 - [x] 2026-12-21 文件树按钮定位当前页签文件：查看文件页签时点击工具栏文件树开关（`stacked → side`），`FileTabBody.revealActiveFileInTree()` 用 `ancestorDirsOf(path)` 展开全部祖先目录、同步 `targetDir` 为父目录，并经 `revealTarget` 滚动并高亮当前文件行；根目录文件、外部页签不展开，搜索查询非空时不排队 reveal，关闭树不改展开集合。`render-smoke` 增 `tree-reveal`（expected +37 → +38）；`run-all.ps1` 静态 / PII / 渲染全过（host-smoke 11 项 ripgrep 与组合校验 0.3.0-rc.3 版本门为既有环境问题）；隔离 Web 实例 + headless Edge/CDP 真机 20/20 断言 PASS，证据 `tmp/evidence/treedir-reveal/`；文档 CHANGELOG/USAGE/DEVELOPMENT/DESIGN v14 同步（见 `notes/dsh-extsidebar.md` 2026-12-21 段）。

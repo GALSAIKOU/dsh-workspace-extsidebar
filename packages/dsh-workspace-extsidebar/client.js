@@ -8639,9 +8639,17 @@ window.__ModuleLoader__.load({
         setRevealTarget({ path: row.path, seq: revealSeqRef.current });
       };
       const noticeTimerRef = useRef(null);
+      const clearNotice = () => {
+        if (noticeTimerRef.current !== null) {
+          clearTimeout(noticeTimerRef.current);
+          noticeTimerRef.current = null;
+        }
+        setNotice(null);
+      };
       const flash = (kind, text) => {
-        setNotice({ kind, text });
         if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+        setNotice({ kind, text });
         // Success/info fade on their own; errors stay until the next action
         // (DESIGN-files-interaction §5.3: no notice may live forever).
         if (kind !== "error") {
@@ -8825,9 +8833,12 @@ window.__ModuleLoader__.load({
        * A path that does not resolve to a real file reports that fact and
        * leaves the query alone; it never pretends to be a search hit.
        */
-      const openPathAsTab = async (raw) => {
+      const openPathAsTab = async (raw, requestId) => {
         const query = String(raw || "").trim();
         if (query === "") return;
+        // A response that lands after its query was cleared or replaced must
+        // not flash a stale error (or open a stale tab).
+        const isStale = () => requestId !== undefined && requestId !== searchRequestRef.current;
         let payload;
         try {
           const response = await fetch("/workspace-region/res/open", {
@@ -8838,6 +8849,7 @@ window.__ModuleLoader__.load({
           });
           payload = await response.json();
         } catch (_unavailable) {
+          if (isStale()) return;
           flash(
             "error",
             formatTemplate(localized(t, "file.path.openFailed", "无法打开该路径：{path}", "Could not open that path: {path}"), {
@@ -8846,6 +8858,7 @@ window.__ModuleLoader__.load({
           );
           return;
         }
+        if (isStale()) return;
         if (payload === null || typeof payload !== "object" || payload.ok !== true) {
           const code = payload && payload.error && payload.error.code ? payload.error.code : "";
           const message =
@@ -9095,6 +9108,14 @@ window.__ModuleLoader__.load({
         setQuery("");
       }, [region.workspaceId]);
 
+      // Editing the query — in particular clearing the search — is a fresh
+      // user action: a notice from the previous query (e.g. "that path is not
+      // a file") must not outlive the query that produced it.
+      useEffect(() => {
+        clearNotice();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [query]);
+
       // The persisted compact flag is the source of truth across workspaces;
       // mirror it into the tree source (which the rows read).
       useEffect(() => {
@@ -9204,7 +9225,7 @@ window.__ModuleLoader__.load({
           // session list has not settled yet.
           if (isDirectPathQuery(query)) {
             patchSearch({ state: "done", running: false, matches: [] });
-            void openPathAsTab(query);
+            void openPathAsTab(query, requestId);
             return;
           }
           if (carrier === null || carrier === undefined) {

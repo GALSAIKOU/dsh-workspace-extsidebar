@@ -7,7 +7,7 @@
  * allowlist and a workspace-contained path ever reach the executable.
  */
 import { spawn } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitRun, svnInfoHuman, svnRun } from './git.js'
 import { externalTargetOf } from './res.js'
@@ -161,12 +161,46 @@ async function svnRootOf(dir) {
   }
 }
 
+/** True when `dir/.git` is a real repository/worktree marker. */
+async function isGitWorkTree(dir) {
+  const gitPath = join(dir, '.git')
+  try {
+    const marker = await stat(gitPath)
+    if (marker.isDirectory()) {
+      const head = await stat(join(gitPath, 'HEAD'))
+      return head.isFile()
+    }
+    if (!marker.isFile()) return false
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(gitPath, 'utf8'))
+    if (match === null) return false
+    const head = await stat(join(resolve(dir, match[1]), 'HEAD'))
+    return head.isFile()
+  } catch {
+    return false
+  }
+}
+
+/** True when `dir/.svn` holds a working copy index (SVN 1.7+ `wc.db`). */
+async function isSvnWorkingCopy(dir) {
+  try {
+    const db = await stat(join(dir, '.svn', 'wc.db'))
+    return db.isFile() && db.size > 0
+  } catch {
+    return false
+  }
+}
+
 /**
  * The VCS containing `targetDir`: walk from the target up to the workspace
- * root and let the NEAREST `.git` / `.svn` marker win. This is what makes an
- * independent repository in a subdirectory work even when the workspace root
- * has no marker (or belongs to another VCS). A repo above the workspace is
- * the fallback, because the workspace itself may be a subdirectory of it.
+ * root and let the NEAREST real `.git` / `.svn` working copy win. This is
+ * what makes an independent repository in a subdirectory work even when the
+ * workspace root has no marker (or belongs to another VCS). A repo above the
+ * workspace is the fallback, because the workspace itself may be a
+ * subdirectory of it.
+ *
+ * Markers are validated (Git `HEAD`, SVN `wc.db`) so an empty placeholder
+ * `.git` / `.svn` directory is skipped exactly like Tortoise itself skips it;
+ * otherwise the menu would advertise a nested repo Tortoise cannot open.
  */
 async function nearestVcs(targetDir, workspaceRoot) {
   const bounded = typeof workspaceRoot === 'string' && workspaceRoot !== ''
@@ -177,8 +211,8 @@ async function nearestVcs(targetDir, workspaceRoot) {
     if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) dir = rootAbs
   }
   while (true) {
-    if (await pathExists(join(dir, '.git'))) return { vcs: 'git', root: dir }
-    if (await pathExists(join(dir, '.svn'))) return { vcs: 'svn', root: dir }
+    if (await isGitWorkTree(dir)) return { vcs: 'git', root: dir }
+    if (await isSvnWorkingCopy(dir)) return { vcs: 'svn', root: dir }
     if (bounded && dir === rootAbs) break
     const parent = dirname(dir)
     if (parent === dir) break

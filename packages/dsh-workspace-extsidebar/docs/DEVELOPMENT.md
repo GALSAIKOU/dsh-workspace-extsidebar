@@ -192,9 +192,12 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   - 正向结果进程内缓存；未命中每次重探（运行中安装 Tortoise 无需重启 DSH）。
 - `POST /vcs/repo` `{sessionId, path}`：返回目标所属的**最近**仓库
   `{vcs:'git'|'svn'|'none', root}`。
-  - 从目标路径（文件取父目录）向上走到工作区根，逐级检查 `.git` / `.svn` 标记；
-    最近的标记胜出，所以子目录里的独立仓库优先于外层仓库。
-  - 工作区内没有标记时回退 `git rev-parse --show-toplevel` / `svn info --show-item
+  - 从目标路径（文件取父目录）向上走到工作区根，逐级检查**有效**的 `.git` / `.svn`
+    工作副本标记（Git：目录含 `HEAD`，或 `.git` 文件 `gitdir:` 指向的目录含 `HEAD`；
+    SVN：非空 `.svn/wc.db`）。空占位目录会被跳过，与 Tortoise 自身解析一致，
+    避免菜单把占位目录当成子仓库、Tortoise 却回落到祖先仓库。最近的标记胜出，
+    所以子目录里的独立仓库优先于外层仓库。
+  - 工作区内没有有效标记时回退 `git rev-parse --show-toplevel` / `svn info --show-item
     wc-root`（工作区本身可能位于更大的 checkout 内）。
   - `path` 同样经 `workspaceRootOf` + `containedPath` 检查；缺失 404、越界 403。
   - 也接受 `{sessionId, token}`（完整路径打开的外部页签）：`res.js` 的
