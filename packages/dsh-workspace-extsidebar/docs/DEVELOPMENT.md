@@ -406,6 +406,12 @@ AbortController，卸载时取消。
   改写 `layout`；反过来，树开关也不得清空 / 收拢 `panes`。分屏与树同屏时树在左侧，
   树隐藏时分屏占满整栏。树与内容之间的拖动方向：分隔条在两者之间，向右拖必须
   **加宽**树，所以增量是 `clientX - startX`（旧代码写反了，导致「拖动方向和宽度变化相反」）。
+- **树开关定位当前文件**：`FileTabBody` 的树侧栏按钮从 `stacked` 切到 `side` 时调用
+  `revealActiveFileInTree()`：按当前活动文件实例的 `path` 用 `ancestorDirsOf` 展开全部
+  祖先目录，设置 `targetDir` 为其父目录，并复用 reveal 队列（`revealTarget` + 递增
+  `seq`）让 `FileTree` 在行出现后滚动并高亮。外部页签（`external:true`）与根目录文件
+  不展开；查询非空时不排队 reveal，避免清空搜索后补闪；关闭树（`side → stacked`）
+  不调用该函数、不改展开集合。
 - **旧数据迁移**：`normalizeTabs` 把旧的 `layout: "split"` + `paneCount` 回放成
   对应的列数，不会静默压平已保存的分屏。
 - **拖动算法**：分隔条 `index` 把 `index-1` 与 `index` 组成一对，这对的**总宽固定**，
@@ -418,13 +424,21 @@ AbortController，卸载时取消。
   输入框左侧的 `wsr-searchMode` 按钮切换并立即重跑当前查询。
 - **过滤**：`include` / `exclude`（每行一个 glob）、`caseSensitive`、`wholeWord`、
   `regex`、`includeHidden`、`respectGitignore`，全部持久化。
-  `filterActive` 为真时漏斗按钮高亮。
+  `filterActive` 为真时漏斗按钮高亮。包含/排除对**内容搜索、工作区替换与名称搜索**
+  都生效：三种路径共用 `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，
+  末尾强制 `!VCS` 与 `!node_modules`，最多 24 条）。名称搜索中 ripgrep 只列文件，
+  目录命中与 BFS 遍历由同文件的 `searchPathFilter`（同一批规则的路径级实现，支持
+  `*` / `?` / `**` / `[...]` / `{a,b}`、无斜杠按 basename 匹配、正斜杠分隔）过滤：
+  排除规则命中的目录不再下探，白名单规则用「探针子路径」判断目录是否可能包含
+  命中文件。过滤文本使请求参数超过 6000 字符时两端都回 `filters-too-long`。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`，
   可保存 / 应用 / 删除；名字重复时覆盖，空名拒绝。
-- **名称搜索（无总量上限 + 空目录 + 大小写/正则）**：客户端请求
-  `GET /workspace-region/res/names?sessionId&q&case&regex&hidden&gitignore`，Host 用
+- **名称搜索（无总量上限 + 空目录 + 大小写/正则 + 包含/排除 glob）**：客户端请求
+  `GET /workspace-region/res/names?sessionId&q&case&regex&hidden&gitignore&include&exclude`，Host 用
   `rg --files` 列出可见文件（`respectGitignore` / `includeHidden` 语义与宿主搜索
-  一致），再按广度优先遍历目录补上目录命中与空目录。`nameMatcher` 支持 `case=1` 与
+  一致，可见列表带 `searchGlobArgs(include, exclude)`，硬跳过目录与 `node_modules`），
+  再按广度优先遍历目录补上目录命中与空目录（`searchPathFilter` 过滤目录命中并阻止
+  进入被排除/硬跳过的子树）。`nameMatcher` 支持 `case=1` 与
   `regex=1`（非法正则回 `error` 帧 `code:"bad-regex"`），客户端 `literalRanges` 同步
   按两开关高亮。结果以 NDJSON `batch` 帧流式回传：每 256 条或 120ms flush 一次，
   客户端按到达顺序追加，不在客户端或 Host 做总量截断。目录只忽略“其文件全部被

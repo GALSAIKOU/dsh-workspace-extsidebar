@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { SEARCH_SKIP_DIR_SET, SEARCH_SKIP_DIRS } from '../search-globs.js'
+import { SEARCH_SKIP_DIR_SET, SEARCH_SKIP_DIRS, searchGlobArgs, searchPathFilter } from '../search-globs.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { workspaceRootOf } from '../workspace.js'
 import { FsError, ndjsonStream, writeJson } from '../wire.js'
@@ -73,8 +73,10 @@ function spawnRgList(executable, root, options, onPath, control) {
       ...(options.hidden ? ['--hidden'] : []),
       ...(options.ignore ? [] : ['--no-ignore']),
       // VCS metadata is never part of a workspace search, even with
-      // `--hidden --no-ignore` (the pruning pass uses both).
-      ...SEARCH_SKIP_DIRS.map((name) => `--glob=!${name}`),
+      // `--hidden --no-ignore` (the pruning pass uses both). The visible
+      // pass swaps in the caller's searchGlobArgs, which end with the same
+      // hard skip list (plus node_modules).
+      ...(options.globArgs ?? SEARCH_SKIP_DIRS.map((name) => `--glob=!${name}`)),
     ]
     let child
     try {
@@ -157,6 +159,12 @@ export async function handleNameSearch(req, res, ctx, url) {
   }
   const includeHidden = url.searchParams.get('hidden') === '1'
   const respectGitignore = url.searchParams.get('gitignore') === '1'
+  // The same include / exclude globs the content search forwards to ripgrep.
+  // Files are filtered by ripgrep itself; the directory entries this route
+  // adds on its own are filtered by the path-level twin of those rules.
+  const include = url.searchParams.get('include') ?? ''
+  const exclude = url.searchParams.get('exclude') ?? ''
+  const pathFilter = searchPathFilter(include, exclude)
   let root
   try {
     root = await workspaceRootOf(ctx, sessionId)
@@ -282,7 +290,7 @@ export async function handleNameSearch(req, res, ctx, url) {
     let at = target.lastIndexOf('/')
     while (at > 0) {
       const dir = target.slice(0, at)
-      if (matchesQuery(dir)) pushMatch({ path: dir, type: 'directory' })
+      if (pathFilter.dirVisible(dir) && matchesQuery(dir)) pushMatch({ path: dir, type: 'directory' })
       at = dir.lastIndexOf('/')
     }
   }
@@ -306,7 +314,7 @@ export async function handleNameSearch(req, res, ctx, url) {
     visibleResult = await spawnRgList(
       executable,
       root,
-      { hidden: includeHidden, ignore: respectGitignore },
+      { hidden: includeHidden, ignore: respectGitignore, globArgs: searchGlobArgs(include, exclude) },
       onVisibleFile,
       control,
     )
@@ -357,8 +365,11 @@ export async function handleNameSearch(req, res, ctx, url) {
       if (SEARCH_SKIP_DIR_SET.has(name)) continue
       const child = rel === '' ? name : `${rel}/${name}`
       if (ignoredOnly.has(child)) continue
+      // Hard-skipped names (VCS dirs, node_modules) and directories an
+      // exclude glob names are never descended into.
+      if (pathFilter.prunesDir(child)) continue
       queue.push(child)
-      if (matchesQuery(child)) pushMatch({ path: child, type: 'directory' })
+      if (pathFilter.dirVisible(child) && matchesQuery(child)) pushMatch({ path: child, type: 'directory' })
     }
   }
 

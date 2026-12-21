@@ -2150,6 +2150,23 @@ window.__ModuleLoader__.load({
       return at === -1 ? "" : path.slice(0, at);
     }
 
+    /**
+     * Every ancestor directory of a workspace-relative path, root-ward.
+     * `a/b/c.ts` -> ["a", "a/b"]; a root-level path -> []. The root ("") is
+     * always the implicit base level and is never listed here.
+     */
+    function ancestorDirsOf(path) {
+      const dirs = [];
+      let cursor = parentDirOf(path);
+      while (typeof cursor === "string" && cursor !== "") {
+        dirs.unshift(cursor);
+        const next = parentDirOf(cursor);
+        if (next === cursor) break;
+        cursor = next;
+      }
+      return dirs;
+    }
+
     function moveInstance(tabs, key, offset) {
       const type = tabs.instances.find((row) => row.key === key)?.type;
       if (type === undefined) return tabs;
@@ -2663,7 +2680,7 @@ window.__ModuleLoader__.load({
         ".wsr-instClose svg{width:10px;height:10px}",
         ".wsr-instMore{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;padding:2px 4px;border-radius:var(--dsw-radius-sm);font:inherit;font-size:11px;line-height:14px;flex:none}",
         ".wsr-instMore:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
-        ".wsr-instDropdown{position:absolute;right:8px;top:64px;z-index:20;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-base));border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;min-width:180px;max-width:260px;max-height:50vh;overflow-y:auto}",
+        ".wsr-instDropdown{position:absolute;right:8px;top:64px;z-index:20;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;min-width:180px;max-width:260px;max-height:50vh;overflow-y:auto}",
         ".wsr-instDropdownRow{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;text-align:left}",
         ".wsr-instDropdownRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-instDropdownRow[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb)}",
@@ -2933,7 +2950,8 @@ window.__ModuleLoader__.load({
         ".wsr-inlineBtnGhost:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-notice{padding:6px 10px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}",
         ".wsr-noticeError{color:var(--dsw-alias-label-danger,#dc2626)}",
-        ".wsr-menu{position:fixed;z-index:50;min-width:170px;padding:4px;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-base));border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 8px 24px rgba(0,0,0,.22)}",
+        ".wsr-menu{position:fixed;z-index:50;min-width:170px;padding:4px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 8px 24px rgba(0,0,0,.22)}",
+        ".wsr-menu::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%))}",
         ".wsr-menuRow{display:block;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;text-align:left;padding:6px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;box-sizing:border-box}",
         ".wsr-menuRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
         ".wsr-menuRow:disabled{opacity:.5;cursor:default}",
@@ -3770,7 +3788,16 @@ window.__ModuleLoader__.load({
         regex: prefs.regex === true ? "1" : "0",
         hidden: prefs.includeHidden === true ? "1" : "0",
         gitignore: prefs.respectGitignore !== false ? "1" : "0",
+        // The include / exclude globs apply to name search too: the host
+        // feeds them to rg for files and filters directory hits with the
+        // same rules.
+        include: prefs.include || "",
+        exclude: prefs.exclude || "",
       });
+      if (params.toString().length > 6000) {
+        patchSearch({ matches: [], groups: [], state: "error", error: "filters-too-long", running: false });
+        return;
+      }
       // Stamp the effective flags so result-row highlighting (`literalRanges`)
       // matches what the host matched with, without threading prefs deeper.
       patchSearch({
@@ -5022,79 +5049,91 @@ window.__ModuleLoader__.load({
             left: `${left}px`,
             top: `${top}px`,
             width: `${width}px`,
-            maxHeight: scrollable ? `${height}px` : undefined,
-            overflowY: scrollable ? "auto" : undefined,
           },
         },
-        items.map((item) => {
-          if (item.separator === true) {
-            return h("div", { key: item.id, className: "wsr-menuSep" });
-          }
-          const children = Array.isArray(item.children) ? item.children : null;
-          if (children === null || children.length === 0) {
+        // The frosted surface lives on ::before (see `.wsr-menu::before`):
+        // backdrop-filter on the menu root itself would become the containing
+        // block of the fixed-position submenu and break its viewport coords.
+        // Rows scroll on an inner wrapper so that surface never scrolls away.
+        h(
+          "div",
+          {
+            className: "wsr-menuList",
+            style: {
+              maxHeight: scrollable ? `${height}px` : undefined,
+              overflowY: scrollable ? "auto" : undefined,
+            },
+          },
+          items.map((item) => {
+            if (item.separator === true) {
+              return h("div", { key: item.id, className: "wsr-menuSep" });
+            }
+            const children = Array.isArray(item.children) ? item.children : null;
+            if (children === null || children.length === 0) {
+              return h(
+                "button",
+                {
+                  key: item.id,
+                  type: "button",
+                  role: "menuitem",
+                  className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : ""),
+                  disabled: item.disabled === true,
+                  title: item.title,
+                  onMouseEnter: () => {
+                    if (submenu !== null) setSubmenu(null);
+                  },
+                  onClick: () => props.onSelect(item.id),
+                },
+                item.label,
+              );
+            }
+            const expanded = submenu !== null && submenu.id === item.id;
             return h(
-              "button",
+              "div",
               {
                 key: item.id,
-                type: "button",
-                role: "menuitem",
-                className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : ""),
-                disabled: item.disabled === true,
-                title: item.title,
-                onMouseEnter: () => {
-                  if (submenu !== null) setSubmenu(null);
-                },
-                onClick: () => props.onSelect(item.id),
-              },
-              item.label,
-            );
-          }
-          const expanded = submenu !== null && submenu.id === item.id;
-          return h(
-            "div",
-            {
-              key: item.id,
-              className: "wsr-menuItem",
-              onMouseEnter: (event) => {
-                if (item.disabled === true) return;
-                openSubmenu(item, event.currentTarget);
-              },
-            },
-            h(
-              "button",
-              {
-                type: "button",
-                role: "menuitem",
-                className: "wsr-menuRow wsr-menuParent" + (item.danger === true ? " wsr-menuDanger" : ""),
-                disabled: item.disabled === true,
-                title: item.title,
-                "aria-haspopup": "menu",
-                "aria-expanded": expanded,
-                onClick: (event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
+                className: "wsr-menuItem",
+                onMouseEnter: (event) => {
                   if (item.disabled === true) return;
-                  // Hover already opens it; a click must not toggle it shut
-                  // (moving the pointer onto the row fires mouseenter first).
                   openSubmenu(item, event.currentTarget);
                 },
               },
-              item.label,
-              h("span", { className: "wsr-menuArrow", "aria-hidden": true }, "\u25B8"),
-            ),
-            expanded
-              ? h(WsrMenu, {
-                  open: true,
-                  x: submenu.x,
-                  y: submenu.y,
-                  side: submenu.side,
-                  items: children,
-                  onClose: () => setSubmenu(null),
-                  onSelect: props.onSelect,
-                })
-              : null,
-          );
-        }),
+              h(
+                "button",
+                {
+                  type: "button",
+                  role: "menuitem",
+                  className: "wsr-menuRow wsr-menuParent" + (item.danger === true ? " wsr-menuDanger" : ""),
+                  disabled: item.disabled === true,
+                  title: item.title,
+                  "aria-haspopup": "menu",
+                  "aria-expanded": expanded,
+                  onClick: (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (item.disabled === true) return;
+                    // Hover already opens it; a click must not toggle it shut
+                    // (moving the pointer onto the row fires mouseenter first).
+                    openSubmenu(item, event.currentTarget);
+                  },
+                },
+                item.label,
+                h("span", { className: "wsr-menuArrow", "aria-hidden": true }, "\u25B8"),
+              ),
+              expanded
+                ? h(WsrMenu, {
+                    open: true,
+                    x: submenu.x,
+                    y: submenu.y,
+                    side: submenu.side,
+                    items: children,
+                    onClose: () => setSubmenu(null),
+                    onSelect: props.onSelect,
+                  })
+                : null,
+            );
+          }),
+        ),
       );
     }
 
@@ -8565,6 +8604,40 @@ window.__ModuleLoader__.load({
         revealSeqRef.current += 1;
         setRevealTarget({ path: rel, seq: revealSeqRef.current });
       };
+      // Opening the tree beside an open FILE tab lands the tree on that file:
+      // every ancestor directory opens so the file's own row is drawn, the
+      // row scrolls into view and flashes (the same reveal a directory search
+      // hit uses). External tabs live outside the workspace and have no tree
+      // position, so they leave the tree untouched.
+      const revealActiveFileInTree = () => {
+        const current = tabsSource.getSnapshot();
+        const key =
+          current.active !== null && typeof current.active === "object" ? current.active.file : null;
+        const row = current.instances.find(
+          (item) => item !== null && item !== undefined && item.key === key && item.type === "file",
+        );
+        if (row === undefined || row.kind === "tree" || row.external === true) return;
+        if (typeof row.path !== "string" || row.path === "") return;
+        const dirs = ancestorDirsOf(row.path);
+        if (dirs.length > 0) {
+          const expanded = new Set(treeValue().expanded);
+          const before = expanded.size;
+          for (const dir of dirs) expanded.add(dir);
+          if (expanded.size !== before) setExpanded(Array.from(expanded));
+        }
+        const parent = parentDirOf(row.path);
+        if (parent !== "") setTargetDir(parent);
+        // A live search replaces the tree rows with results, so a reveal
+        // queued now would only fire later when the query is cleared.
+        const liveSearch = current.search;
+        const query =
+          liveSearch !== null && liveSearch !== undefined && typeof liveSearch.query === "string"
+            ? liveSearch.query.trim()
+            : "";
+        if (query !== "") return;
+        revealSeqRef.current += 1;
+        setRevealTarget({ path: row.path, seq: revealSeqRef.current });
+      };
       const noticeTimerRef = useRef(null);
       const flash = (kind, text) => {
         setNotice({ kind, text });
@@ -9648,7 +9721,11 @@ window.__ModuleLoader__.load({
               const current = tabsSource.getSnapshot();
               // One switch, one concern: flip the tree pane and leave the
               // content panes exactly as they are (a split stays a split).
-              props.setLayout(current.layout === "side" ? "stacked" : "side");
+              const next = current.layout === "side" ? "stacked" : "side";
+              // Bringing the tree back while a file tab is open lands it on
+              // that file: expand its directory chain and reveal the row.
+              if (next === "side") revealActiveFileInTree();
+              props.setLayout(next);
             },
           },
           h(WsrSideIcon, { size: 13 }),

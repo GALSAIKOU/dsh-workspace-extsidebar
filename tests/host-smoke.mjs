@@ -26,6 +26,9 @@ const repoRoot = path.resolve(here, "..");
 const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
 const { parseSvnStatus } = await import(pathToFileURL(path.join(pluginDir, "vcs.js")).href);
 const { parseStatus } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
+const { searchGlobArgs, searchPathFilter } = await import(
+  pathToFileURL(path.join(pluginDir, "host", "search-globs.js")).href
+);
 
 let failed = 0;
 function check(name, fn) {
@@ -62,6 +65,43 @@ check("SVN status parser keeps changed paths and drops ignored/external ones", (
   if (!byPath["missing.py"]) throw new Error("missing file missing");
   if (byPath["ignored.log"] || byPath["external"]) throw new Error("ignored/external entries leaked through");
   if (entries.length !== 4) throw new Error(`expected 4 entries, got ${entries.length}`);
+});
+
+check("search globs keep ripgrep gitignore semantics and hard skips", () => {
+  const args = searchGlobArgs("**/host/**\nutil", "**/packages/**");
+  for (const expected of [
+    "--glob=**/host/**",
+    "--glob=*util*",
+    "--glob=!**/packages/**",
+    "--glob=!.git",
+    "--glob=!node_modules",
+  ]) {
+    if (!args.includes(expected)) throw new Error(`missing ${expected} in ${JSON.stringify(args)}`);
+  }
+  if (args.indexOf("--glob=!node_modules") !== args.length - 1) {
+    throw new Error("the hard skip list must come last");
+  }
+});
+
+check("search path filter matches directories as ripgrep matches files", () => {
+  const excluding = searchPathFilter("", "**/packages/**");
+  if (excluding.allows("packages/a/host/log.js", false)) throw new Error("exclude glob admitted a nested file");
+  if (excluding.dirVisible("packages/a/host")) throw new Error("exclude glob admitted a nested directory");
+  if (!excluding.prunesDir("packages/a/host")) throw new Error("prune check missed an excluded directory");
+  if (excluding.prunesDir("packages")) throw new Error("exclude glob pruned the directory itself");
+  // A directory-name typo is not a prefix match: `package/**` must not hit
+  // `packages/...`.
+  const typo = searchPathFilter("", "package/**");
+  if (!typo.allows("packages/a/log.js", false)) throw new Error("`package/**` wrongly matched `packages/`");
+  const including = searchPathFilter("**/host/**", "");
+  if (!including.dirVisible("packages/a/host")) throw new Error("include glob hid its own directory");
+  if (including.dirVisible("packages")) throw new Error("include glob leaked an ancestor directory");
+  if (including.prunesDir("packages")) throw new Error("an include glob must not prune ancestor descent");
+  if (including.allows("packages/a/host/node_modules/x.js", false)) throw new Error("node_modules leaked");
+  const basename = searchPathFilter("*.ts", "");
+  if (!basename.allows("src/app.ts", false) || basename.allows("src/app.js", false)) {
+    throw new Error("basename include glob mismatch");
+  }
 });
 
 check("git status parser maps an unborn branch to its name", () => {
@@ -739,6 +779,64 @@ if (existsSync(rgPath)) {
     const frames = nameFrames(nameBadRegex.text);
     if (!frames.some((f) => f.type === "error" && f.code === "bad-regex")) {
       throw new Error(`missing bad-regex frame: ${nameBadRegex.text}`);
+    }
+  });
+
+  // Name search honours the same include / exclude globs as content search.
+  mkdirSync(path.join(nameRoot, "vendor", "pkg", "deep"), { recursive: true });
+  writeFileSync(path.join(nameRoot, "vendor", "pkg", "deep", "filter-hit.txt"), "x\n");
+  writeFileSync(path.join(nameRoot, "nested", "filter-hit.txt"), "x\n");
+  const nameFiltered = await call(
+    "/workspace-region/res",
+    "GET",
+    `/workspace-region/res/names?${new URLSearchParams({
+      sessionId: "s1",
+      q: "filter-hit",
+      hidden: "0",
+      gitignore: "1",
+      exclude: "**/pkg/**",
+    }).toString()}`,
+  );
+  check("name search excludes files and directories via exclude globs", () => {
+    const matches = nameFrames(nameFiltered.text).flatMap((f) => (f.type === "batch" ? f.matches : []));
+    const paths = matches.map((m) => m.path).sort();
+    if (!paths.includes("nested/filter-hit.txt")) throw new Error(`expected nested hit, got ${JSON.stringify(paths)}`);
+    if (paths.some((p) => p.startsWith("vendor/"))) throw new Error(`excluded directory leaked: ${JSON.stringify(paths)}`);
+  });
+  // The directory result for `deep` lives entirely under the excluded tree.
+  const nameExcludedDir = await call(
+    "/workspace-region/res",
+    "GET",
+    `/workspace-region/res/names?${new URLSearchParams({
+      sessionId: "s1",
+      q: "deep",
+      hidden: "0",
+      gitignore: "1",
+      exclude: "**/pkg/**",
+    }).toString()}`,
+  );
+  check("name search hides directory hits under an excluded subtree", () => {
+    const matches = nameFrames(nameExcludedDir.text).flatMap((f) => (f.type === "batch" ? f.matches : []));
+    if (matches.some((m) => m.path === "vendor/pkg/deep")) {
+      throw new Error(`excluded directory returned: ${JSON.stringify(matches)}`);
+    }
+  });
+  const nameIncluded = await call(
+    "/workspace-region/res",
+    "GET",
+    `/workspace-region/res/names?${new URLSearchParams({
+      sessionId: "s1",
+      q: "filter-hit",
+      hidden: "0",
+      gitignore: "1",
+      include: "**/pkg/**",
+    }).toString()}`,
+  );
+  check("name search restricts files via include globs", () => {
+    const matches = nameFrames(nameIncluded.text).flatMap((f) => (f.type === "batch" ? f.matches : []));
+    const paths = matches.map((m) => m.path).sort();
+    if (paths.length !== 1 || paths[0] !== "vendor/pkg/deep/filter-hit.txt") {
+      throw new Error(`include glob mismatch: ${JSON.stringify(paths)}`);
     }
   });
 

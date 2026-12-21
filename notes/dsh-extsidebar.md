@@ -1539,3 +1539,69 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   （`rg --version` 退出码 5，沙箱外亦同，与本次改动无关）失败。
 - 文档：CHANGELOG（修复 / 新增 / 测试）、USAGE、DEVELOPMENT §2.8、DESIGN-files-interaction、
   ACCEPTANCE F9a、MEMORY、NOTES 同步。
+
+## 2026-12-21 文件树按钮自动展开到当前页签文件所在目录
+
+需求：查看文件页签时点击文件树侧栏按钮，文件树自动展开到当前页签文件所在目录。
+
+实现（仅 `client.js` + `verify/render-smoke.mjs` + 文档，无 Host / fork 改动）：
+- 新增 `ancestorDirsOf(path)`（`parentDirOf` 旁）：返回 `a/b/c.ts -> ["a", "a/b"]`
+  的祖先目录链（不含隐式根 `""`）。
+- `FileTabBody` 新增 `revealActiveFileInTree()`，树开关 `stacked -> side` 时调用：
+  - 读取 `tabsSource` 当前活动实例；仅处理 `type:"file"`、`kind!=="tree"`、非
+    `external:true`、非空 `path`；外部页签与树页签直接跳过。
+  - 用 `ancestorDirsOf` 把祖先目录并入 `tree.expanded`（保留其它已展开目录）。
+  - 把 `targetDir` 同步到该文件父目录（之后新建文件/目录落到这里）。
+  - 搜索框查询非空时不排队 reveal，避免清除搜索后补闪；查询为空时递增
+    `revealSeqRef` 并 `setRevealTarget({path,seq})`，复用 FileTree 的 reveal
+    （等待行出现 → 只滚动树容器 → `data-revealed` 高亮 1.8s → `onRevealed` 清理）。
+  - 关闭树（`side -> stacked`）不调用、不改展开集合。
+- `verify/render-smoke.mjs` 新增 `tree-reveal` 附加检查（expected `scenarios.length
+  + 37 → + 38`）：嵌套文件点击开关后展开 `src` / `src/components`、保留无关已展开
+  目录、新建输入落到 `src/components`、关闭树不改展开集合、根目录文件与外部页签不
+  展开；旧 client 会失败。渲染冒烟 34/34 场景 + 38 项全绿。
+- 文档同步：`CHANGELOG.md` [Unreleased] 新增、`USAGE.md`、`DEVELOPMENT.md` §3.5、
+  `DESIGN-files-interaction.md` v14。
+
+验证：
+- `node --check client.js`；`run-all.ps1` 的静态检查 / PII / 渲染冒烟全过
+  （宿主半冒烟 11 项 ripgrep 用例仍因本机 `rg.exe` 不可用失败、组合校验因宿主已
+  升到 0.3.0-rc.3 与钉死的 0.3.0-rc.2 不符而失败，均为本次改动前既有环境问题）。
+- 真机 C 层（隔离 Web 实例：`tmp/verify-treedir/` 独立 home + `verify` profile +
+  `install.ps1 -Dev` junction，headless Edge/CDP，1920×1080，第四栏宽 576px）：
+  创建 fixture 工作区会话 → 打开第四栏 → 树中展开 `src` / `src/components` 并打开
+  `Deep.tsx`（文件页签、树隐藏）→ 切回树页签折叠 `src` → 切回 `Deep.tsx` 页签 →
+  点击文件树按钮：20/20 断言 PASS（按钮 pressed、`src` 与 `src/components`
+  `aria-expanded=true`、`Deep.tsx` 行出现且 `data-revealed=true`、行位于树容器视口内、
+  无运行时异常）。证据 `tmp/evidence/treedir-reveal/`（01–04 截图 + evidence.json）。
+- 收尾：隔离 Web 进程 / headless Edge 已停、临时 home / 夹具 / 探针 / Edge profile
+  已清理，主 DSH 实例未触碰。
+- 注：准备临时 home 时误用只读自动变量 `$home` 导致一次安装落到
+  `C:\Users\Administrator\profiles\verify`；已确认仅含本次创建的最小 profile 与指向
+  本仓的 4 个 junction，使用 `[System.IO.Directory]::Delete` 删除 junction 后移除该
+  目录，仓库源文件完好，真实 `~/.dsh` 未被写入，后续用 `$tempHome` 重新隔离完成。
+
+## 2026-12-21 右键菜单磨砂表面
+
+- 现象：右键菜单全透明，盖在文字上时两层文字重叠难以辨认（自定义皮肤把
+  `--dsw-alias-bg-base` 压到接近全透明，而旧的 `--dsw-alias-bg-elevated` 未定义时回退到它）。
+- 改动（`packages/dsh-workspace-extsidebar/client.js`）：
+  - `.wsr-menu` 根节点不再画背景，`::before` 绝对定位铺满并承载宿主菜单 token：
+    `background: var(--dsw-specific-menu, rgba(48,49,54,.82))`、
+    `backdrop-filter: var(--dsw-menu-backdrop-filter, blur(24px) saturate(150%))`。
+    磨砂层不放根节点，是因为 `backdrop-filter` 会让元素成为 fixed 子菜单的包含块，
+    破坏子菜单视口坐标；`::before` 的 `z-index:-1` 在根节点 z-index:50 堆叠上下文内仍位于菜单项之下。
+  - 滚动从根节点移到内层 `.wsr-menuList`（`maxHeight` / `overflowY` 内联样式随之移动），
+    避免滚动时磨砂表面跟着滚走。
+  - `.wsr-instDropdown`（页签栏「更多」下拉）直接使用同组 token。
+- 门禁：`node --check`；`render-smoke.mjs` 34/34 场景 + 全部附加项通过；
+  `check-static.ps1` 68 项通过；`check-pii.ps1` 12 项通过。
+- 真机（隔离 Web 实例：临时 `DSH_HOME` + `verify` profile + `install.ps1 -Dev` junction；
+  headless Edge/CDP；fixture 工作区，`notes.md` 为重复文本；`C:\` 路径分隔符写错
+  导致 session 无法挂载工作区，修正 storage 路径后正常）：右击 `notes.md` 页签，
+  菜单 `(1109,91,200×355)` 覆盖预览文字 301px；浅色主题 `::before` 计算样式
+  `rgba(252,253,254,0.7)`，暗色（`prefers-color-scheme: dark` 模拟）
+  `rgba(48,49,54,0.64)`，两者 `backdrop-filter: blur(40px) saturate(1.5)`，
+  截图中底层文字被模糊压暗、菜单项清晰。证据 `tmp/evidence/menu-frost/`
+  （light / dark 截图 + `evidence.json`）。隔离 Web 进程、Edge、临时 home、
+  探针与 Edge profile 已清理，主实例未触碰。

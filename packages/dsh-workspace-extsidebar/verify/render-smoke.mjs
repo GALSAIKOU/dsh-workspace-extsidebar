@@ -2015,6 +2015,112 @@ try {
   console.log(`FAIL  layout switch :: ${error && error.message}`);
 }
 
+// Opening the tree while a FILE tab is in front lands the tree on that file:
+// every ancestor directory of the active file opens so its row is drawn, a
+// root-level file opens nothing, external tabs have no tree position, and
+// closing the tree leaves the expansion set alone.
+let treeRevealOk = false;
+try {
+  const nestedLevels = {
+    "": { entries: [{ name: "src", type: "directory" }, { name: "readme.md", type: "file", size: 8 }] },
+    src: { entries: [{ name: "components", type: "directory" }, { name: "main.ts", type: "file", size: 8 }] },
+    "src/components": { entries: [{ name: "Deep.tsx", type: "file", size: 8 }] },
+  };
+  base(undefined, {
+    instances: [file("src/components/Deep.tsx")],
+    active: activeFile("src/components/Deep.tsx"),
+    layout: "stacked",
+    panes: [null],
+  });
+  internals.treeSource.set({
+    ...internals.treeSource.getSnapshot(),
+    levels: nestedLevels,
+    expanded: ["other"],
+  });
+  render();
+  const treeSwitch = () =>
+    collectActions().find((action) => action.props && action.props["aria-label"] === "切换文件树侧栏");
+  const openTree = treeSwitch();
+  if (!openTree) throw new Error("the layout switch button was not found for a nested file");
+  lastCommit = null;
+  openTree.onClick({});
+  if (lastCommit === null || lastCommit.layout !== "side") throw new Error("the switch did not open the tree");
+  internals.tabsSource.set(lastCommit);
+  let expanded = internals.treeSource.getSnapshot().expanded;
+  for (const dir of ["src", "src/components"]) {
+    if (!expanded.includes(dir)) {
+      throw new Error(`opening the tree did not expand the active file's directory ${dir}: ${JSON.stringify(expanded)}`);
+    }
+  }
+  if (!expanded.includes("other")) {
+    throw new Error(`opening the tree dropped an unrelated expanded directory: ${JSON.stringify(expanded)}`);
+  }
+  render();
+  // The creator row follows the revealed directory, not the old browse target.
+  const newFileButton = collectActions().find(
+    (action) => action.props && action.props["aria-label"] === "新建文件",
+  );
+  if (!newFileButton) throw new Error("the new-file button was not found");
+  newFileButton.onClick({});
+  render();
+  const creator = collectActions().find(
+    (action) => action.props && action.props.className === "wsr-rowInput" && typeof action.onChange === "function",
+  );
+  if (!creator || !String(creator.props["aria-label"] || "").includes("src/components")) {
+    throw new Error(`creation did not follow the active file's directory: ${creator && creator.props["aria-label"]}`);
+  }
+  // Closing the tree must not change the expansion set.
+  const collapseButton = treeSwitch();
+  if (!collapseButton) throw new Error("the layout switch disappeared while the tree was open");
+  expanded = internals.treeSource.getSnapshot().expanded.slice();
+  lastCommit = null;
+  collapseButton.onClick({});
+  if (lastCommit === null || lastCommit.layout !== "stacked") throw new Error("the switch did not close the tree");
+  internals.tabsSource.set(lastCommit);
+  const afterClose = internals.treeSource.getSnapshot().expanded;
+  if (JSON.stringify(afterClose) !== JSON.stringify(expanded)) {
+    throw new Error("closing the tree changed the expanded directories");
+  }
+  render();
+
+  // A root-level file expands nothing; an external tab has no tree position.
+  base(undefined, {
+    instances: [file("readme.md")],
+    active: activeFile("readme.md"),
+    layout: "stacked",
+    panes: [null],
+  });
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: nestedLevels, expanded: [] });
+  render();
+  lastCommit = null;
+  treeSwitch().onClick({});
+  if (lastCommit === null || lastCommit.layout !== "side") throw new Error("the switch did not open the tree for a root file");
+  const rootExpanded = internals.treeSource.getSnapshot().expanded;
+  if (!Array.isArray(rootExpanded) || rootExpanded.length !== 0) {
+    throw new Error(`a root-level file expanded directories: ${JSON.stringify(rootExpanded)}`);
+  }
+  render();
+  base(undefined, {
+    instances: [externalFile("F:\\outside\\a.ts")],
+    active: activeFile("F:\\outside\\a.ts", "ext:"),
+    layout: "stacked",
+    panes: [null],
+  });
+  internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: nestedLevels, expanded: [] });
+  render();
+  lastCommit = null;
+  treeSwitch().onClick({});
+  if (lastCommit === null || lastCommit.layout !== "side") throw new Error("the switch did not open the tree for an external tab");
+  const extExpanded = internals.treeSource.getSnapshot().expanded;
+  if (!Array.isArray(extExpanded) || extExpanded.length !== 0) {
+    throw new Error(`an external tab expanded directories: ${JSON.stringify(extExpanded)}`);
+  }
+  treeRevealOk = true;
+  console.log("PASS  opening the tree lands on the active file's directory");
+} catch (error) {
+  console.log(`FAIL  tree reveal active file :: ${error && error.message}`);
+}
+
 let searchPersistOk = false;
 try {
   const bigMatches = Array.from({ length: 2500 }, (_, index) => ({ path: `bulk-${index}.txt`, type: "file" }));
@@ -2761,6 +2867,7 @@ const total =
   (menuOk ? 1 : 0) +
   (paneLayoutOk ? 1 : 0) +
   (layoutSwitchOk ? 1 : 0) +
+  (treeRevealOk ? 1 : 0) +
   (hookOrderOk ? 1 : 0) +
   (concessionHookOk ? 1 : 0) +
   (concededNullOk ? 1 : 0) +
@@ -2790,6 +2897,6 @@ const total =
   (gutterScrollOk ? 1 : 0) +
   (desktopRevealOk ? 1 : 0) +
   (htmlAutoEditOk ? 1 : 0);
-const expected = scenarios.length + 37;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 38;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
