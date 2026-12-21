@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { gitRun, svnInfoHuman, svnRun } from './git.js'
+import { externalTargetOf } from './res.js'
 import { containedPath, pathExists, workspaceRootOf } from '../workspace.js'
 import { FsError, readJsonBody, respondError, writeJson } from '../wire.js'
 
@@ -168,17 +169,32 @@ async function svnRootOf(dir) {
  * the fallback, because the workspace itself may be a subdirectory of it.
  */
 async function nearestVcs(targetDir, workspaceRoot) {
-  const rootAbs = resolve(workspaceRoot)
+  const bounded = typeof workspaceRoot === 'string' && workspaceRoot !== ''
+  const rootAbs = bounded ? resolve(workspaceRoot) : null
   let dir = resolve(targetDir)
-  const rel = relative(rootAbs, dir)
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) dir = rootAbs
+  if (bounded) {
+    const rel = relative(rootAbs, dir)
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) dir = rootAbs
+  }
   while (true) {
     if (await pathExists(join(dir, '.git'))) return { vcs: 'git', root: dir }
     if (await pathExists(join(dir, '.svn'))) return { vcs: 'svn', root: dir }
-    if (dir === rootAbs) break
+    if (bounded && dir === rootAbs) break
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
+  }
+  if (!bounded) {
+    // An external tab has no workspace boundary: walk reached the drive root.
+    try {
+      const top = (await gitRun(resolve(targetDir), ['rev-parse', '--show-toplevel'])).trim()
+      if (top !== '') return { vcs: 'git', root: top }
+    } catch (_noGit) {
+      /* not a git repository (or git is unavailable) */
+    }
+    const svnRoot = await svnRootOf(resolve(targetDir))
+    if (svnRoot !== '') return { vcs: 'svn', root: svnRoot }
+    return { vcs: 'none', root: resolve(targetDir) }
   }
   // The workspace may itself live inside a larger checkout.
   try {
@@ -203,6 +219,14 @@ function vcsHandlers(ctx) {
       }
     },
     async repo(body) {
+      const token = typeof body.token === 'string' ? body.token : ''
+      if (token !== '') {
+        // An external full-path tab names its exact file through the host's
+        // opaque open handle; its repository is resolved from that file.
+        const abs = externalTargetOf(token)
+        const found = await nearestVcs(dirname(abs), null)
+        return { vcs: found.vcs, root: found.root }
+      }
       const root = await workspaceRootOf(ctx, body.sessionId)
       const target = containedPath(root, body.path ?? '')
       let dir = target.abs
@@ -230,17 +254,29 @@ function vcsHandlers(ctx) {
       if (executable === null) {
         throw new FsError('tool-unavailable', `Tortoise${tool === 'svn' ? 'SVN' : 'Git'} is not installed`, 409)
       }
-      const root = await workspaceRootOf(ctx, body.sessionId)
-      const target = containedPath(root, body.path ?? '')
+      const token = typeof body.token === 'string' ? body.token : ''
+      let targetAbs
+      let displayPath
+      if (token !== '') {
+        // A full-path external tab: the token is the only gate and names one
+        // concrete file that /res/open already resolved and stat'ed.
+        targetAbs = externalTargetOf(token)
+        displayPath = targetAbs
+      } else {
+        const root = await workspaceRootOf(ctx, body.sessionId)
+        const target = containedPath(root, body.path ?? '')
+        targetAbs = target.abs
+        displayPath = target.rel.split(sep).join('/')
+      }
       let exists = false
       try {
-        exists = await pathExists(target.abs)
+        exists = await pathExists(targetAbs)
       } catch {
         exists = false
       }
-      if (!exists) throw new FsError('not-found', `"${target.rel}" does not exist`, 404)
+      if (!exists) throw new FsError('not-found', `"${displayPath}" does not exist`, 404)
       try {
-        const child = spawn(executable, [`/command:${command}`, `/path:${target.abs}`, '/closeonend:0'], {
+        const child = spawn(executable, [`/command:${command}`, `/path:${targetAbs}`, '/closeonend:0'], {
           detached: true,
           stdio: 'ignore',
           windowsHide: false,
@@ -254,7 +290,7 @@ function vcsHandlers(ctx) {
         const message = error instanceof Error ? error.message : String(error)
         throw new FsError('launch-failed', `cannot start ${basename(executable)}: ${message}`)
       }
-      return { tool, command, path: target.rel.split(sep).join('/') }
+      return { tool, command, path: displayPath }
     },
   }
 }

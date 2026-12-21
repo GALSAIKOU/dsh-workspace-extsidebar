@@ -197,18 +197,27 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   - 工作区内没有标记时回退 `git rev-parse --show-toplevel` / `svn info --show-item
     wc-root`（工作区本身可能位于更大的 checkout 内）。
   - `path` 同样经 `workspaceRootOf` + `containedPath` 检查；缺失 404、越界 403。
-- `POST /vcs/launch` `{sessionId, tool, command, path}`：
+  - 也接受 `{sessionId, token}`（完整路径打开的外部页签）：`res.js` 的
+    `externalTargetOf(token)` 解析唯一绝对路径，`nearestVcs(targetDir, null)` 做
+    无工作区边界的最近仓库搜索（向上到盘根 + `rev-parse` / `svnRootOf` 回退）；
+    未知/过期 token 404 `unknown-token`。
+- `POST /vcs/launch` `{sessionId, tool, command, path}`（或 `{sessionId, token}`）：
   - `tool` ∈ `svn|git`，`command` 必须在该工具白名单内；
   - `path` 经 `workspaceRootOf` + `containedPath` + 存在性检查，越界 403、缺失 404；
+    `token` 分支用 `externalTargetOf(token)` 得绝对路径并做同样存在性检查；
   - `spawn(exe, ['/command:<cmd>', '/path:<abs>', '/closeonend:0'], {detached, stdio:'ignore'})`，
     等 `spawn` 事件后 `unref`；不等待对话框返回。
-  - 错误码：`bad-request` / `outside-workspace` / `not-found` / `tool-unavailable`(409) /
-    `launch-failed`。
+  - 错误码：`bad-request` / `outside-workspace` / `not-found` / `unknown-token` /
+    `tool-unavailable`(409) / `launch-failed`。
 - 客户端：`vcsToolsSource`（Host 探测结果）+ `loadVcsTools()`；打开树行/页签菜单时
-  `probeVcsRepo()` 按**目标目录**请求 `/vcs/repo`（会话 + 目录级缓存 60s，
-  工作区切换/刷新/重新聚焦时清空），`tortoiseMenuEntries()` 用探测结果、工具安装情况
-  与 `prefs.tortoise` 生成固定工具入口；`WsrMenu` 的 `children` 渲染二级/三级子菜单
-  （`/command` 树）；叶子 id `tortoise:<tool>:<command>` 派发到 `/vcs/launch`。
+  `probeVcsRepo(sessionId, dir, token)` 按**目标目录**（外部页签按 token，缓存键
+  `token:<token>`）请求 `/vcs/repo`（目录级缓存 60s，工作区切换/刷新/重新聚焦时清空），
+  `tortoiseMenuEntries()` 用探测结果、工具安装情况与 `prefs.tortoise` 生成固定工具入口；
+  `WsrMenu` 的 `children` 渲染二级/三级子菜单（`/command` 树）；叶子 id
+  `tortoise:<tool>:<command>` 派发到 `/vcs/launch`。
+  页签右键统一经 `tabTortoiseTarget(row)` 判定：文件页签与改动页签按 `row.path` 父目录
+  探测（改动页签无 `external`/`token`），外部页签（`external: true` + `token`）走 token
+  分支且探测失败不回退工作区根。
 - 显示规则：目标位于 Git/SVN 工作副本时才出现入口（按最近仓库，不按工作区根）；
   已安装但仓库类型不匹配的工具入口置灰；两个工具入口固定保留，设置只控制子菜单内
   指令显隐（`prefs.tortoise.hidden`）。非 Windows / 未安装时 `available:false`，

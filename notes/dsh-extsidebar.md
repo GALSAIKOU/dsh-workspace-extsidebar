@@ -1491,3 +1491,51 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 - 合并态增量风险面：远端四功能均不触 host 路由契约（client 渲染层 / remote API），
   各自带隔离实例真机证据；host 半证据来自本轮 13 项。合并态未再动主实例（遵守
   新取证规范）；如需全链合并态真机，按 `docs/TEMP-VERIFICATION-HOME.md` 隔离实例跑。
+
+## 2026-12-21 页签右键 Tortoise 支持外部页签与改动页签
+
+- 需求：右键已打开的文件页签时菜单也要支持 git / svn 操作。
+- 排查：Tortoise 集成已有（树行 + 普通文件页签），但 `InstanceBar` 页签菜单的
+  `eligible` 判定显式排除 `row.external === true` 且只接受 `row.type === "file"`，
+  导致「完整路径打开的外部页签」与「改动页签（type: "changes"，无 external/token）」
+  两类页签没有 Tortoise 项。
+- 客户端（`client.js`）：
+  - 新增 `tabTortoiseTarget(row)`：文件页签（非树）与改动页签可右键；有 `path` 走
+    工作区相对路径分支（`parentDirOf(path)`，探测失败回退根仓库 `rootVcsOf`）；外部页签
+    （`external: true`）必须有非空 `token`，返回 `fallback:false`（探测失败不回退根仓库）。
+  - `probeVcsRepo(sessionId, dir, token)` / `launchTortoise(..., token)`：有 token 时请求体
+    改为 `{sessionId, token}`（不带 `path`），缓存键用 `token:<token>`；
+    `runTortoise` 与 `onTabMenuSelect` 的 `tortoise:` 分支透传外部页签 token。
+  - `openTabMenu` / `tabMenuItems` 的 Tortoise 段改用 `tabTortoiseTarget(row) !== null`；
+    探测失败时外部页签不回退 `rootVcsOf(gitFeed)`。
+- Host（`host/routes/tortoise.js`）：
+  - `nearestVcs(targetDir, workspaceRoot)` 支持无边界（`workspaceRoot` 为 null）：
+    向上直到盘根，不调用 `relative(rootAbs, …)`；无标记时回退
+    `git rev-parse --show-toplevel` / `svnRootOf`。
+  - `/vcs/repo`、`/vcs/launch` 接受 `{sessionId, token}`：`externalTargetOf(token)`
+    解析绝对路径（未知 token 404 `unknown-token`），`repo` 用
+    `nearestVcs(dirname(abs), null)`，`launch` 做 `pathExists` 后 spawn 同一 exe。
+- 测试：
+  - `verify/render-smoke.mjs` 新增 `tortoise-tab-extra`：外部页签右键出现
+    `TortoiseGit`（启用）/`TortoiseSVN`，点 `TortoiseGit ▸ 提交…` 经 fetch 桩断言
+    `/vcs/launch` body 为 `{sessionId, token}` 且无 `path`；改动页签右键出现
+    `TortoiseSVN` 且未禁用（`vcsRepoCache` 预置 `token:token` / `s1|src`）。
+    `expected = scenarios.length + 37`。
+  - `tests/host-smoke.mjs` 外部页签 token 段新增 4 项：临时 `.svn` 仓库 token →
+    `/vcs/repo` 返回 `svn` 且 root 等于该目录；普通外部文件 token → `none`；
+    未知 token `/vcs/repo` 404；已装 Tortoise 时未知 token `/vcs/launch` 404。
+- 真机（隔离 C 层，按 `docs/TEMP-VERIFICATION-HOME.md`）：`tmp/verify-tortoisetab/`
+  独立 home + `verify` profile（`install.ps1 -Dev` junction）+ headless Edge/CDP：
+  - 普通页签 `README.md`：`TortoiseGit ▸` 可用、`TortoiseSVN ▸` 置灰带 title；
+  - 完整路径打开 `fixture/src/app.js`（外部页签）：菜单与子菜单均含 TortoiseGit 项；
+  - 工作区外路径 `F:/AI/.../dsh-workspace-extsidebar/README.md`（外部 git 仓库）：
+    `TortoiseGit ▸` 可用；
+  - 渲染冒烟 34/34 全绿，`Runtime.exceptionThrown=[]`；证据
+    `tmp/evidence/tortoise-tab-extra/`（`01`–`04` 截图 + `evidence.json`）。
+  - 说明：改动页签 Tortoise 菜单仅 render-smoke 覆盖，未单独真机点验；隔离实例与
+    Edge 已停、临时 home/夹具已清理；主 DSH 实例未触碰。
+- 门禁：static 68 / PII 12 项·73 文件 0 命中 / render-smoke 34 场景 + 37 项全绿；
+  host-smoke 新增 4 项全过，另 11 项 ripgrep 用例因本机 `rg.exe` 无法运行
+  （`rg --version` 退出码 5，沙箱外亦同，与本次改动无关）失败。
+- 文档：CHANGELOG（修复 / 新增 / 测试）、USAGE、DEVELOPMENT §2.8、DESIGN-files-interaction、
+  ACCEPTANCE F9a、MEMORY、NOTES 同步。

@@ -476,6 +476,57 @@ check("vcs/repo refuses a path outside the workspace", () => {
     if (unknownRaw.code !== 404) throw new Error(unknownRaw.text);
     if (JSON.parse(unknownRaw.text).error.code !== "unknown-token") throw new Error(unknownRaw.text);
   });
+
+  // Tortoise menus on a full-path external tab resolve through its token.
+  const repoDir = tempDir("wsr-ext-repo-");
+  mkdirSync(path.join(repoDir, ".svn"), { recursive: true });
+  const repoTarget = path.join(repoDir, "tracked.txt");
+  writeFileSync(repoTarget, "tracked\n");
+  const repoOpen = await call("/workspace-region/res", "POST", "/workspace-region/res/open", {
+    sessionId: "s1",
+    path: repoTarget,
+  });
+  const repoTargetToken = JSON.parse(repoOpen.text).token;
+  const tokenProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    token: repoTargetToken,
+  });
+  check("vcs/repo resolves an external tab's repository through its token", () => {
+    const payload = JSON.parse(tokenProbe.text);
+    if (payload.ok !== true || payload.vcs !== "svn") throw new Error(tokenProbe.text);
+    if (!samePath(payload.root, repoDir)) throw new Error(tokenProbe.text);
+  });
+
+  const plainTokenProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    token: openPayload.token,
+  });
+  check("vcs/repo reports vcs:none for a plain external file", () => {
+    const payload = JSON.parse(plainTokenProbe.text);
+    if (payload.ok !== true || payload.vcs !== "none") throw new Error(plainTokenProbe.text);
+  });
+
+  const unknownTokenProbe = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/repo", {
+    sessionId: "s1",
+    token: "no-such-token",
+  });
+  check("vcs/repo rejects an unknown token with 404 unknown-token", () => {
+    if (unknownTokenProbe.code !== 404) throw new Error(unknownTokenProbe.text);
+    if (JSON.parse(unknownTokenProbe.text).error.code !== "unknown-token") throw new Error(unknownTokenProbe.text);
+  });
+
+  if (availableTool !== null) {
+    const unknownLaunch = await call("/workspace-region/vcs", "POST", "/workspace-region/vcs/launch", {
+      sessionId: "s1",
+      tool: availableTool,
+      command: "commit",
+      token: "no-such-token",
+    });
+    check("vcs/launch rejects an unknown token before spawning", () => {
+      if (unknownLaunch.code !== 404) throw new Error(unknownLaunch.text);
+      if (JSON.parse(unknownLaunch.text).error.code !== "unknown-token") throw new Error(unknownLaunch.text);
+    });
+  }
 }
 
 /* ------------------------------------------------------------------ *

@@ -4247,9 +4247,10 @@ window.__ModuleLoader__.load({
      * workspace root, so an independent repository in a subdirectory wins over
      * the workspace root's repository (or the lack of one).
      */
-    async function probeVcsRepo(sessionId, dir) {
-      if (sessionId === null || sessionId === undefined) return null;
-      const key = `${sessionId}|${dir}`;
+    async function probeVcsRepo(sessionId, dir, token) {
+      const byToken = typeof token === "string" && token !== "";
+      if (!byToken && (sessionId === null || sessionId === undefined)) return null;
+      const key = byToken ? `token:${token}` : `${sessionId}|${dir}`;
       const cached = vcsRepoCache.get(key);
       if (cached !== undefined && Date.now() - cached.at < VCS_REPO_TTL_MS) return cached.value;
       try {
@@ -4257,7 +4258,7 @@ window.__ModuleLoader__.load({
           method: "POST",
           headers: { "content-type": "application/json" },
           credentials: "same-origin",
-          body: JSON.stringify({ sessionId: sessionId, path: dir }),
+          body: JSON.stringify(byToken ? { sessionId: sessionId, token: token } : { sessionId: sessionId, path: dir }),
         });
         let payload;
         try {
@@ -4368,12 +4369,13 @@ window.__ModuleLoader__.load({
     }
 
     /** POST one `/command` to the host's Tortoise launcher. */
-    async function launchTortoise(sessionId, tool, command, path) {
+    async function launchTortoise(sessionId, tool, command, path, token) {
+      const byToken = typeof token === "string" && token !== "";
       const response = await fetch("/workspace-region/vcs/launch", {
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ sessionId: sessionId, tool: tool, command: command, path: path }),
+        body: JSON.stringify(byToken ? { sessionId: sessionId, tool: tool, command: command, token: token } : { sessionId: sessionId, tool: tool, command: command, path: path }),
       });
       let payload;
       try {
@@ -4593,22 +4595,34 @@ window.__ModuleLoader__.load({
         }
       };
 
-      /** Open the tab menu and probe the nearest repository for the tab's path. */
+      /** Tab kinds that can carry Tortoise operations, and their probe mode. */
+      const tabTortoiseTarget = (row) => {
+        if (row === null || row === undefined) return null;
+        if (typeof row.path !== "string" || row.path === "") return null;
+        const isFile = row.type === "file" && row.kind !== "tree";
+        const isChanges = row.type === "changes";
+        if (!isFile && !isChanges) return null;
+        // Full-path external tabs carry an opaque host token instead of a
+        // workspace-relative path; the token names the exact abs file.
+        if (row.external === true) {
+          return typeof row.token === "string" && row.token !== ""
+            ? { key: row.key, token: row.token, dir: "", fallback: false }
+            : null;
+        }
+        return { key: row.key, token: undefined, dir: parentDirOf(row.path), fallback: true };
+      };
+
+      /** Open the tab menu and probe the nearest repository for the tab's target. */
       const openTabMenu = (row, event) => {
         const token = ++tabMenuProbeRef.current;
         setTabMenu({ key: row.key, x: event.clientX, y: event.clientY });
         setTabMenuVcs(null);
-        const eligible =
-          row.type === "file" &&
-          row.kind !== "tree" &&
-          row.external !== true &&
-          typeof row.path === "string" &&
-          row.path !== "";
-        if (!eligible) return;
-        const dir = parentDirOf(row.path);
-        void probeVcsRepo(props.sessionId, dir).then((result) => {
+        const target = tabTortoiseTarget(row);
+        if (target === null) return;
+        void probeVcsRepo(props.sessionId, target.dir, target.token).then((result) => {
           if (tabMenuProbeRef.current !== token) return;
-          setTabMenuVcs({ key: row.key, vcs: result === null ? rootVcsOf(gitFeed) : result.vcs });
+          const vcs = result !== null ? result.vcs : target.fallback ? rootVcsOf(gitFeed) : null;
+          setTabMenuVcs({ key: row.key, vcs: vcs });
         });
       };
 
@@ -4628,11 +4642,10 @@ window.__ModuleLoader__.load({
           items.push({ id: "reveal", label: localized(t, "tab.reveal", "在文件管理器中显示", "Reveal in file manager") });
           items.push({ id: "view-changes", label: localized(t, "tab.viewChanges", "查看改动", "View changes") });
           items.push({ id: "split-open", label: localized(t, "tab.splitOpen", "并排显示此文件", "Split this file") });
-          // Same fixed tool entries as the tree menu. A tab outside the
-          // workspace has no containing path the host would accept.
-          const eligible =
-            row.type === "file" && row.kind !== "tree" && row.external !== true && typeof row.path === "string" && row.path !== "";
-          if (eligible) {
+          // Same fixed tool entries as the tree menu. Workspace-relative file
+          // and changes tabs probe by parent dir; full-path external tabs
+          // probe by their host token.
+          if (tabTortoiseTarget(row) !== null) {
             const tabMenuVcsValue =
               tabMenu !== null && tabMenuVcs !== null && tabMenuVcs.key === tabMenu.key ? tabMenuVcs.vcs : null;
             const tortoise = tortoiseMenuEntries(t, tabMenuVcsValue, vcsTools, props.tortoise, false);
@@ -4650,7 +4663,7 @@ window.__ModuleLoader__.load({
         return items;
       };
 
-      const runTortoise = async (tool, command, path) => {
+      const runTortoise = async (tool, command, path, token) => {
         const sessionId = props.sessionId;
         if (sessionId === null || sessionId === undefined) {
           if (typeof props.notify === "function") {
@@ -4659,7 +4672,7 @@ window.__ModuleLoader__.load({
           return;
         }
         try {
-          await launchTortoise(sessionId, tool, command, path);
+          await launchTortoise(sessionId, tool, command, path, token);
           if (typeof props.onVcsChanged === "function") props.onVcsChanged();
         } catch (error) {
           if (typeof props.notify === "function") {
@@ -4688,7 +4701,8 @@ window.__ModuleLoader__.load({
         const absolute = path === "" ? props.workspacePath : `${props.workspacePath}/${path}`;
         if (id.startsWith("tortoise:")) {
           const parts = id.split(":");
-          if (parts.length === 3) void runTortoise(parts[1], parts[2], path);
+          const token = row.external === true && typeof row.token === "string" ? row.token : undefined;
+          if (parts.length === 3) void runTortoise(parts[1], parts[2], path, token);
           return;
         }
         if (id === "duplicate") {

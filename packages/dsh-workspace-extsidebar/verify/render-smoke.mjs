@@ -1717,6 +1717,85 @@ try {
   console.log(`FAIL  Tortoise tab menu :: ${error && error.message}`);
 }
 
+// Full-path external tabs probe by their host token (not a workspace dir),
+// and changes-tab chips carry a workspace-relative file path too.
+let tortoiseTabExtraOk = false;
+try {
+  const ext = externalFile("F:\\outside\\a.ts");
+  base(undefined, { instances: [file("a.md"), ext], active: activeFile("F:\\outside\\a.ts", "ext:") });
+  internals.gitSource.set({ loading: false, status: { isRepo: false, vcs: "none", entries: [] }, error: undefined });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: true, commands: ["commit"] },
+    git: { available: true, commands: ["commit", "log", "diff"] },
+  });
+  const extChip = walkActions().find(
+    (action) => action.props && action.props.role === "tab" && action.props.className === "wsr-inst" && action.props.key === ext.key,
+  );
+  if (!extChip) throw new Error("the external file tab chip was not found");
+  internals.vcsRepoCache.set("token:token", { at: Date.now(), value: { vcs: "git", root: "F:\\outside" } });
+  extChip.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!menuLabels().includes("TortoiseGit")) throw new Error("the external tab menu is missing TortoiseGit");
+  const extGitEntry = menuParent("TortoiseGit");
+  if (!extGitEntry) throw new Error("the external tab's TortoiseGit entry was not collected");
+  if (extGitEntry.props.disabled === true) throw new Error("TortoiseGit is disabled on the external Git tab");
+  if (!menuParent("TortoiseSVN")) throw new Error("the external tab menu is missing TortoiseSVN");
+  // Launching from an external tab must send its token, never the abs path.
+  extGitEntry.props.onClick({
+    preventDefault: NOOP,
+    stopPropagation: NOOP,
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, right: 200, top: 30, bottom: 58 }) },
+  });
+  const launchCalls = [];
+  const savedFetchForLaunch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    launchCalls.push({ url: String(url), body: init && typeof init.body === "string" ? JSON.parse(init.body) : null });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  try {
+    const commitItem = walkActions().find(
+      (action) => action.props && action.props.role === "menuitem" && action.props.children === "提交…",
+    );
+    if (!commitItem) throw new Error("the external tab's TortoiseGit submenu is missing 提交…");
+    commitItem.props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  } finally {
+    globalThis.fetch = savedFetchForLaunch;
+  }
+  const launchCall = launchCalls.find((entry) => entry.url.includes("/vcs/launch"));
+  if (!launchCall) throw new Error("clicking the external tab's Tortoise command did not call /vcs/launch");
+  if (launchCall.body.token !== "token" || "path" in launchCall.body) {
+    throw new Error(`external tab launch did not use its token: ${JSON.stringify(launchCall.body)}`);
+  }
+
+  const changesRow = { key: "changes:src/x.ts", type: "changes", path: "src/x.ts", name: "x.ts" };
+  base(undefined, {
+    activeType: "changes",
+    instances: [changesRow],
+    active: { file: null, changes: changesRow.key, git: null, tasks: null, terminal: null },
+  });
+  internals.gitSource.set({ loading: false, status: { isRepo: true, vcs: "git", entries: [] }, error: undefined });
+  internals.vcsToolsSource.set({
+    loaded: true,
+    svn: { available: true, commands: ["commit"] },
+    git: { available: true, commands: ["commit", "log", "diff"] },
+  });
+  const changesChip = walkActions().find(
+    (action) => action.props && action.props.role === "tab" && action.props.className === "wsr-inst" && action.props.key === changesRow.key,
+  );
+  if (!changesChip) throw new Error("the changes tab chip was not found");
+  internals.vcsRepoCache.set("s1|src", { at: Date.now(), value: { vcs: "svn", root: "F:\\demo\\src" } });
+  changesChip.props.onContextMenu({ preventDefault: NOOP, stopPropagation: NOOP, clientX: 24, clientY: 32 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!menuLabels().includes("TortoiseSVN")) throw new Error("the changes tab menu is missing TortoiseSVN");
+  if (menuParent("TortoiseSVN").props.disabled === true) throw new Error("TortoiseSVN is disabled on the changes SVN tab");
+  tortoiseTabExtraOk = true;
+  console.log("PASS  external-path and changes tab menus expose Tortoise operations");
+} catch (error) {
+  console.log(`FAIL  Tortoise tab menu (external/changes) :: ${error && error.message}`);
+}
+
 // The tool entry must follow the NEAREST repository of the clicked target,
 // not the workspace root: a nested SVN in a Git workspace enables TortoiseSVN
 // and disables TortoiseGit; a nested Git in a non-repo workspace appears too.
@@ -2698,6 +2777,7 @@ const total =
   (compactChainOk ? 1 : 0) +
   (tortoiseMenuOk ? 1 : 0) +
   (tortoiseTabOk ? 1 : 0) +
+  (tortoiseTabExtraOk ? 1 : 0) +
   (tortoiseNestedOk ? 1 : 0) +
   (terminalCloseOk ? 1 : 0) +
   (confirmDialogsOk ? 1 : 0) +
@@ -2710,6 +2790,6 @@ const total =
   (gutterScrollOk ? 1 : 0) +
   (desktopRevealOk ? 1 : 0) +
   (htmlAutoEditOk ? 1 : 0);
-const expected = scenarios.length + 36;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 37;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
