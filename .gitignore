@@ -3,6 +3,9 @@ dist/
 tmp/
 *.zip
 
+# 仓内常驻 DSH 测试 home（隔离测试环境，不入库）
+test-home/
+
 # 依赖与缓存（本仓无 npm 依赖，防御性忽略）
 node_modules/
 .pnpm-store/
@@ -10,6 +13,7 @@ node_modules/
 # 编辑器 / 系统
 .vscode/
 .idea/
+.zcode/
 Thumbs.db
 desktop.ini
 

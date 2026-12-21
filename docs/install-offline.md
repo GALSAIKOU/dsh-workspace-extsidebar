@@ -10,12 +10,12 @@ ripgrep 兜底、全部语言文件、图标、文档与懒加载 chunk。目标
 
 | 组件 | 版本 |
 |---|---|
-| DSH Desktop（已验证） | 0.3.0-rc.2 |
+| DSH Desktop（已验证） | 0.3.0-rc.4 |
 | `dsh-workspace-extsidebar` | 见 `MANIFEST.json` |
-| `dsh-client-ui-layout-4col`（四栏布局 fork） | 基于 DSH `0.3.0-rc.2` |
+| `dsh-client-ui-layout-4col`（四栏布局 fork） | 基于 DSH `0.3.0-rc.4` |
 | `@vscode/ripgrep` / `ripgrep-win32-x64` | 1.18.0 |
 
-四栏布局 fork 基于 DSH `0.3.0-rc.2` 的 `@deepseek-ai/dsh-client-ui-layout`。
+四栏布局 fork 基于 DSH `0.3.0-rc.4` 的 `@deepseek-ai/dsh-client-ui-layout`。
 目标机应使用相同 DSH 版本；其他版本未验证，可能需要同步升级 fork。
 
 ## 包里有什么
@@ -38,7 +38,7 @@ dsh-workspace-extsidebar-complete-offline/
 | 依赖 | 是否随包 | 说明 |
 |---|---|---|
 | `dsh-client-ui-layout-4col` | **是**（必需） | 第四栏的 `workspacebar` 轨道与根插槽由它提供。缺席时主插件按设计零渲染。 |
-| `@vscode/ripgrep` + `ripgrep-win32-x64` | **是**（兜底） | 文件页内容搜索。本机验证的 DSH `0.3.0-rc.2` 安装自带该平台包；包内再带一份，宿主不带时也能工作。 |
+| `@vscode/ripgrep` + `ripgrep-win32-x64` | **是**（兜底） | 文件页内容搜索。本机验证的 DSH `0.3.0-rc.4` 安装自带该平台包；包内再带一份，宿主不带时也能工作。 |
 | `react`、`@deepseek-ai/dsh-client-ui-primitives` | 否 | 由 DSH 客户端模块系统提供。 |
 | `@deepseek-ai/dsh-client-locale` / `renderer` / `session` / `theme` / `shortcuts` | 否 | fork 的 `dsh.client.inject` 声明，由 DSH 安装目录提供。 |
 | `workspaceFiles` / `connection` / `webServer` 等 | 否 | DSH 宿主服务。 |

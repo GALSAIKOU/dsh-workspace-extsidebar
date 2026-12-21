@@ -1828,3 +1828,317 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   `flex-wrap:nowrap`）；切两行后可见 4 个（双行 y=69/95，`flex-wrap:wrap`、
   `overflow-y:auto`、`scrollHeight 101 > clientHeight 51`）；刷新后仍是两行（偏好持久化生效）；
   `errors: []`。证据 `tmp/evidence/inst-rows/`（6 截图 + result.json + run.log）。
+
+## 2026-12-21 右键菜单新增「复制文件名」
+
+- 需求：右键菜单增加复制文件名（只复制名称，不带目录）。
+- 实现（仅 `client.js` 文案/菜单/动作 + `render-smoke.mjs` + 文档）：
+  - 词典新增 `tab.copyName` / `file.copy.name` / `file.copy.nameMany`（zh/en）。
+  - 页签右键菜单（文件 / 改动 / 完整路径外部页签，沿用 `!isTree && !isTerminal` 判定）
+    在「复制绝对路径」后新增 `copy-name` 项；动作 `copyText(baseName(path))`，外部页签
+    的绝对路径同样只取基名。
+  - 文件树行右键菜单在「复制绝对路径」后新增 `copy-name`（根空白路径 `""` 不显示）；
+    目录行与文件行一致；多选批量菜单新增「复制文件名（N 项）」`bulk:copy-name`，
+    每项取 `baseName` 后按行拼接；点击统一走现有 `copyText`（成功提示「已复制。」）。
+- 测试：`render-smoke` 增 `copy-name` 附加项——真实驱动树行右键（文件 `a.md`、目录
+  `src`、多选 `a.md`/`b.txt`）与页签右键（嵌套路径 `src/components/Deep.tsx`），
+  断言菜单含「复制文件名」且 `navigator.clipboard.writeText` 分别写入
+  `a.md` / `src` / `a.md\nb.txt` / `Deep.tsx`（mock navigator 在 finally 还原）。
+  expected `scenarios + 43`（含并发存在的 `path-split` 项；本任务只新增 `copy-name` 一项）。
+- 门禁：`node --check`、check-static 67 项、check-pii 12 项、render-smoke 34/34 +
+  全部附加项通过。
+- 真机复验（隔离 Web 实例：AItmp 独立 home + `verify` profile + `install.ps1 -Dev`
+  junction + 夹具工作区，`--port 59985`；headless Edge/CDP 9381，1600×1100）四项均 PASS：
+  树行文件右键→复制文件名→剪贴板 `a.md`（提示「已复制。」）；树行目录 `src` → `src`；
+  打开文件页签 `a.md` 右键→`a.md`；搜索框粘贴完整路径打开 `src/components/Deep.tsx`
+  页签右键→`Deep.tsx`；`diag.rev=0.9.0`、`errors: []`。证据 `tmp/evidence/copy-name/`
+  （8 张菜单/复制截图 + evidence.json）。
+- 收尾：隔离 Web 进程（端口 59985）与 headless Edge（9381）已停并确认端口释放，
+  AItmp 临时 home / 夹具 / 探针 / Edge profile 已删除，证据保留；主 DSH 实例未触碰。
+
+## 2026-12-21 完整路径打开页签落到聚焦分屏窗格
+
+- 现象：在文件搜索栏输入完整路径打开文件时，若内容区处于内容分屏，页签条新增并激活该
+  页签，但各窗格内容不变（没有打开到任何分屏小窗）；期望打开到当前聚焦的窗格。
+- 根因：`FileTabBody.openPathAsTab` 直接 `props.commitTabs(openExternalInstance(...))`；
+  `openExternalInstance` 只写实例表与 `active.file`，不改 `panes`。树点击 / 内容命中
+  等路径都已用 `assignPane` 落入 `tabs.activePane`，仅完整路径分支漏掉。
+- 修复（`client.js`）：`openPathAsTab` 在最新快照上调用 `openExternalInstance` 后，
+  若 `paneCountOf(current) >= 2` 则 `assignPane(next, current.activePane, key)` 把外部
+  页签写入聚焦窗格（其余窗格与宽度比例不动）；未分屏保持原行为。
+- 测试：`render-smoke` 增 `path-split`（真实 FileTabBody 搜索框输入完整路径 + 捕获防抖
+  回调 + mock `/res/open`，断言聚焦窗格 1 / 0 分别替换、另一窗格保留、外部 token 行、
+  未分屏不变；expected `scenarios + 43`，含并发 `copy-name` 项；旧代码会 FAIL）。
+  门禁：`node --check`、`check-static` 67、`check-pii` 12、`render-smoke` 34/34 + 全部
+  43 附加项通过。真机 C 层（隔离 Web 实例 + `verify` profile + `install.ps1 -Dev`
+  junction + 夹具工作区；headless Edge/CDP）：真实鼠标拖页签创建 `[a.md, b.md]` 分屏，
+  聚焦右侧窗格（pane 1）输入 `outside/note.txt` 完整路径 → pane 1 显示 note.txt、pane 0
+  仍 a.md；再点 pane 0 聚焦并输入 `outside/note2.txt` → pane 0 显示 note2.txt、pane 1 仍
+  note.txt；搜索框清空、`diag.errors` 0→0，15/15 断言 PASS。证据
+  `tmp/evidence/path-split-open/`（3 截图 + evidence.json）。
+- 收尾：隔离 Web（5923）与 headless Edge（9373）已停并确认端口释放，AItmp 临时 home /
+  夹具 / 探针 / Edge profile 已清理，主实例未触碰。
+
+## 2026-12-21 页签条行数收尾：快捷切换与当前页签自动滚入
+
+- 背景：页签条行数基础实现（设置页一行 / 两行、`data-rows='2'` 换行 + 条内纵向滚动）真机复测发现两处收尾：两行模式下当前页签在第 3 行及以后时停在滚窗外（15 页签实测 `scrollTop=0`、active top=173 而可视区 69..120）；单行溢出时右侧当前页签也停在屏外；行数入口只在设置页。
+- 实现（`client.js` + `verify/render-smoke.mjs` + 文档）：
+  - 新增 `revealInScrollBox(box, chip)`：只调整滚动容器的 `scrollTop/scrollLeft` 使其露全，不调用 `scrollIntoView`（不带动页面/祖先）；`InstanceBar` 新增 effect（依赖 `activeKey, type, rows.length, instRows`），查询 `.wsr-inst[data-active="true"]` 并调用（无 DOM 桩安全跳过）。
+  - 「更多」下拉底部新增 `.wsr-instRowsRow`（「页签条行数」+「一行 / 两行」按钮，`aria-pressed`/`data-active`），`props.setInstRows` → `commitPrefs({instRows})`，与设置页下拉同键同步；`settings.instRowsHint` 补充也可从「更多」下拉切换。
+  - CSS 增 `.wsr-instRowsRow/.wsr-instRowsLabel/.wsr-instRowsOpt`（分隔线 + 主题蓝激活态）。
+- 测试：`render-smoke` 的 `inst-rows` 追加更多菜单两选项断言、点一行/两行写 prefs 与 `data-rows` 联动、`revealInScrollBox` 纵向/横向/已可见不动/向上四组几何单测（`__test` 导出）；expected 仍 `scenarios+44`（并入现有项）。
+- 门禁：`node --check`、`render-smoke` 34/34 + 全部附加项、`check-static` 67、`check-pii` 12（73 文件 0 命中）。
+- 真机 C 层（隔离 Web：AItmp 临时 home + verify profile + `install.ps1 -Dev` junction + 长文件名夹具；headless Edge/CDP 9367、端口 5917）：14/14 PASS——两行刷新后保持且 active 自动滚入（`scrollTop=75`，active 98..120 在可视区 69..120）；从树页签刷新并打开新长名文件 Kappa 后 active 自动可见；更多菜单两选项（两行按下）且菜单在条下（menuTop 126 > barBottom 125）；切一行后 `data-rows=1`、nowrap、`scrollLeft=1534` active 可见；切回两行 active 仍可见；设置页下拉值 2 同步；再次刷新仍保持；diag 仅既有宿主 remote/sessions 噪声，无本次相关错误。证据 `tmp/evidence/inst-rows-ext/`（7 截图 + evidence.json）。
+- 收尾：隔离 Web（5917）与 headless Edge（9367）已停并确认端口释放，AItmp 临时 home / 夹具 / 探针 / Edge profile 已删除；主 DSH 未触碰。
+
+## 2026-12-21 物理行跳转（Ctrl+G）
+
+- 需求：文件内容区支持按 `Ctrl+G` 打开行号输入条，输入 1 起始的物理行号跳转；物理行按源文件真实行号计算，长行折行时仍指向同一物理行。
+- 实现（`client.js` + `chunks/markdown.js` + `verify/render-smoke.mjs` + 文档；无 Host / fork 改动）：
+  - `DEFAULT_SHORTCUTS.goToLine = "Ctrl+G"`，`normalizePrefs` 归一化，设置页快捷键分组新增「跳转到行（物理行）」（`ShortcutField` 可录制、随 prefs 持久化、恢复默认一并重置）。`handleColumnKeyDown` 命中 `prefs.shortcuts.goToLine` 后派发窗格作用域事件 `wsr:go-to-line`（`detail.paneIndex`），只由当前窗格的查看器监听并置 `handled`，分屏另一窗格不响应；从文件树打开文件后焦点落到 `<body>` 或树行/页签条（非输入控件）时回落到 `tabs.activePane`，焦点在外部可编辑控件时不抢键。
+  - 新增 `GoToLineBar`（与 `FindBar` 独立，同款顶栏位置/样式，`inputMode=numeric`，显示 `1–N`，焦点/全选复用 `focusTick` 守卫）与 `useGoToLine`（`Enter` 提交、`Esc` 或关闭按钮退出并聚焦窗格；越界夹到首/末行，非法输入保留输入条并显示 `请输入 1–N 的行号`）。zh/en 词典新增 `file.goToLine.*`，CSS 增 `.wsr-goToLineLabel/.wsr-goToLineRange`。
+  - 物理行工具：`lineCountOfText`（空文件 0 行、尾随换行计一行）、`rawLineStartOffset`（按 `\n` 计，CRLF 安全）、`parseLineNumberInput`（仅正整数、trim、拒绝 0/负数/小数）。文本/代码预览 `scrollCodeToPhysicalLine` 用 `.wsr-codeText` 的 DOM `Range` 取行首真实矩形并按视口居中（折行下仍精确，定位失败才退回固定行高）；编辑态 `jumpTextareaToLine` 用 `textareaOffsetOf` 映射 textarea 的 LF 偏移，借同宽/同内边距/同 `pre-wrap` 镜像测量行顶后设 `scrollTop`，光标落在物理行首，行号槽随 `onScroll` 同步；Markdown 预览 `markdownBlockForPhysicalLine` 取 `<= 行号` 的最近 `data-src-line` 块（早于首块落到首块）；JSONL 预览 `scrollJsonlToPhysicalLine` 精确命中 `[data-jsonl-line]`，空行落到下一条、越界夹到末条；HTML 沙箱预览无源码映射（编辑态 `SourceEditor` 可用）。内容搜索命中打开文件时的 `cursorLine` 在文本 / Markdown / JSONL 预览统一走同一物理行定位。
+  - `chunks/markdown.js`：`sourceLinesOf` 归一化 CRLF、识别并跳过 front matter 但保留真实行号；`renderMarkdown` 给每个顶层块（标题/段落/代码块/列表/引用/表格/分割线、mermaid）输出 `data-src-line`（1 起始物理行）；`markdownToc` 共用同一源码切分，标题 id 与顺序不变。
+  - `render-smoke.mjs` 导出新增测试助手并增 `go-to-line` 附加检查（expected `scenarios+43 → +44`）：物理行计数/CRLF 偏移/输入解析/Ctrl+G 匹配默认值、Markdown chunk 的 front matter 后物理行号与块查找、`GoToLineBar` Enter/Esc/错误态/focusTick、设置页第三个快捷键字段默认 `Ctrl+G`。
+- 门禁：`node --check client.js`、`node --check chunks/markdown.js` 通过；`check-static.ps1` 67 项通过；`check-pii.ps1` 12 项（73 文件 0 命中）通过；`render-smoke.mjs` 34/34 场景 + 44 附加项全绿；`host-smoke.mjs` 全过。`run-all.ps1` 静态/PII/渲染/宿主四步通过，组合校验仅既有版本钉死项失败（本机 DSH 0.3.0-rc.3 vs 已验证 0.3.0-rc.2，属已有环境差异，未改）。
+- 真机 C 层（隔离 Web 实例：AItmp 临时 home + verify profile + `install.ps1 -Dev` junction + 夹具工作区 longwrap.txt / edit.txt / doc.md / data.jsonl；headless Edge/CDP，端口 5937 / 9377；夹具工作区路径经临时 home 的 workspace 存储指向 fixture，未触碰用户默认工作区）：
+  - 预览（`preview-result.json`，9/9 PASS）：在长行折行的 120 行文本预览中 Ctrl+G 打开 `1–120` 输入条且聚焦；输入 30 回车后 `scrollTop=1111`，目标行 `L0030_TARGET` 可见且居中（centerDelta 19.5px，受输入条关闭后 35px 布局位移影响）；非法 `abc` 保留条并显示「请输入 1–120 的行号」；`Esc` 关闭并恢复窗格焦点；`9999` 夹到末行 120 可见；`diag.errors=[]`。
+  - 编辑（`editor-result.json`，8/8 PASS）：编辑 100 行文本后 Ctrl+G `1–100`，跳 60 行后 `selectionStart=2133` 恰为该行行首、光标聚焦 textarea、`scrollTop=723` 与 `gutterScrollTop=723` 同步、目标行 `E0060_TARGET` 可见；再跳 25 行回滚到 75；镜像折行测量与关闭条后的 35px 高度差一致（17.5px 偏移）。
+  - Markdown（`markdown-result.json`，7/7 PASS）：`data-src-line` 块渲染正确（front matter 后 H1 为行 4、代码块 60、列表 70 等）；跳 70 行到列表块并居中（centerDelta 17px）、跳 61 行落到代码块 `data-src-line=60`、跳 front matter 行 2 落到首个 H1；`diag.errors=[]`。
+  - JSONL（`jsonl-result.json`，6/6 PASS）：`1–100` 输入条；跳 70 行命中 `data-jsonl-line=70` 的 `JL0070_TARGET` 并居中；跳空物理行 50 落到下一条记录 51；`diag.errors=[]`。
+  - 设置（`settings-result.json`，8/8 PASS）：设置页快捷键 3 字段默认 `[Ctrl+F, Ctrl+Shift+F, Ctrl+G]`；录制 `Ctrl+Shift+G` 后字段/prefs 持久化更新、旧 `Ctrl+G` 不再打开条、新组合打开条；「恢复默认快捷键」后回 `Ctrl+G` 且生效；`diag.errors=[]`。
+  - 附加焦点路径：真实点击文件树行打开 edit.txt 后焦点落 `<body>`，未点内容直接 Ctrl+G 也能打开行号条（回落活动窗格）。
+  - 证据：`tmp/evidence/go-to-line/`（00–13 截图 + 5 份 result.json）。
+- 收尾：隔离 Web（5937）与 headless Edge（9377）已停并确认端口释放，临时 home / 夹具 / 探针 / Edge profile 已清理，主 DSH 与用户默认工作区未触碰（`git status` 仅预期源码/文档改动与原有 `.gitignore`）。
+
+## 2026-12-21 文件内行号按物理行显示
+
+- 需求：文件预览 / 编辑态里显示的行号应跟随源文件物理行，长行软换行把一行折成多行时
+  行号不能漂移或把视觉行当成新行；CRLF / CR 行尾、末尾换行也不能多算一行。
+- 根因：预览是「`.wsr-codeLines` 一串行号文本 + `.wsr-codeText` 整段文本」两列独立排版，
+  右列软换行后两列行高不再对应；编辑态行号槽是固定 `18px` 行距的文本节点，同理错位；
+  外部文件 `res/read` 的 `pageText` 用 `split('\n')` 把末尾换行算成额外一行且保留终止符。
+- 实现（`client.js` + `host/routes/res.js` + `render-smoke.mjs` + 文档）：
+  - `physicalTextLines(text, authoritative)`：按 `\r\n|\r|\n` 拆行、去掉末尾终止符的
+    空项，再按宿主 `lines` 权威计数补齐末尾空物理行（DSH 以尾部 `\n` 表示空末行）；
+    CR-only 多出的物理行保留；`res/read` 的 `pageText` 同步宿主契约（末尾换行不另起
+    一行、`offset > last` 返回空页、页文本 `lines.join('\n')` 无末行终止符）。
+  - 预览 `TextViewer`：`previewLines` 用上述 helper；每个物理行渲染 `.wsr-codeRow`
+    （grid `calc(var(--wsr-line-digits)*1ch + 18.5px) minmax(0,1fr)`：`.wsr-codeNo`
+    行号格 + `.wsr-codeText` 可 `pre-wrap`/`overflow-wrap:anywhere` 文本格，共享行高），
+    行号数量与物理行一致；空行靠 `min-height:18px` 保持行高。大文件（`>1500` 行或
+    `>400KB`）用 `buildCodeRowChunks` 按 `CODE_CHUNK_LINES=100` 分组、每块
+    `.wsr-codeChunk{content-visibility:auto}`，块内同样按物理行渲染行；`--wsr-line-digits`
+    统一行号列宽度。`data-wrap=false` 用 flex + `width:max-content` 保留横向滚动。
+  - 编辑态 `SourceEditor`：`.wsr-editorBody` 内新增离屏 `.wsr-editorMirror`（与 textarea
+    同字体/12px/18px/同内容宽度/`pre-wrap`/`overflow-wrap:anywhere`/`tab-size:8`，内容为
+    textarea 归一化后的 LF 文本），`.wsr-editorGutter` 用 `--wsr-line-digits` 固定列宽；
+    `numberCount` 排除 CRLF/CR 归一产生的尾部伪行、保留 canonical 尾部空行；DOM Range
+    取每物理行首字符矩形并扣半行距得到真实行顶，`.wsr-editorGutterLayer` 仅渲染可见
+    范围 ±2 行的 `.wsr-editorLineNo`（`data-line` + `top`），`.wsr-editorGutterPad` 高度
+    对齐 `textarea.scrollHeight`，滚动仍以 `gutter.scrollTop = area.scrollTop` 同步；
+    `ResizeObserver` 在宽度/滚动条变化时清缓存重测，`useLayoutEffect` 随 draft/行数刷新。
+    编辑态查找滚动改用同一测量行顶；`jumpTextareaToLine`（Ctrl+G）后显式同步行号槽。
+  - `scrollCodeToPhysicalLine` 优先查 `.wsr-codeRow[data-line]` 真实矩形（分块预览先强制
+    目标块 `content-visibility: visible`，再用两帧 rAF 修正邻块高度变化），旧 Range
+    路径作为无行 DOM 的回退；预览 / 编辑态跳转、内容搜索 `cursorLine` 因此仍精准。
+  - `useFullTextPreview` 与保存后整文件缓存的行数改用 `full.lines` /
+    `physicalTextLines(draft).length`，避免预览瞬时行数与物理行不一致。
+- 测试：`render-smoke` 导出 `physicalTextLines`/`buildCodeRowChunks` 并增 `physical-lines`
+  附加项（空文件、末尾终止符、宿主尾部空行、CRLF 去 CR、provider 末尾换行、尾部空行、
+  CR-only、row chunks；真实预览渲染 5 行 fixture 断言 `.wsr-codeRow` 数量与编号 1–5、
+  `data-line` 锚点；CSS 规则守卫 `.wsr-codeRow`/`--wsr-line-digits`/`.wsr-editorMirror`/
+  `.wsr-editorLineNo`/`.wsr-editorGutterLayer`）。expected 由 `+45` 增至 `+46`，随后
+  并发 search-presets 增一项合计 `+47`。
+- 门禁：`node --check client.js`、`check-static.ps1` 67 项、`check-pii.ps1` 12 项
+  （73 文件 0 命中）、`render-smoke.mjs` 34/34 场景 + 全部附加项、`host-smoke.mjs` 全过；
+  `run-all.ps1` 静态/PII/渲染/宿主四步通过，组合校验仅既有环境项失败（本机 DSH
+  `0.3.0-rc.3` vs 验收脚本钉死 `0.3.0-rc.2`，非本次改动引入）。
+- 真机 C 层（隔离 Web 实例：`AItmp/2026-12-21-physical-lines/` 独立 home + verify profile +
+  `install.ps1 -Dev` junction + 夹具；headless Edge/CDP）：18/18 PASS。
+  - `wrap.txt`（8 行，第 3 行为长行）：预览 8 个 `.wsr-codeRow`、行号 1–8 无 9，第 3 行高
+    198px 且第 4 行 top 紧随其后（234px）；编辑态 8 个编号与独立逐行镜像期望 top 完全一致
+    （maxDiff=0）。
+  - `scroll.txt`（200 行含多处折行/空行）：预览第 17 行 162px 高、第 18 行紧随；编辑态
+    初始仅 34 个可见编号全部对齐；`scrollTop=300/1500` 后 `gutterScrollTop` 同步且可见
+    编号（如 57–90）仍 maxDiff=0；深滚时编号 span 始终只保留可视区间。
+  - `big.txt`（3200 行）：分块 `data-chunked=true`、32 块、3200 个物理行 row，第 97 行长行
+    126px 高且第 98 行 top=1854 紧随。
+  - `crlf.txt`（CRLF 3 行）、`trailing-blank.txt`（末尾空物理行 2 行）预览与编辑态编号均
+    正确（CRLF 归一后的 textarea 伪尾行不编号）；完整路径外部 CRLF 文件经修复后的
+    `/res/read` 预览 3 行、编辑 3 号对齐。截图与断言见 `tmp/evidence/physical-lines/`
+    （`01-preview-wrap.png` … `08-external-crlf-edit.png` + `evidence.json`）。
+- 收尾：隔离 Web 与 headless Edge 已停并释放端口，临时 home / 夹具 / Edge 探针 profile 已清理
+  （证据保留在 `tmp/evidence/physical-lines/`）；主 DSH 实例未触碰。
+
+## 2026-12-21 大文件（14000 行）预览/编辑卡顿性能
+
+- 现象：打开 14000 行文本文件时第四栏整栏卡死（VS Code 不受影响）。隔离 Web 实例复现：
+  - 旧实现把整份文本放进单个 `.wsr-codeText` + 行号槽文本节点（5.4MB / 14000 行预览首屏
+    ~0.8–1.2s 长任务）；14000 行 JSONL 直接 `records.map` 渲染 4 万+ DOM 节点（1.7s 冻结）；
+    Markdown 每次 find 输入重跑 `renderMarkdown`/`markdownToc`，查找高亮一次可包住上万节点
+    （单键 ~0.5–1.5s 长任务）；编辑态每次按键让整份 textarea/镜像重排。
+  - 另发现 `readFullText` 拼接 2000 行分页时用 `parts.join("")` 漏掉页边界换行：每页末行
+    与下页首行合并（14000 行文本少 6 个换行、预览行号与物理行跳转偏移，保存还会合并行）。
+- 实现（`client.js` + `verify/render-smoke.mjs` + 文档）：
+  - 文本/代码预览：`previewLines = physicalTextLines(state.text, state.lines)` 一物理行一
+    `.wsr-codeRow`（`.wsr-codeNo` 行号 + `.wsr-codeText` 折行正文共享行高，`--wsr-line-digits`
+    固定行号槽宽）；>1500 行或 >400KB 走 `buildCodeRowChunks` 100 行/块 + `.wsr-codeChunk`
+    `content-visibility:auto; contain-intrinsic-size:auto var(--wsr-chunk-h)`，屏外块跳过
+    布局绘制；`data-chunked`/`data-wrap` 分支与查找/Ctrl+G 物理行跳转（`scrollCodeToPhysicalLine`
+    行优先、`scrollChunkedCodeToPhysicalLine` 兜底）。
+  - JSONL：>1000 行时 `virtual` 窗口化（固定 26.5px 行高 + 上下 `.wsr-jsonlSpacer`，只解析/
+    渲染视口 ±8 行），`data-virtual`/`data-line-count`；`scrollJsonlToPhysicalLine` 虚拟
+    模式直接算 `scrollTop`；`onReveal` 复用物理行偏移。
+  - Markdown：`html`/`toc`/`markdownLineCount` 按 `state.text` useMemo；find 高亮增至
+    `FIND_TEXT_LIMIT`（500）上限即停，不再为常见字母包裹上万 `<mark>`。
+  - 编辑态：行号槽虚拟化（只渲染可见范围 `.wsr-editorLineNo`，`--wsr-line-digits`）；隐藏
+    镜像测量只在 `wrapOn && lineCount <= EDITOR_MIRROR_MAX_LINES(2000)` 时启用（≤2000 行
+    的折行行号仍按实测物理行顶），更大的文件退回固定 18px 步进，避免每次按键强制重排
+    整篇镜像（14k 行输入从 ~95ms/键降到 ~15–25ms/键）。
+  - `readFullText` 改为逐页累积 `fullText`：非首页前若前面不以 `\n` 结尾则补 `\n`（provider
+    页文本自带换行时不重复）；`lineCountOfText` 改 `indexOf` 计数、`lineOfTextOffset`
+    `indexOf` 计行；no-wrap 分块补齐 `.wsr-code[data-wrap='false'] .wsr-codeChunk{width:max-content;min-width:100%}`
+    修复 content-visibility 分块下横向滚动条不出现（`big-wide` 验证 `scrollWidth 2728`、
+    `scrollLeft 1000` 生效）。
+  - 测试：`render-smoke.mjs` 增 `large-file`（14000 行 `physicalTextLines`/`buildCodeRowChunks`
+    结构、`lineOfTextOffset`、JSONL 虚拟规则/CSS 存在；expected 随并发项升到 +47），与并发
+    加入的 `physical-lines` 检查并存；静态 67、PII 12、宿主冒烟全过。
+- 真机 C 层（隔离 Web 实例：`E:\work\AIDev\AItmp\2026-12-21-perf-largefile\` 临时 home +
+  verify profile + `install.ps1 -Dev` junction + 14000 行 `big.txt`/5.4MB `big-wide.txt`/
+  `big.jsonl`/`big.md` 夹具，headless Edge/CDP 1920×1080）：
+  - 打开 big.txt：首次内容约 0.18–0.31s、140 块齐全，心跳最大间隔 91ms（旧 ~1.1s 冻结），
+    首行 1 / 末行 14000 / 行号 1..14000；滚动中段命中 chunk 6901 且无长帧。
+  - Ctrl+G 跳 12345：行 `12345 {"level":"info"...}` 落在 chunk 12301、距顶 367px（视口中心
+    394px）；Ctrl+F `13993 [INFO]` 计数 1/1 并滚到 13901 块命中文本。
+  - big-wide（5.4MB，折行）：打开 0.23–0.34s，最大间隔 74–125ms；滚动跳转 scrollHeight 从
+    1,513,638 收敛到 1,524,438（估计尺寸随可见块实测替换），心跳最大间隙 ~63ms。
+  - big.jsonl：打开 0.17–0.32s，虚拟 46 行，scrollHeight 371,012（14000×26.5），滚到 50% 显示
+    6978..7023 行，Ctrl+G 12345 行 top 369px（中心 ~380）。
+  - big.md：首次渲染 0.42–0.48s（最大间隔 202–250ms），find 逐键 ~30ms（旧 0.3–1.5s）；
+    `html`/`toc` 不再随查找状态重算。
+  - 编辑 big.txt：进入编辑 0.41–0.59s，输入 6 键延迟 15–29ms（镜像版 ~95ms），自动保存成功；
+    big-wide 5.4MB 进入编辑 ~0.69s，输入 24–31ms（镜像版 ~300–400ms）。
+  - 运行时：`diag.errors=[]`、CDP `Runtime.exceptionThrown` 0；证据
+    `tmp/evidence/largefile-perf/`（`final-01..08-*.png` + `final-verify.json` +
+    `final-verify.log`；另有过程截图）。
+  - 遗留：>2000 行且开启折行时编辑态行号槽退回固定 18px 步进（与本次改动前一致），
+    以换取输入延迟；≤2000 行镜像实测保持精确对齐。
+- 收尾：隔离 Web（5899）与 headless Edge（9346/9347）已停、端口释放，临时
+  `E:\work\AIDev\AItmp\2026-12-21-perf-largefile\` home / 夹具 / Edge profile / 探针清理，主
+  DSH 实例未触碰；证据保留在仓库 `tmp/evidence/largefile-perf/`（不入库）。
+
+## 2026-12-21 搜索配置保存与切换
+
+- 需求：文件工具栏的搜索配置支持命名保存与切换（原实现只有书签菜单雏形：只存过滤项、切换时清空当前搜索词且未同步结果集模式，缺少当前配置标记、默认恢复与删除确认）。
+- 实现（仅 `client.js` + `render-smoke.mjs` + 文档；无 Host / fork 改动）：
+  - 数据：沿用 `prefs.searchPresets`（`{ name, ...searchConfig }[]`，仍在全局 `dsh.workspace-region.v1.prefs.v2` 内，不新增持久化键），保存全部 13 个搜索配置字段（`mode` / `include` / `exclude` / `caseSensitive` / `wholeWord` / `regex` / `includeHidden` / `respectGitignore` / 5 条默认过滤规则开关），不保存搜索词。`normalizePresets` 去空名/重名/未知字段；新增 `sameSearchPrefs` 按归一化配置判断当前匹配（忽略 `name`）。保存时 trim 名称、空名拒绝、同名原地覆盖并提示「已更新搜索配置」/「已保存搜索配置」。
+  - 切换：`applySearchSetup` 用 `normalizeSearchPrefs(setup)` 写入 `prefs.search`，同步 `tabs.search.mode` 并清掉旧结果（`matches/groups/totalHits/state/error`），**保留当前查询词**、`searchArmedRef=true`、递增 `searchEpoch` 立即重跑；原实现 `setQuery("")` + 清空 `tabs.search.query` 的缺陷移除。切换/恢复默认后提示「已切换搜索配置：{name}」/「已恢复默认搜索配置」。
+  - 菜单/界面：工具栏书签按钮 `data-pressed` 在配置匹配已保存项时高亮，`title` 显示「搜索配置（当前：{name}）」；菜单分区展示「保存当前搜索配置…」/「恢复默认搜索配置」（当前为默认时禁用）、「切换搜索配置」列表（`aria-checked` + `✓` + 蓝色高亮）、「管理配置」删除项（危险色）。`WsrMenu` 新增 `header` 分区标题与 `checked` 行支持（`wsr-menuHeader` / `wsr-menuChecked` / `wsr-menuCheck`，普通菜单项渲染保持字符串子节点兼容既有测试）。
+  - 删除：走共享居中危险 `ConfirmDialog`（标题「删除搜索配置？」、说明含配置名、取消为默认焦点；取消不删，确认后删除并提示「已删除搜索配置：{name}」）。
+  - 过滤面板底部新增「保存为配置…」入口复用同一命名弹窗；名称弹窗支持初始值预填（当前激活配置名）、遮罩点击取消、`aria-label`。
+  - zh/en 词典补齐搜索工具栏/过滤面板/搜索配置全部文案键（此前依赖 `localized` fallback），两个词典 373 键一一对应。
+- 测试：`render-smoke.mjs` 新增 `search-presets` 附加检查（expected `scenarios+46 → +47`）：`normalizePresets`/`sameSearchPrefs` 单测 + 真实 `FileTabBody` 菜单驱动保存（trim/持久化）、激活按钮与菜单 ✓、切换保留查询并同步 mode/清旧结果、恢复默认保留查询与禁用态、同名覆盖、过滤面板保存入口、删除取消/确认、空名拒绝；旧实现会在查询保留/模式镜像断言 FAIL。
+- 门禁：`node --check`；`run-all.ps1 -SkipComposition` 四步全过（check-static 67 / check-pii 12 扫 73 文件 0 命中 / render-smoke 34/34 + 47 附加项 / host-smoke 全过）；组合校验未重跑（本机 DSH 0.3.0-rc.3 与已验证 0.3.0-rc.2 的既有版本钉差异，未改）。
+- 真机 C 层（隔离 Web 实例：AItmp 临时 home + `verify` profile + `install.ps1 -Dev` junction + 夹具工作区；headless Edge/CDP，1600×1100）：28/28 断言 PASS——内容模式 + `src/**`/`dist/*`/区分大小写保存「TS 源码」→ 结果仅 `src/app.ts`/`src/other.ts`；切走模式后应用配置：输入框仍 `needle`、模式恢复 content、结果立即重跑、书签高亮且菜单 ✓；过滤面板保存「全部文件」（含 node_modules / .gitignore / .ignore / 隐藏文件开关）→ 结果扩到 6 文件；切回 A 恢复全部字段与 Aa；刷新后配置与激活标记保留；恢复默认保留查询且 5 开关回全勾选、默认时重置项禁用；删除弹居中危险确认框，取消保留、确认只删该项；空名不保存；`diag` 无新增错误（仅既有宿主 gate 数据）。证据 `tmp/evidence/search-presets/`（12 张截图 + `live-result.json` + `run.log`）。
+- 收尾：隔离 Web 进程与 headless Edge 已停并确认端口释放，临时 home / 夹具 / 探针 / Edge profile 已清理，主 DSH 实例与真实 profile 未触碰。
+
+## 2026-12-21 文件预览偶发刷新修复
+
+- 现象（稳定安装、非开发环境）：查看文件时内容区偶发闪一下（文件树相对路径页签 / 完整路径外部页签均出现），开了自动保存；用户反馈无固定规律，位置是否变化未注意。
+- 排查：
+  - 隔离复现（HEAD copy 安装 + 隔离 home/profile + headless Edge/CDP）：外部页签在 `window focus` 时 `clearWholeTextCache()` + `reloadGit()` 触发 `FileTabBody` 重渲染；`viewerFor` 每次渲染新建 `source: { external: true, token }`，`useWholeText` 的 effect 依赖 `target` 对象身份 → effect 重跑 → 缓存已清 → 重新读盘并提交 loading 帧（DOM 从 53 字符内容 → 7 字符「正在读取文件…」→ 回内容）。工作区页签在 focus / 树变更 / 静置时无预览 DOM 变更。
+  - 另外 `useWholeText` 初始 state 固定 `status:"loading"`，即使整文缓存命中，挂载 / 切页签也会先提交一帧 loading（本机 2–25ms，慢设备可能被画出来）。
+  - 工作区页签的自动重读入口是 `sessionId`（`carrierSessionId` 按 updatedAt 选会话）与 `useFileEditor` 的 `[path, sessionId, key]` 重置 effect：同工作区多会话/活动状态变化导致载体切换时会重读并重置编辑态；缓存键也用了 `sessionId`。
+  - 自动保存（`editing && draft !== baselineText`）不写盘于纯查看；实测编辑态自动保存后 `SourceEditor` textarea 节点未重建、无 loading 帧。
+- 修复（`packages/dsh-workspace-extsidebar/client.js`）：
+  - 新增 `viewerSourceOf(row)`（按 token 缓存稳定 `{external:true, token}` 对象，上限 64），`viewerFor` 改用它，外部页签重渲染不再重跑读取 effect。
+  - `useWholeText` 增加 `readyWholeTextState` + 缓存优先 lazy `useState`；命中缓存时直接 ready（且状态相同则复用旧 state），effect 先校验 no-carrier / 缓存命中再决定是否 loading；`useFullTextPreview` 同样去掉 `sessionId` 依赖改为 `workspaceId` + carrier 布尔门。
+  - `wholeTextCacheKey(path, target, workspaceId)`：外部 `token:<token>`；工作区 `<workspaceId>\0<path>`。`save` / `reloadFromDisk` 的缓存写入与 `invalidateWholeText` 同步新键；`useFileEditor` 重置 effect 改 `[workspaceId, path, key]`，载体会话变化不再退出编辑态/丢草稿。
+- 验证：
+  - `node --check`；`check-static` 67 项；`check-pii` 12 项（73 文件 0 命中）；`render-smoke` 34/34 场景 + 全部附加项（含另一并发任务的 large-file/physical-lines/go-to-line/search-presets）；`host-smoke` 全过；`run-all.ps1` 仅组合校验因既有 DSH 0.3.0-rc.3 vs 已验证 0.3.0-rc.2 版本钉差异失败（非本次改动）。
+  - 真机 C 层（隔离 Web 实例：copy 安装当前 working tree 到 `AItmp/2026-12-21-refresh-fix` 临时 home + `verify` profile，headless Edge/CDP）：6/6 断言 PASS——
+    1. 第四栏打开、文件树打开 `alpha.txt` 预览正常；
+    2. 打开 `notes.md` 再切回已缓存 `alpha.txt`：DOM 直接 ready（无 loading 帧，7ms 内容就位）；
+    3. 完整路径外部 tab 打开后派发 `window focus`：DOM 0 次变更、未出现 loading；
+    4. 工作区 `alpha.txt` 派发 `window focus`：DOM 0 次变更；
+    5. `diag.errors` 无新增。证据 `tmp/evidence/refresh-fix/`（01–05 截图 + `result.json`）。
+  - 收尾：隔离 Web 与 headless Edge 已停、端口释放，临时目录 `AItmp/2026-12-21-refresh-fix/` 已删；主实例未触碰；未修改 render-smoke 断言。
+- 遗留说明：载体会话真实切换场景（多会话 active/activity 变化）在隔离夹具里未稳定构造出 `carrierSessionId` 实际变更，已通过代码依赖收口（不再依赖 `sessionId`）与 render-smoke 的 no-carrier / 多场景渲染覆盖；用户在稳定设备验证后可再补真机。
+
+## 2026-12-21 宿主升级 DSH Desktop 0.3.0-rc.3 → 0.3.0-rc.4 + 适配核查（含本机事故与测试环境重建）
+
+升级与适配：
+
+- 最新版确认：官方滚动链接 Content-Disposition 实名 `deepseek-harness-0.3.0-rc.4-win-x64.exe`
+  （312,770,288 字节，2026-12-17 构建），下载到 `AItmp/2026-12-21-dsh-upgrade/downloads/`。
+- 静默安装排障：`/S /D=E:\work\dsh` 恒 exit 2，Windows 报错日志在
+  `%LOCALAPPDATA%\@deepseek-aidsh-desktop-updater\installer-logs\directory-failure-*.log`
+  ——安装器要把安装目录重命名为 `.old-{GUID}` 被 Windows error 5 拒绝；`handle64` 查到
+  WorkBuddy 守护进程（WorkBuddy-app.exe，PID 15632）持有 `E:\work\dsh\resources\app.asar` /
+  `default_app.asar` 的残留 RW 句柄（12-18 启动起泄漏），`handle64 -c <hex> -p <pid>` 关闭
+  两个句柄后重装成功（exit 0）。安装目录 `E:\work\dsh`（注册表 HKCU）、profile 与两个
+  bundle junction 升级后完好；runtime Node 仍 24.22.3。教训：静默安装失败先读
+  installer-logs，多为安装目录被外部进程占句柄。
+- asar 逐文件对比（23,208 个文件，`AItmp/2026-12-21-dsh-upgrade/asar-inspect.js` /
+  `diff-files.js`，注意旧仓 `tmp/asar-extract/extract.js` 的 dataBase 公式差 4 字节会截头）：
+  rc.4 仅版本号字符串 + `dsh-tool-bash` description 校验 + `dsh-client-ui-tool` 终端卡片
+  + @babel/@smithy/ws 第三方更新；**`dsh-client-ui-layout` 及本插件消费的全部宿主包字节
+  一致**，无破坏性 API 变化。上游 ui-layout rc.2→rc.4 亦字节一致。
+- fork 版本随宿主同步 `0.3.0-rc.2.4col.1` → `0.3.0-rc.4.4col.1`（仅 package.json/README/
+  client.js 头注释，代码零改动）；`tests/verify-composition.ps1` 版本钉 → rc.4；README /
+  docs/install-offline / tests/ACCEPTANCE / DESIGN.md §5 同步。
+- 门禁：`run-all.ps1 -WithInstallTempProfile` 6 步全过（静态 67 / PII 12 / 渲染 34 场景 /
+  宿主半冒烟 / 组合校验 rc.4 / 隔离安装 20 项）。
+
+本机事故（同日，升级任务中触发）与恢复：
+
+- 建隔离验证 home 的 PowerShell 脚本误用只读自动变量 `$home`（赋值静默失败），
+  `Remove-Item $home -Recurse -Force` 按字母序递归删除 `C:\Users\<用户>` 约 2 分钟后被
+  强杀。受损面：`.dsh` / `.ssh` / `.config` / `.vscode` / `.npm` 等 84 个点目录整目录消失；
+  `.zcode` / `.codex` / `.workbuddy` / `.workbuddy-ai` 部分被删（运行中进程句柄锁定件幸存）；
+  `AppData\Local` 字母序至 `Microsoft\Edge\IndexedDB` 一带被删（`Roaming` / `LocalLow` /
+  `Packages` / `OneDrive` 未波及）；`Desktop` / `Documents` / `Downloads` / `E:\work` 未波及。
+- 恢复：`vssadmin list shadows` 取 12-18 10:13 卷影副本（ShadowCopy2），PowerShell 读
+  `\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy2\Users\1\...` 逐文件**只补缺失不覆盖**
+  （robocopy 不认该路径会挂起）；junction 用 `New-Item -ItemType Junction` 重建、目标未恢复
+  先记录后补。两遍 pass：copied 200,673 文件全部成功（0 个文件级错误）、skipped 566,863
+  （幸存件），123 个 junction 顺序性失败在第二遍补齐（真正失败的只剩影子副本里本来就
+  指向不存在路径的历史坏链，如 `workboddy` 拼写错误目标）。AppData 现规模 109.9 GB /
+  567,518 文件 ≥ 影子副本 109.5 GB / 562,472。不可恢复：12-18 之后新增且被删的数据
+  （DSH 会话增量、全局 `~/.zcode/AGENTS.md` 旧版、`~/.zcode/agents/` 角色定义、
+  `.zcode` 12-18 后配置改动）。全局 `AGENTS.md` 已按会话上下文重写并追加
+  「破坏性命令与 PowerShell 自动变量」教训条款；`docs/LESSONS.md` / `MEMORY.md` 同步。
+- 守卫钩子：`~/.zcode/cli/config.json`（`hooks.enabled:true` + PreToolUse，matcher
+  `Bash|mcp__node_repl__js`）+ `~/.zcode/hooks/guard-destructive.cjs`——删除类动词 +
+  （用户主目录 / 机器配置目录 / `$HOME` 类变量）组合返回 `permissionDecision: ask`
+  交人工审核，fail-open；9 用例实测（事故模式 / `.dsh` / `rd /s` / node `fs.rmSync` /
+  `rm -rf ~` 拦，AItmp 清理 / `git rm` / 测试助手 / 坏 JSON 放行）。
+
+测试环境（用户新规）：
+
+- 仓内常驻测试 home `<repo>/test-home/`（gitignore）：`install.ps1 -Dev -DshHome .\test-home
+  -ProfileName verify -NoVerify` 装两 bundle + ripgrep 兜底；`DSH_HOME` 指向它跑
+  `dsh --profile verify --dump-config` 组合全过；夹具工作区 `test-home/fixtures/basic`
+  （git 仓，README.md / src/app.ts(needle) / notes.txt 已改）。插件测试一律走 test-home，
+  C 盘 `~/.dsh` 只读（AGENTS §2.5/§5、TEMP-VERIFICATION-HOME §4.5/§7 已立规）。
+
+真机复验（rc.4，隔离 Web 实例 + headless Edge/CDP，证据 `tmp/evidence/host-upgrade-rc4/`，
+探针 `AItmp/2026-12-21-dsh-upgrade/probe-rc4.mjs`）9/9 PASS：
+
+- 干净启动 diag：rev=0.9.0、boot=true、gate.forkLayout=true、errors=0。
+- 页脚开关开栏：四轨 Grid `280px minmax(400px,1fr) minmax(0,0) minmax(0,480px)`、
+  `[data-workspacebar-col]` + `[data-slot="workspacebar"]` + 占位者挂载、shown=true。
+- 路由级：`/res/names?q=app` 命中 `src/app.ts`（注意 names 按**文件名**匹配，搜内容词恒 0，
+  首轮探针即栽在这里）；`POST /git/status` 返回 fixture 仓 master + `notes.txt M`；
+  `/bundle/xterm.js` 200（终端页 chunk）。
+- 600px 窄窗让位：conceded=true、入口 `[data-conceded=true]` 琥珀、栏体不渲染（占位者
+  卸载）；回 1600 恢复 canShow=true、占位者回来。全程 `diag.errors` 与 CDP 运行时异常
+  均为 0。截图 01-boot-1600 / 02-conceded-600 / 03-restored-1600 + probe-result.json。
+- 探针踩坑记录：首启 `shown` 默认 false 需点开关；web 实例 locale 可能为 en（选择器要用
+  `[data-workspace-region-toggle]`/`.wsr-foot` 而非中文 aria-label）；侧栏 <1024px 自动收
+  铁轨（56px），700px 时第四栏恰拿 300px 压线不让位，让位断言要用 600px。
+- 收尾：headless Edge 与测试实例已停、端口释放（9333/54446 无监听）、edge profile 已删；
+  测试 home 与夹具按新规常驻保留。
+
+遗留：0.9.0 发版（NOTES 既有待办）；恢复终检报告待向用户确认（pass-2 完成后）。

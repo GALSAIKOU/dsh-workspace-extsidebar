@@ -219,7 +219,7 @@ foreach ($name in $bundleNames) {
   Write-Host "   $name@$version -> bundles\$name ($mode) + node_modules junction"
 }
 
-# ripgrep 兜底：DSH 0.2.2-rc.5 的 app.asar 已自带 @vscode/ripgrep-win32-x64，
+# ripgrep 兜底：DSH 0.3.0-rc.4 的 app.asar 已自带 @vscode/ripgrep-win32-x64，
 # 这里只在 profile 中缺失时补一份，避免宿主版本不含 ripgrep 时内容搜索不可用。
 $vendorRoot = Resolve-VendorRoot
 if (-not $SkipRipgrep -and $env:OS -eq 'Windows_NT' -and $vendorRoot) {
@@ -295,9 +295,9 @@ if (-not $NoVerify) {
     $missing = @($bundleNames | Where-Object { $dumpText -notmatch ('# == ' + [regex]::Escape($_)) })
     $unresolved = $dumpText -match 'cannot resolve profile bundle'
     if ($versionText) {
-      Write-Host "== 目标 DSH 版本：$versionText（本包在 0.2.2-rc.5 上验证）"
-      if ($versionText -notmatch '0\.2\.2-rc\.5') {
-        Write-Warning 'DSH 版本与本包验证版本不同：四栏 fork 基于 0.2.2-rc.5，可能需要同步升级。'
+      Write-Host "== 目标 DSH 版本：$versionText（本包在 0.3.0-rc.4 上验证）"
+      if ($versionText -notmatch '0\.3\.0-rc\.4') {
+        Write-Warning 'DSH 版本与本包验证版本不同：四栏 fork 基于 0.3.0-rc.4，可能需要同步升级。'
       }
     }
     if ($missing.Count -gt 0 -or $unresolved) {

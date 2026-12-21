@@ -112,7 +112,7 @@ if ($rgWin.version -ne $rgVersion) { $rgVersion = "$($rg.version)/$($rgWin.versi
 $manifest = [ordered]@{
   package            = $packageName
   builtAt            = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz')
-  verifiedDshVersion = '0.2.2-rc.5'
+  verifiedDshVersion = '0.3.0-rc.4'
   entry              = 'install.ps1'
   bundles            = @(
     [ordered]@{

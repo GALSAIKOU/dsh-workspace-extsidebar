@@ -1,9 +1,9 @@
 {
   "name": "dsh-client-ui-layout-4col",
-  "version": "0.3.0-rc.2.4col.1",
+  "version": "0.3.0-rc.4.4col.1",
   "private": false,
   "type": "module",
-  "description": "Shell plugin fork: four-column AppFrame — adds the workspace-bound fourth grid track, its root slot, store actions, and drag handle; everything else mirrors @deepseek-ai/dsh-client-ui-layout 0.3.0-rc.2",
+  "description": "Shell plugin fork: four-column AppFrame — adds the workspace-bound fourth grid track, its root slot, store actions, and drag handle; everything else mirrors @deepseek-ai/dsh-client-ui-layout 0.3.0-rc.4",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",

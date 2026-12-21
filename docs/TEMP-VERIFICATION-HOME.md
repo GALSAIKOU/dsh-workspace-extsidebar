@@ -73,6 +73,27 @@ $result = Invoke-DshDump $dshCmd $home 'verify'
 Remove-TempDshHome $home
 ```
 
+## 4.5 仓内常驻测试 home（本机 DSH 插件测试的默认环境）
+
+自 2026-12-21 起，本仓在 `<repo>\test-home\` 维护一个**常驻**的隔离 DSH home
+（已 gitignore，不入库）。DSH 插件测试一律走它，**不在 C 盘真实数据环境
+（`~/.dsh`）做任何安装 / 卸载 / 删除等危险操作**：
+
+- 初始化 / 重装两 bundle：
+  `.\tools\install.ps1 -Dev -DshHome .\test-home -ProfileName verify -NoVerify`
+- 组合自检：设 `$env:DSH_HOME` 指向 test-home 后跑
+  `<DSH>\resources\runtime\cli\bin\dsh.cmd --profile verify --dump-config`
+- 隔离 Web 实例（C 层真机首选）：同上设 `DSH_HOME`，跑
+  `dsh.cmd --profile verify --no-open --port 0`，用 headless Edge / CDP 连它取证；
+  用完停进程、释放端口。
+- 与「一次性临时 home」的区别：test-home 跨任务复用（改代码后 `install.ps1 -Dev`
+  即刷新 junction，改 Host 半后重建 fiber / 重启该实例即生效），因此**不承诺用后
+  即删**；其余纪律不变——独立 profile（verify）、独立端口、验证夹具放系统临时目录
+  或 `E:\work\AIDev\AItmp\<任务>\`、收尾核对 `git status` 无遗留。
+- 真实 `~/.dsh` 只读对待：`verify-composition.ps1` 的「临时 home + junction 指向真实
+  profile、只跑 `--dump-config`」是唯一合规的读取方式；任何写入（安装、登记、
+  localStorage、删除）都不允许。
+
 ## 5. 建立隔离 GUI 验证实例（有界面层）
 
 两条路，按可用性选择：
@@ -121,6 +142,8 @@ $env:DSH_HOME = $home
 
 ## 7. 反模式（本仓真实踩过的坑）
 
+- 在真实 `~/.dsh` / 主实例上装 / 卸 / 删或跑插件测试：一律走仓内常驻测试 home
+  `test-home\`（§4.5）或一次性临时 home；C 盘数据环境只读。
 - 为取证反复 `Stop-Process` 主 DSH，再带 `--remote-debugging-port` 重启主实例：
   会打断用户会话；单实例 IPC 还会让新启动失败或继承旧参数，导致端口关不掉。
 - 在主 profile 的 `~/.dsh/profiles/desktop` 里建夹具 / 改 `localStorage`：

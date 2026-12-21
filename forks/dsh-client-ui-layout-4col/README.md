@@ -1,7 +1,7 @@
 # dsh-client-layout-4col
 
 Four-column fork of the DSH shell layout plugin `@deepseek-ai/dsh-client-ui-layout`
-(upstream 0.3.0-rc.2). It contributes the same `AppFrame` shell with one added
+(upstream 0.3.0-rc.4). It contributes the same `AppFrame` shell with one added
 layout region:
 
 ```
@@ -55,6 +55,10 @@ deliberately kept out of that store — the workspace-region plugin owns it.
 Upstream moved its CSS to module-level `meta.stylesheets` delivery; this fork
 keeps its inline `<style>` injection (third-party classic script, global
 `dsh4col-` classes).
+
+Upstream `dsh-client-ui-layout` is byte-identical from 0.3.0-rc.2 through
+0.3.0-rc.4 (verified by diffing the shipped `app.asar` files), so the fork
+version tracks the current host (`0.3.0-rc.4.4col.1`) without further porting.
 
 ## Installation
 

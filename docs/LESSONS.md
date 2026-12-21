@@ -211,6 +211,35 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
   （`Page.reload ignoreCache`）绕过客户端 bundle 缓存；实例模型新增必填字段时
   在归一化里对“老行”宽容（能修则修，不能修才丢）。
 
+## 误删用户主目录与卷影副本恢复（2026-12-21 事故）
+
+- **起因**：PowerShell 脚本把 `$home` 当临时目录变量用。`$HOME` 是只读自动变量，赋值
+  静默失败不报错，后续 `Remove-Item $home -Recurse -Force` 直接作用到用户主目录，
+  删除持续约 2 分钟才被人工终止；被删除进程持有句柄的目录只损失部分内容，其余整体消失。
+- **规则**（已同步进全局 `~/.zcode/AGENTS.md`）：禁止用 PowerShell 自动变量名作自定义
+  变量（`$HOME` / `$host` / `$args` / `$input` / `$error` / `$foreach` / `$switch` /
+  `$Matches` / `$profile` 等），临时目录变量用 `$taskDir` 这类明确命名并在删除前回显
+  绝对路径；递归删除只允许作用于任务自建的临时目录；主目录与仓内删除逐项经用户确认。
+- **恢复**：Windows `Remove-Item` 不进回收站，卷影副本是唯一系统级来源。
+  `vssadmin list shadows` 找最近副本；`\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy<N>\...`
+  可被 PowerShell `Get-ChildItem` / `Copy-Item` 直接读（**robocopy 不认该路径，会挂起**）。
+  恢复策略：只补缺失文件、不覆盖现有文件；目录联接（junction）单独用
+  `New-Item -ItemType Junction` 重建，目标目录未恢复时先记录、全部恢复完再补一轮。
+- **本机状态**：用户主目录按 2026-12-18 10:13 副本恢复；12-18 之后新增且被删的内容
+  不可恢复（DSH 会话增量、`~/.zcode/AGENTS.md`、`~/.zcode/agents` 角色定义、
+  `.zcode` 后续配置改动等）。全局 `AGENTS.md` 已按会话上下文重写并追加教训条款。
+  后续任务若发现机器数据停在 12-18 时点，属本次事故结果，不是本仓缺陷。
+- **守卫钩子**：已在本机配置全局 PreToolUse 守卫（`~/.zcode/cli/config.json` 的
+  `hooks.events.PreToolUse` + `~/.zcode/hooks/guard-destructive.cjs`）：Bash /
+  node_repl 命令文本中「删除类动词 +（用户主目录 / 机器配置目录 / `$HOME` 类变量）」
+  组合、`Write`/`Edit`/`NotebookEdit` 直接写配置目录、卷级破坏（`Format-Volume` /
+  `Clear-Disk` / `diskpart`）、注册表删除（`reg delete` / 删 `HKLM`/`HKU`/`HKCU` 键）、
+  `git clean -x`，一律返回 `permissionDecision: ask` 交人工审核，fail-open；
+  `SessionStart` 另有自检钩子（`guard-selfcheck.cjs`），守卫缺失/未启用时在会话启动
+  时告警。配置文件钩子需 `hooks.enabled: true` 才会运行；不要移除或绕过该钩子。
+  **测试钩子不要用 Git Bash 内联 JSON**（printf 会吃掉 `\\`，JSON 解析失败走
+  fail-open，假「放行」），要用真实进程 + spawn 喂 stdin。
+
 ## 已知边界
 
 - `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入

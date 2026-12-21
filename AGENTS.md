@@ -99,6 +99,11 @@
 - 不在仓库写个人路径 / 邮箱 / 机器名 / 凭证；提交前跑 `.\tests\check-pii.ps1`。
 - 不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记；本仓只负责两个 bundle 的增删。
 - 安装 / 卸载前先完全退出 DSH；`-Force` 仅限明确知情时使用。
+- **DSH 插件测试一律走仓内测试环境 `<repo>\test-home\`**（`DSH_HOME` 指向它、profile
+  用 `verify`）：组合校验、隔离 Web 实例、CDP 真机复验都在这里跑。C 盘真实数据环境
+  （`~/.dsh`）只读对待——禁止在其上做安装 / 卸载 / 删除等危险操作；需要引用真实
+  profile 时按 `verify-composition.ps1` 的方式建临时 junction 只读引用。测试 home
+  已被 `.gitignore` 忽略，不入库、不进检查脚本扫描范围。
 
 ### 2.6 工程约束
 
@@ -156,6 +161,12 @@
 .\tools\install.ps1               # 复制安装（目标机）
 .\tools\install.ps1 -Uninstall    # 卸载（恢复三栏）
 .\tools\install.ps1 -ProfileName desktop -DshHome <path> -DesktopRoot <path>
+
+# 测试 home（仓内持久隔离环境；插件测试一律走这里，不碰 C 盘 ~/.dsh）
+.\tools\install.ps1 -Dev -DshHome .\test-home -ProfileName verify -NoVerify   # (重)装两 bundle 进测试 home
+$env:DSH_HOME = '<repo 绝对路径>\test-home'
+<DSH>\resources\runtime\cli\bin\dsh.cmd --profile verify --dump-config        # 组合自检
+<DSH>\resources\runtime\cli\bin\dsh.cmd --profile verify --no-open --port 0   # 隔离 Web 实例（CDP 真机用）
 
 # 测试
 .\tests\run-all.ps1

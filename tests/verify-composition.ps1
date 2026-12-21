@@ -36,10 +36,10 @@ try {
   $result = Invoke-DshDump $dshCmd $tempHome $verifyName
 
   Write-Host "  目标 DSH 版本：$($result.Version)"
-  if ($result.Version -match '0\.3\.0-rc\.2') {
-    Add-Pass 'DSH 版本与已验证版本一致（0.3.0-rc.2，fork 已重基线）'
+  if ($result.Version -match '0\.3\.0-rc\.4') {
+    Add-Pass 'DSH 版本与已验证版本一致（0.3.0-rc.4，fork 已重基线）'
   } else {
-    Add-Fail "DSH 版本不是已验证的 0.3.0-rc.2：$($result.Version)（fork 可能需要重基线）"
+    Add-Fail "DSH 版本不是已验证的 0.3.0-rc.4：$($result.Version)（fork 可能需要重基线）"
   }
 
   if ($result.Text -match 'cannot resolve profile bundle') {
