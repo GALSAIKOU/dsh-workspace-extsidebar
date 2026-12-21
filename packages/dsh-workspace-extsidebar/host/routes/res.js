@@ -278,23 +278,19 @@ export async function handleResource(req, res, ctx, fence) {
       return
     }
     const token = url.searchParams.get('token') ?? ''
-    const entry = token === '' ? undefined : externalFiles.get(token)
+    if (token === '') {
+      writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'token is required' } })
+      return
+    }
+    const entry = externalFiles.get(token)
     // A token that no longer resolves (host restart, 12 h TTL, eviction) is
-    // reported the same way `read` reports it, instead of a misleading
-    // "token or path is required".
-    if (token !== '' && entry === undefined) {
+    // reported the same way `read` reports it.
+    if (entry === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'unknown-token', message: 'this path handle expired; open the file again' } })
       return
     }
-    const target = entry === undefined ? url.searchParams.get('path') ?? '' : entry.abs
-    if (target === '') {
-      writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'token or path is required' } })
-      return
-    }
     try {
-      const abs = entry === undefined
-        ? await resolveTarget(ctx, { sessionId: url.searchParams.get('sessionId'), path: target })
-        : entry.abs
+      const abs = entry.abs
       const info = await statTargetFile(abs)
       res.writeHead(200, {
         'content-type': contentTypeOf(abs),

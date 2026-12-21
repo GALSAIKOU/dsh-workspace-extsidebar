@@ -16,8 +16,7 @@
  *   host/routes/replace.js    workspace-wide search & replace (NDJSON)
  *   host/routes/git.js        `/workspace-region/git/*` git/svn status & writes
  *   host/routes/tortoise.js   `/workspace-region/vcs/*` Tortoise launcher
- *   host/routes/upload.js     `/workspace-region/upload` streaming upload
- *   host/routes/files.js      archive / download / raw byte serving
+ *   host/routes/files.js      raw byte serving
  *   host/routes/clientlog.js  `/workspace-region/clientlog`
  *   host/routes/res.js        `/workspace-region/res/*` external-path tabs,
  *                             paged reads, token image bytes, search dispatch
@@ -33,10 +32,9 @@
  */
 import { handleChunk } from './host/chunks.js'
 import { handleFs } from './host/routes/fs.js'
-import { handleUpload } from './host/routes/upload.js'
 import { handleGit } from './host/routes/git.js'
 import { handleVcs } from './host/routes/tortoise.js'
-import { handleArchive, handleDownload, handleRaw } from './host/routes/files.js'
+import { handleRaw } from './host/routes/files.js'
 import { handleResource } from './host/routes/res.js'
 import { handleClientLog } from './host/routes/clientlog.js'
 import { buildConnectionFence, guardedRoute, safeEffect } from './host/router.js'
@@ -62,11 +60,8 @@ function applyUnsafe(ctx) {
   const routes = [
     ['prefix', '/workspace-region/bundle', (req, res) => handleChunk(req, res, fence), 'lazy chunk route'],
     ['prefix', '/workspace-region/fs', (req, res) => handleFs(req, res, ctx, fence), 'fs write route'],
-    ['exact', '/workspace-region/upload', (req, res) => handleUpload(req, res, ctx, fence), 'upload route'],
     ['prefix', '/workspace-region/git', (req, res) => handleGit(req, res, ctx, fence), 'git/svn read route'],
     ['prefix', '/workspace-region/vcs', (req, res) => handleVcs(req, res, ctx, fence), 'tortoise launcher route'],
-    ['exact', '/workspace-region/archive', (req, res) => handleArchive(req, res, ctx, fence), 'archive route'],
-    ['exact', '/workspace-region/download', (req, res) => handleDownload(req, res, ctx, fence), 'download route'],
     ['exact', '/workspace-region/raw', (req, res) => handleRaw(req, res, ctx, fence), 'raw file route'],
     // Unified resource route (see host/routes/res.js): external-path tabs,
     // paged reads for them, image bytes by handle, and the streamed searches.

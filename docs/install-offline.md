@@ -43,7 +43,6 @@ dsh-workspace-extsidebar-complete-offline/
 | `@deepseek-ai/dsh-client-locale` / `renderer` / `session` / `theme` / `shortcuts` | 否 | fork 的 `dsh.client.inject` 声明，由 DSH 安装目录提供。 |
 | `workspaceFiles` / `connection` / `webServer` 等 | 否 | DSH 宿主服务。 |
 | `git` | 否（系统） | 「改动」「Git」页读取仓库状态。缺失时只有这两页报错，其余功能不受影响。 |
-| `tar` | 否（系统） | 文件页「打包下载」用系统 `tar` 生成 zip。Windows 10 1803+ 自带；缺失时只有该按钮不可用。 |
 
 两个 bundle 自身没有需要 `pnpm install` 的 npm 依赖（内容搜索的 ripgrep 是可选项，已作兜底附带）；
 `mermaid.min.js` 与 `markdown.js` 已作为 lazy chunk 放在

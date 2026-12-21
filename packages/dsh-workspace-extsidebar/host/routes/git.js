@@ -47,24 +47,10 @@ export function svnRun(cwd, args) {
 }
 
 /**
- * `svn info` human-output fallback for SVN < 1.9 (which lacks `--show-item`):
- * run plain `svn info` and return the first matching capture, trimmed.
- * Throws when svn itself is unavailable — callers keep their own error
- * semantics (not-svn vs empty string).
- */
-export async function svnInfoHuman(cwd, patterns) {
-  const text = await svnRun(cwd, ['info'])
-  for (const pattern of patterns) {
-    const match = pattern.exec(text)
-    if (match !== null) return match[1].trim()
-  }
-  return ''
-}
-
-/**
  * Read one SVN working copy's status. `svn info` is the definitive "is this a
  * working copy at or above cwd?" probe; it fails (non-zero) outside a
  * checkout. The status text is parsed by the pure `parseSvnStatus` helper.
+ * `--show-item` requires SVN 1.9+, which is the documented minimum.
  */
 async function svnStatusOf(root) {
   let relativeUrl = ''
@@ -72,14 +58,7 @@ async function svnStatusOf(root) {
     relativeUrl = (await svnRun(root, ['info', '--show-item', 'relative-url'])).trim()
   } catch (error) {
     if (error instanceof FsError && /cannot run svn/i.test(error.message)) throw error
-    // `--show-item` needs SVN 1.9+. Older clients still report the relative
-    // URL in the human-readable output, so parse that instead of declaring
-    // the whole working copy unsupported.
-    try {
-      relativeUrl = await svnInfoHuman(root, [/^Relative URL:\s*(.+)$/m, /^URL:\s*(.+)$/m])
-    } catch (_unavailable) {
-      throw new FsError('not-svn', error instanceof Error ? error.message : String(error))
-    }
+    throw new FsError('not-svn', error instanceof Error ? error.message : String(error))
   }
   const raw = await svnRun(root, ['status', '--ignore-externals'])
   return { relativeUrl, entries: parseSvnStatus(raw) }

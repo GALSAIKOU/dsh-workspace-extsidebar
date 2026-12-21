@@ -15,7 +15,7 @@
  * Everything runs against temporary directories and a fake plugin context;
  * the real DSH installation is never touched.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -83,6 +83,36 @@ check("search globs keep ripgrep gitignore semantics and hard skips", () => {
   }
 });
 
+check("search globs honour the VCS / node_modules exclusion switches", () => {
+  const noVcs = searchGlobArgs("", "", { excludeVcs: false, excludeNodeModules: true });
+  if (noVcs.includes("--glob=!.git") || noVcs.includes("--glob=!.svn")) {
+    throw new Error(`VCS skip still present with excludeVcs=0: ${JSON.stringify(noVcs)}`);
+  }
+  if (!noVcs.includes("--glob=!node_modules")) {
+    throw new Error("node_modules skip dropped independently");
+  }
+  const noNode = searchGlobArgs("", "", { excludeVcs: true, excludeNodeModules: false });
+  if (noNode.includes("--glob=!node_modules")) {
+    throw new Error(`node_modules skip still present with excludeNodeModules=0: ${JSON.stringify(noNode)}`);
+  }
+  if (!noNode.includes("--glob=!.git")) throw new Error("VCS skip dropped independently");
+  // An explicit include glob naming a VCS dir is admitted only when the
+  // exclusion is off.
+  const blocked = searchGlobArgs(".git/**", "", { excludeVcs: true });
+  if (!blocked.includes("--glob=!.git")) throw new Error("include glob re-admitted a VCS dir");
+  const allowed = searchGlobArgs(".git/**", "", { excludeVcs: false });
+  if (!allowed.includes("--glob=.git/**")) throw new Error("include glob refused with excludeVcs=0");
+});
+
+check("search path filter honours the VCS / node_modules switches", () => {
+  const noVcs = searchPathFilter("", "", { excludeVcs: false, excludeNodeModules: true });
+  if (!noVcs.allows(".git/config", false)) throw new Error("VCS files still excluded with the switch off");
+  if (noVcs.allows("node_modules/pkg/a.js", false)) throw new Error("node_modules skip dropped independently");
+  const noNode = searchPathFilter("", "", { excludeVcs: true, excludeNodeModules: false });
+  if (noNode.allows(".git/config", false)) throw new Error("VCS skip dropped independently");
+  if (!noNode.allows("node_modules/pkg/a.js", false)) throw new Error("node_modules still excluded with the switch off");
+});
+
 check("search path filter matches directories as ripgrep matches files", () => {
   const excluding = searchPathFilter("", "**/packages/**");
   if (excluding.allows("packages/a/host/log.js", false)) throw new Error("exclude glob admitted a nested file");
@@ -122,7 +152,7 @@ check("git status parser maps an unborn branch to its name", () => {
 const routes = new Map();
 let workspaceRoot = tmpdir();
 const ctx = {
-  connection: { requestRejection: () => undefined },
+  connection: { isTrustedRequest: () => true },
   webServer: {
     register(spec) {
       routes.set(spec.path, spec.handler);
@@ -155,10 +185,9 @@ check("host plugin registers all routes without throwing", () => {
   }
 });
 
-// Host 0.3.0 renamed the connection admission face (requestRejection -> admit
-// + isTrustedRequest) and centralizes the same fence in the webserver. The
-// per-route fence must work with BOTH faces: trust pass -> handler runs,
-// trust fail -> 403 before the handler body.
+// Host 0.3.0 centralizes the connection fence in the webserver (admit +
+// isTrustedRequest). The per-route fence re-checks the trust face:
+// trusted -> handler runs, untrusted -> 403 before the handler body.
 {
   const call030 = (handler, body) =>
     new Promise((resolve, reject) => {
@@ -855,6 +884,96 @@ if (existsSync(rgPath)) {
     }
   });
 
+  /* ---- hidden defaults exposed as uniform switches --------------------- */
+
+  // Fixture: a VCS dir, node_modules, a binary file and a dot-ignore file.
+  const flagsRoot = tempDir("wsr-flags-");
+  mkdirSync(path.join(flagsRoot, ".git"), { recursive: true });
+  mkdirSync(path.join(flagsRoot, "node_modules", "dep"), { recursive: true });
+  writeFileSync(path.join(flagsRoot, ".git", "flagneedle-vcs"), "flagneedle vcs\n");
+  writeFileSync(path.join(flagsRoot, "node_modules", "dep", "flagneedle-dep.js"), "flagneedle dep\n");
+  writeFileSync(path.join(flagsRoot, "visible-flagneedle.txt"), "flagneedle visible\n");
+  writeFileSync(path.join(flagsRoot, "blob.bin"), Buffer.from([0, 1, 2, 0, 102, 108, 97, 103, 110, 101, 101, 100, 108, 101, 0]));
+  writeFileSync(path.join(flagsRoot, ".ignore"), "ignored-dir/\n");
+  mkdirSync(path.join(flagsRoot, "ignored-dir"), { recursive: true });
+  writeFileSync(path.join(flagsRoot, "ignored-dir", "flagneedle-ignored.txt"), "flagneedle ignored\n");
+  workspaceRoot = flagsRoot;
+
+  const flagFrames = (text) =>
+    text.split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+  const contentFlags = (extra = {}) => {
+    const params = new URLSearchParams({ sessionId: "s1", q: "flagneedle", gitignore: "1", ...extra });
+    return call("/workspace-region/res", "GET", `/workspace-region/res/content?${params.toString()}`);
+  };
+  const pathsOf = (text) => flagFrames(text).filter((f) => f.type === "match").map((m) => m.path).sort();
+
+  const defaultContent = await contentFlags();
+  check("content search defaults mirror the old hidden filters", () => {
+    const paths = pathsOf(defaultContent.text);
+    if (!paths.includes("visible-flagneedle.txt")) throw new Error(`visible file missing: ${JSON.stringify(paths)}`);
+    if (paths.some((p) => p.startsWith(".git/"))) throw new Error("VCS dir leaked by default");
+    if (paths.some((p) => p.startsWith("node_modules/"))) throw new Error("node_modules leaked by default");
+    if (paths.includes("blob.bin")) throw new Error("binary file leaked by default");
+    if (paths.some((p) => p.startsWith("ignored-dir/"))) throw new Error("dot-ignored file leaked by default");
+  });
+
+  // `.git` is both a VCS dir and a hidden dir: both switches must be off for
+  // it to appear — the filters are independent, not nested.
+  const relaxedContent = await contentFlags({
+    hidden: "1",
+    excludeVcs: "0",
+    excludeNodeModules: "0",
+    excludeBinary: "0",
+    dotIgnore: "0",
+  });
+  check("content search honours all four file-filter switches when turned off", () => {
+    const paths = pathsOf(relaxedContent.text);
+    for (const expected of [".git/flagneedle-vcs", "node_modules/dep/flagneedle-dep.js", "blob.bin", "ignored-dir/flagneedle-ignored.txt"]) {
+      if (!paths.includes(expected)) throw new Error(`missing ${expected} with its filter off: ${JSON.stringify(paths)}`);
+    }
+  });
+
+  // Name search: VCS + node_modules file names, and a symlink to a directory.
+  mkdirSync(path.join(flagsRoot, "real-dir"), { recursive: true });
+  writeFileSync(path.join(flagsRoot, "real-dir", "linkneedle.txt"), "x\n");
+  try { symlinkSync(path.join(flagsRoot, "real-dir"), path.join(flagsRoot, "link-dir")); } catch { /* symlink may be unavailable */ }
+  const nameFlags = (extra = {}) => {
+    const params = new URLSearchParams({ sessionId: "s1", q: "needle", gitignore: "1", hidden: "0", ...extra });
+    return call("/workspace-region/res", "GET", `/workspace-region/res/names?${params.toString()}`);
+  };
+  const namePaths = (text) => flagFrames(text).flatMap((f) => (f.type === "batch" ? f.matches : [])).map((m) => m.path);
+
+  const nameDefault = await nameFlags({ q: "flagneedle" });
+  check("name search defaults exclude VCS / node_modules / dot-ignored files", () => {
+    const paths = namePaths(nameDefault.text);
+    if (paths.some((p) => p.startsWith(".git/") || p.startsWith("node_modules/") || p.startsWith("ignored-dir/"))) {
+      throw new Error(`a hidden default leaked into name search: ${JSON.stringify(paths)}`);
+    }
+  });
+  const nameRelaxed = await nameFlags({
+    q: "flagneedle",
+    hidden: "1",
+    excludeVcs: "0",
+    excludeNodeModules: "0",
+    dotIgnore: "0",
+  });
+  check("name search honours the VCS / node_modules / dot-ignore switches", () => {
+    const paths = namePaths(nameRelaxed.text);
+    for (const expected of [".git/flagneedle-vcs", "node_modules/dep/flagneedle-dep.js", "ignored-dir/flagneedle-ignored.txt"]) {
+      if (!paths.includes(expected)) throw new Error(`missing ${expected} with its filter off: ${JSON.stringify(paths)}`);
+    }
+  });
+  const symlinkOff = await nameFlags({ q: "linkneedle" });
+  const symlinkOn = await nameFlags({ q: "linkneedle", followSymlinks: "1" });
+  if (existsSync(path.join(flagsRoot, "link-dir"))) {
+    check("name search follows symlinks only when the switch is on", () => {
+      const off = namePaths(symlinkOff.text);
+      const on = namePaths(symlinkOn.text);
+      if (off.includes("link-dir/linkneedle.txt")) throw new Error("symlink followed by default");
+      if (!on.includes("link-dir/linkneedle.txt")) throw new Error(`symlink not followed with the switch on: ${JSON.stringify(on)}`);
+    });
+  }
+
   // Workspace content replace (feedback #5): atomic write, CRLF preservation,
   // regex capture groups, skipPaths for dirty tabs, and bad-regex rejection.
   const replaceRoot = tempDir("wsr-replace-");
@@ -909,6 +1028,25 @@ if (existsSync(rgPath)) {
   });
 } else {
   console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Legacy-cleanup probes: removed routes must stay gone                *
+ * ------------------------------------------------------------------ */
+
+check("removed routes (upload / archive / download) are no longer registered", () => {
+  for (const route of ["/workspace-region/upload", "/workspace-region/archive", "/workspace-region/download"]) {
+    if (routes.has(route)) throw new Error(`route still registered: ${route}`);
+  }
+});
+
+{
+  const rawNoToken = await call("/workspace-region/res", "GET", "/workspace-region/res/raw?sessionId=s1");
+  check("res/raw without a token answers 400 (token is required)", () => {
+    if (rawNoToken.code !== 400) throw new Error(`expected 400, got ${rawNoToken.code}`);
+    const payload = JSON.parse(rawNoToken.text);
+    if (payload.ok !== false || payload.error?.code !== "bad-request") throw new Error(rawNoToken.text);
+  });
 }
 
 /* ------------------------------------------------------------------ *

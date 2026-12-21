@@ -67,21 +67,6 @@ export function assertSingleSegmentName(name) {
   assertSegmentShape(name)
 }
 
-/** A workspace-relative name with optional `/` separators (folder uploads). */
-export function assertRelativeName(name) {
-  if (typeof name !== 'string' || name === '') throw new FsError('bad-request', 'name is required')
-  const normalized = name.replace(/\\/g, '/')
-  if (normalized.startsWith('/') || isAbsolute(normalized)) {
-    throw new FsError('bad-request', 'name must be relative')
-  }
-  for (const segment of normalized.split('/')) {
-    if (segment === '' || segment === '.' || segment === '..') {
-      throw new FsError('bad-request', `name contains an illegal path segment: "${segment}"`)
-    }
-    assertSegmentShape(segment)
-  }
-}
-
 /** Whether the text carries CRLF line endings (fs/save and fs/replace share). */
 export function crlfOf(text) {
   return text.includes('\r\n')
@@ -90,20 +75,6 @@ export function crlfOf(text) {
 /** Restore CRLF endings to LF text when the source file used them. */
 export function restoreCrlf(text, crlf) {
   return crlf ? text.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : text
-}
-
-/** `name (2).ext`, `name (3).ext`, … until the target is free. */
-export async function uniqueName(target) {
-  const dir = dirname(target)
-  const base = basename(target)
-  const dot = base.lastIndexOf('.')
-  const stem = dot > 0 ? base.slice(0, dot) : base
-  const ext = dot > 0 ? base.slice(dot) : ''
-  for (let attempt = 2; attempt < 1000; attempt += 1) {
-    const candidate = join(dir, `${stem} (${String(attempt)})${ext}`)
-    if (!(await pathExists(candidate))) return candidate
-  }
-  return join(dir, `${stem}-${Date.now()}${ext}`)
 }
 
 export async function pathExists(target) {

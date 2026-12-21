@@ -4,8 +4,6 @@
  * the one FsError-to-JSON catch shape all handlers converge on.
  */
 export const MAX_BODY_BYTES = 8 * 1024 * 1024
-// Upload cap (B3 item 13): one file's largest accepted size.
-export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
 /** A wire error: `{ ok:false, error:{ code, message } }` with an HTTP status. */
 export class FsError extends Error {

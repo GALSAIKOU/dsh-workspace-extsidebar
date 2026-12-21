@@ -313,4 +313,4 @@ Write-Host '安装完成。下一步：'
 Write-Host ("  1) 启动 DSH Desktop（托盘确认 profile 为 `"$ProfileName`"）。")
 Write-Host '  2) 刷新 Web 页面；打开任意工作区，会话区域右侧应出现第四栏。'
 Write-Host '  3) 设置 -> 插件 中应同时看到 dsh-client-ui-layout-4col 与 dsh-workspace-extsidebar。'
-Write-Host '  4) 改动 / Git 页需要系统 git；打包下载需要系统 tar（Windows 10 1803+ 自带）。'
+Write-Host '  4) 改动 / Git 页需要系统 git。'

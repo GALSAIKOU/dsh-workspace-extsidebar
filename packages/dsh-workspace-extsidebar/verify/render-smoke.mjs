@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, FindBar, WsrGearIcon }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, findQueryFromSelection, selectedTextInPane, findInputTextInPane, textareaOffsetOf, FindBar, WsrGearIcon, normalizeSearchPrefs, DEFAULT_SEARCH_PREFS }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -877,6 +877,284 @@ try {
   console.log(`FAIL  configurable shortcuts :: ${error && error.message}`);
 }
 
+// Selection → search prefill: Ctrl+F / Ctrl+Shift+F with text selected in the
+// file content area seed the find bar / workspace search box with that text
+// (VSCode-style). Drives the real column keydown handler with a stubbed DOM
+// selection and a temporary window event registry (the harness's global
+// addEventListener is a no-op otherwise).
+let selectionPrefillOk = false;
+await (async () => {
+  const savedAdd = globalThis.window.addEventListener;
+  const savedRemove = globalThis.window.removeEventListener;
+  const savedDispatch = globalThis.window.dispatchEvent;
+  const savedSelection = globalThis.window.getSelection;
+  const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, "document");
+  const savedDocument = globalThis.document;
+  const hadCustomEvent = typeof globalThis.CustomEvent === "function";
+  const listeners = new Map();
+  try {
+    const norm = (raw, expected) => {
+      const got = internals.findQueryFromSelection(raw);
+      if (got !== expected) {
+        throw new Error(
+          `findQueryFromSelection(${JSON.stringify(raw)}) = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`,
+        );
+      }
+    };
+    norm("  const a = 1;\n  const b = 2;  ", "const a = 1; const b = 2;");
+    norm("   \n\t ", "");
+    norm(123, "");
+    norm("x".repeat(1001), "");
+
+    globalThis.window.addEventListener = (name, fn) => {
+      if (!listeners.has(name)) listeners.set(name, []);
+      listeners.get(name).push(fn);
+    };
+    globalThis.window.removeEventListener = (name, fn) => {
+      const list = listeners.get(name);
+      if (list === undefined) return;
+      const at = list.indexOf(fn);
+      if (at !== -1) list.splice(at, 1);
+    };
+    globalThis.window.dispatchEvent = (event) => {
+      for (const fn of listeners.get(event.type) || []) fn(event);
+    };
+    if (!hadCustomEvent) {
+      globalThis.CustomEvent = class CustomEvent {
+        constructor(type, init) {
+          this.type = type;
+          this.detail = init && init.detail;
+        }
+      };
+    }
+
+    const textNode = { nodeType: 3 };
+    const paneEl = {
+      tagName: "DIV",
+      getAttribute: (name) => (name === "data-pane-index" ? "0" : null),
+      contains: (node) => node === textNode || node === paneEl,
+    };
+    const target = { closest: (selector) => (selector === "[data-pane-index]" ? paneEl : null) };
+    const selectionState = { text: "  line 2 of a.txt\n  line 3  ", ancestor: textNode };
+    globalThis.document = { activeElement: null };
+    globalThis.window.getSelection = () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => selectionState.text,
+      getRangeAt: () => ({ commonAncestorContainer: selectionState.ancestor }),
+    });
+    const key = (extra) => ({
+      code: "KeyF",
+      key: "f",
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      target: target,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.stopped = true;
+      },
+      ...extra,
+    });
+    const mountPanel = async () => {
+      hostElements();
+      await flushAsync();
+      const panel = hostElements().find((el) => el.props && typeof el.props.onKeyDownCapture === "function");
+      if (panel === undefined) throw new Error("the column root keydown handler was not rendered");
+      return panel.props.onKeyDownCapture;
+    };
+    const inputValue = (className) => {
+      const input = hostElements().find(
+        (el) => el.type === "input" && el.props && el.props.className === className,
+      );
+      return input === undefined ? undefined : input.props.value;
+    };
+
+    // (1) Ctrl+F in a plain-text preview with text selected inside the pane.
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    let handler = await mountPanel();
+    const findEvent = key({});
+    handler(findEvent);
+    if (findEvent.defaultPrevented !== true || findEvent.stopped !== true) {
+      throw new Error("Ctrl+F was not consumed by the column");
+    }
+    renderWithProps(ROOT_PROPS);
+    const findValue = inputValue("wsr-findInput");
+    if (findValue !== "line 2 of a.txt line 3") {
+      throw new Error(`Ctrl+F find bar query = ${JSON.stringify(findValue)}, expected the collapsed selection`);
+    }
+
+    // Without a selection the bar opens empty (no stale prefill).
+    selectionState.text = "";
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    handler = await mountPanel();
+    handler(key({}));
+    renderWithProps(ROOT_PROPS);
+    const emptyValue = inputValue("wsr-findInput");
+    if (emptyValue !== "") {
+      throw new Error(`Ctrl+F without a selection prefilled ${JSON.stringify(emptyValue)}`);
+    }
+
+    // (2) Ctrl+Shift+F: workspace search box takes the selection, and a
+    // name-mode toolbar flips to content mode for it.
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    const prefsNow = internals.prefsSource.getSnapshot();
+    internals.prefsSource.set({ ...prefsNow, search: { ...prefsNow.search, mode: "name" } });
+    selectionState.text = "  line 2 of a.txt\n  line 3  ";
+    handler = await mountPanel();
+    const searchEvent = key({ shiftKey: true });
+    handler(searchEvent);
+    if (searchEvent.defaultPrevented !== true || searchEvent.stopped !== true) {
+      throw new Error("Ctrl+Shift+F was not consumed by the column");
+    }
+    // The harness runs every useEffect on each render (no dependency check),
+    // so FileTabBody's "reset the search box on workspace switch" effect wipes
+    // its local query state on the NEXT render. Assert the seeded state itself
+    // (the FileTabBody query hook) plus the mode flip instead of a re-render.
+    const seeded = [...hookStore.entries()].some(
+      ([key, value]) => key.includes("FileTabBody::h") && value === "line 2 of a.txt line 3",
+    );
+    if (!seeded) {
+      throw new Error("Ctrl+Shift+F did not seed the workspace search query state with the selection");
+    }
+    const afterPrefs = internals.prefsSource.getSnapshot();
+    if (afterPrefs.search.mode !== "content") {
+      throw new Error(`Ctrl+Shift+F selection search left the mode at ${JSON.stringify(afterPrefs.search.mode)}`);
+    }
+
+    // The textarea field path (edit mode) reads selectionStart/End, not the
+    // document selection; a field outside the pane is ignored.
+    const area = {
+      tagName: "TEXTAREA",
+      selectionStart: 1,
+      selectionEnd: 5,
+      value: "xSELy",
+      closest: (selector) => (selector === "[data-pane-index]" ? fieldPane : null),
+    };
+    const fieldPane = { contains: (node) => node === area };
+    globalThis.document = { activeElement: area };
+    globalThis.window.getSelection = () => null;
+    if (internals.selectedTextInPane(fieldPane, area) !== "SELy") {
+      throw new Error("textarea selection was not read from selectionStart/End");
+    }
+    if (internals.selectedTextInPane({ contains: () => false }, area) !== "") {
+      throw new Error("an out-of-pane field selection leaked through");
+    }
+
+    // A global shortcut can be retargeted to <body> while the editor still
+    // owns focus (observed in the Desktop host). The fallback through
+    // document.activeElement must still find the pane and seed the query.
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    const activeHandler = await mountPanel();
+    const activeEvent = key({ shiftKey: true, target: { closest: () => null } });
+    activeHandler(activeEvent);
+    const seededFromActive = [...hookStore.entries()].some(
+      ([key, value]) => key.includes("FileTabBody::h") && value === "SELy",
+    );
+    if (!seededFromActive) {
+      throw new Error("Ctrl+Shift+F with a body target did not seed from the focused editor selection");
+    }
+
+    // (3) Ctrl+F first: focus sits in the in-file find box (its query holds
+    // the selection) and the browser has dropped the document selection by
+    // the time Ctrl+Shift+F follows. The find box itself must seed the
+    // workspace search — while content selection still ignores plain inputs.
+    base(undefined, { instances: [file("a.txt")], active: activeFile("a.txt") });
+    const prefs3 = internals.prefsSource.getSnapshot();
+    internals.prefsSource.set({ ...prefs3, search: { ...prefs3.search, mode: "name" } });
+    const findInput = {
+      tagName: "INPUT",
+      type: "search",
+      className: "wsr-findInput",
+      value: "  const a = 1;\n  const b = 2; ",
+      selectionStart: 16,
+      selectionEnd: 16,
+    };
+    const replaceInput = {
+      tagName: "INPUT",
+      type: "text",
+      className: "wsr-replaceInput",
+      value: "replacement",
+      selectionStart: 0,
+      selectionEnd: 0,
+    };
+    const findPane = {
+      tagName: "DIV",
+      getAttribute: (name) => (name === "data-pane-index" ? "0" : null),
+      contains: (node) => node === findInput || node === replaceInput || node === findPane,
+    };
+    const findTarget = { closest: (selector) => (selector === "[data-pane-index]" ? findPane : null) };
+    globalThis.document = { activeElement: findInput };
+    globalThis.window.getSelection = () => ({
+      isCollapsed: true,
+      rangeCount: 1,
+      toString: () => "",
+      getRangeAt: () => ({ commonAncestorContainer: findPane }),
+    });
+    if (internals.selectedTextInPane(findPane, findInput) !== "") {
+      throw new Error("a find-box input was treated as selected content");
+    }
+    if (internals.findInputTextInPane(findPane, replaceInput) !== "") {
+      throw new Error("a replace-box input leaked into the workspace search seed");
+    }
+    const handlerAfterCtrlF = await mountPanel();
+    const followEvent = key({ shiftKey: true, target: findTarget });
+    handlerAfterCtrlF(followEvent);
+    if (followEvent.defaultPrevented !== true || followEvent.stopped !== true) {
+      throw new Error("Ctrl+Shift+F after Ctrl+F was not consumed by the column");
+    }
+    const seededFromFind = [...hookStore.entries()].some(
+      ([key, value]) => key.includes("FileTabBody::h") && value === "const a = 1; const b = 2;",
+    );
+    if (!seededFromFind) {
+      throw new Error("Ctrl+Shift+F after Ctrl+F did not seed the workspace search from the find box");
+    }
+    if (internals.prefsSource.getSnapshot().search.mode !== "content") {
+      throw new Error("Ctrl+Shift+F after Ctrl+F left the search mode at name");
+    }
+    selectionPrefillOk = true;
+    console.log("PASS  Ctrl+F / Ctrl+Shift+F prefill the query from the selected content text");
+  } catch (error) {
+    console.log(`FAIL  selection search prefill :: ${error && error.message}`);
+  } finally {
+    globalThis.window.addEventListener = savedAdd;
+    globalThis.window.removeEventListener = savedRemove;
+    globalThis.window.dispatchEvent = savedDispatch;
+    globalThis.window.getSelection = savedSelection;
+    if (hadDocument) globalThis.document = savedDocument;
+    else delete globalThis.document;
+  }
+})();
+
+// CRLF editor: the textarea exposes LF-only values, so a finder offset in the
+// raw draft must be converted before setSelectionRange or the blue highlight
+// lands one character later per preceding line.
+let crlfFindOk = false;
+try {
+  const raw = "a\r\nb\r\nimport x\r\n";
+  const matches = internals.findTextMatches(raw, "import", { matchCase: false, useRegex: false });
+  if (matches.length !== 1) throw new Error("the CRLF fixture should have one match");
+  const [start, end] = [matches[0].at, matches[0].at + matches[0].len];
+  const mapped = [internals.textareaOffsetOf(raw, start), internals.textareaOffsetOf(raw, end)];
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (normalized.slice(mapped[0], mapped[1]) !== "import") {
+    throw new Error(`CRLF selection mapped to ${JSON.stringify(normalized.slice(mapped[0], mapped[1]))}`);
+  }
+  // LF files and lone CRs are unchanged; offsets outside the text stay sane.
+  if (internals.textareaOffsetOf("a\nb", 2) !== 2) throw new Error("an LF offset was rewritten");
+  if (internals.textareaOffsetOf("a\rb", 2) !== 1) throw new Error("a lone CR was not mapped");
+  if (internals.textareaOffsetOf(raw, -1) !== 0) throw new Error("a negative offset was not clamped");
+  crlfFindOk = true;
+  console.log("PASS  find jumps map CRLF draft offsets to textarea offsets");
+} catch (error) {
+  console.log(`FAIL  CRLF find jump :: ${error && error.message}`);
+}
+
 let highlightOk = false;
 try {
   // "前" is 3 UTF-8 bytes; ripgrep offsets are bytes, so [3,9) must select
@@ -1008,6 +1286,99 @@ await (async () => {
     console.log("PASS  name search appends directory batches to completion");
   } catch (error) {
     console.log(`FAIL  name search run :: ${error && error.message}`);
+  }
+})();
+
+let filterFlagsOk = false;
+await (async () => {
+  try {
+    // Defaults must mirror the behaviour users already had: every hidden
+    // filter is ON, so the checkbox reads checked out of the box. Unchecking
+    // writes false; a missing/legacy pref also normalizes to ON.
+    const defaults = internals.normalizeSearchPrefs({});
+    for (const key of ["excludeVcsDirs", "excludeNodeModules", "excludeBinary", "noFollowSymlinks", "respectDotIgnore"]) {
+      if (defaults[key] !== true) throw new Error(`${key} default is not true`);
+    }
+    const relaxed = internals.normalizeSearchPrefs({
+      excludeVcsDirs: false,
+      excludeNodeModules: false,
+      excludeBinary: false,
+      noFollowSymlinks: false,
+      respectDotIgnore: false,
+    });
+    for (const key of ["excludeVcsDirs", "excludeNodeModules", "excludeBinary", "noFollowSymlinks", "respectDotIgnore"]) {
+      if (relaxed[key] !== false) throw new Error(`${key} did not normalize false`);
+    }
+
+    // Both request builders must forward the five flags to the host.
+    const captured = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      captured.push(url);
+      return new Response('{"type":"done","total":0,"code":0}\n', {
+        status: 200,
+        headers: { "content-type": "application/x-ndjson" },
+      });
+    };
+    const flags = {
+      caseSensitive: false,
+      wholeWord: false,
+      regex: false,
+      includeHidden: false,
+      respectGitignore: true,
+      include: "",
+      exclude: "",
+      excludeVcsDirs: false,
+      excludeNodeModules: false,
+      excludeBinary: false,
+      noFollowSymlinks: false,
+      respectDotIgnore: false,
+    };
+    try {
+      await internals.runContentSearch({
+        files: {},
+        carrier: "s1",
+        term: "x",
+        requestId: 1,
+        controller: new AbortController(),
+        workspaceId: internals.regionSource.getSnapshot().workspaceId,
+        patchSearch: NOOP,
+        prefs: flags,
+        isCurrent: () => true,
+      });
+      await internals.runNameSearch({
+        carrier: "s1",
+        term: "x",
+        requestId: 1,
+        controller: new AbortController(),
+        workspaceId: internals.regionSource.getSnapshot().workspaceId,
+        patchSearch: NOOP,
+        prefs: flags,
+        isCurrent: () => true,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    if (captured.length !== 2) throw new Error(`expected 2 requests, got ${captured.length}`);
+    const expected = {
+      excludeVcs: "0",
+      excludeNodeModules: "0",
+      excludeBinary: "0",
+      followSymlinks: "1",
+      dotIgnore: "0",
+    };
+    for (const [index, url] of captured.entries()) {
+      const params = new URL(url, "http://localhost").searchParams;
+      for (const [key, value] of Object.entries(expected)) {
+        if (params.get(key) !== value) {
+          throw new Error(`request ${index} ${key}=${params.get(key)} (expected ${value})`);
+        }
+      }
+    }
+    filterFlagsOk = true;
+    console.log("PASS  filter switches default on and forward to both search modes");
+  } catch (error) {
+    console.log(`FAIL  filter switches :: ${error && error.message}`);
   }
 })();
 
@@ -1215,7 +1586,6 @@ try {
   const NS_VALUE = "workspaceRegion";
   const shapes = [
     { name: "runtime shape (options.locale)", entries: [{ options: { locale: NS_VALUE } }], expectBroken: false },
-    { name: "legacy shape (top-level locale)", entries: [{ locale: NS_VALUE }], expectBroken: false },
     { name: "no locale exposed", entries: [{}], expectBroken: false },
     { name: "empty seat", entries: [], expectBroken: true },
     { name: "foreign occupant", entries: [{ options: { locale: "other-plugin" } }], expectBroken: true },
@@ -2447,7 +2817,7 @@ try {
   if (afterDrop.panes.includes("tree")) throw new Error("dropIntoPane put tree into a pane");
   const migrated = internals.normalizeTabs({ ...withTree, panes: ["tree", "file:b.ts"] });
   if (migrated.panes.includes("tree") || migrated.panes.length !== 1 || migrated.panes[0] !== "file:b.ts") {
-    throw new Error(`normalizeTabs did not strip legacy tree pane: ${JSON.stringify(migrated.panes)}`);
+    throw new Error(`normalizeTabs did not strip tree pane: ${JSON.stringify(migrated.panes)}`);
   }
   // Rendering split + layout:"stacked" + active:"tree" shows full-width tree (no SplitPanes, no locked width).
   base(undefined, {
@@ -2593,6 +2963,55 @@ try {
   const autoSaveJson = JSON.stringify(internals.AutoSaveBar({ t: (k) => k }));
   if (autoSaveJson.includes("退出编辑") || autoSaveJson.includes("leave the editor")) {
     throw new Error("AutoSaveBar hint still says Ctrl+S leaves editor");
+  }
+  // Ctrl+F with the bar already open must re-focus/select its input: autoFocus
+  // only fires on mount, so the focusTick prop drives an already-mounted bar.
+  // Simulate that: render the bar, attach a stub input through its real ref,
+  // then render again with the tick bumped (and once more unchanged).
+  hookIndex = 0;
+  hookPath = "findbar-focus";
+  const focusProps = {
+    t: (k) => k,
+    value: "needle",
+    onChange: NOOP,
+    count: 1,
+    index: 0,
+    onClose: NOOP,
+    canReplace: false,
+  };
+  const findInputEl = (node) => {
+    if (node === null || typeof node !== "object") return null;
+    if (node.props && node.props.className === "wsr-findInput") return node;
+    const kids = node.props && node.props.children;
+    for (const child of Array.isArray(kids) ? kids : [kids]) {
+      const found = findInputEl(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const barBeforeFocus = internals.FindBar({ ...focusProps, focusTick: 0 });
+  const inputEl = findInputEl(barBeforeFocus);
+  if (inputEl === null || !inputEl.props.ref) {
+    throw new Error("FindBar input is not ref-attached");
+  }
+  const focusCalls = { focus: 0, select: 0 };
+  inputEl.props.ref.current = {
+    focus() {
+      focusCalls.focus += 1;
+    },
+    select() {
+      focusCalls.select += 1;
+    },
+  };
+  hookIndex = 0;
+  internals.FindBar({ ...focusProps, focusTick: 1 });
+  if (focusCalls.focus !== 1 || focusCalls.select !== 1) {
+    throw new Error(`focusTick did not focus/select the open find input (${JSON.stringify(focusCalls)})`);
+  }
+  hookIndex = 0;
+  internals.FindBar({ ...focusProps, focusTick: 1 });
+  if (focusCalls.focus !== 1 || focusCalls.select !== 1) {
+    throw new Error(`an unchanged focusTick re-focused the find input (${JSON.stringify(focusCalls)})`);
   }
   findReplaceOk = true;
   console.log("PASS  in-file finder supports case/regex/replace and edit-only replace row");
@@ -2873,6 +3292,8 @@ const total =
   (concededNullOk ? 1 : 0) +
   (boundaryRecoverOk ? 1 : 0) +
   (shortcutOk ? 1 : 0) +
+  (selectionPrefillOk ? 1 : 0) +
+  (crlfFindOk ? 1 : 0) +
   (highlightOk ? 1 : 0) +
   (contentStreamOk ? 1 : 0) +
   (contentRunOk ? 1 : 0) +
@@ -2897,6 +3318,6 @@ const total =
   (gutterScrollOk ? 1 : 0) +
   (desktopRevealOk ? 1 : 0) +
   (htmlAutoEditOk ? 1 : 0);
-const expected = scenarios.length + 38;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
+const expected = scenarios.length + 40;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);

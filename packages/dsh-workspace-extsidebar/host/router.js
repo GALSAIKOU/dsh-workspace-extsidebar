@@ -1,13 +1,12 @@
 /**
- * Registration plumbing: the dual-generation connection fence, the guarded
- * route wrapper, and the defensive effect registration. `index.js` wires the
- * route table; everything here is handler-agnostic.
+ * Registration plumbing: the connection fence, the guarded route wrapper, and
+ * the defensive effect registration. `index.js` wires the route table;
+ * everything here is handler-agnostic.
  */
 import { logPluginError } from './log.js'
 
 /**
- * The Connection trust fence. Host 0.3.0 renamed the admission face
- * (requestRejection -> admit) and moved the same fence into the webserver's
+ * The Connection trust fence. Host 0.3.0 moved the fence into the webserver's
  * authorize step, so every request already passed trust + authentication
  * before it reaches a plugin handler. Keep a per-route re-check as defense in
  * depth: the trust fence alone (admit() would resolve the
@@ -17,9 +16,6 @@ import { logPluginError } from './log.js'
 export function buildConnectionFence(ctx) {
   return (req) => {
     try {
-      if (typeof ctx.connection?.requestRejection === 'function') {
-        return ctx.connection.requestRejection(req) === undefined
-      }
       return ctx.connection?.isTrustedRequest?.(req) === true
     } catch (error) {
       logPluginError('connection-fence', error)

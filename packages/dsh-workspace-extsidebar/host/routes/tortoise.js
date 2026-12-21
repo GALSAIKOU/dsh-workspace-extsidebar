@@ -9,7 +9,7 @@
 import { spawn } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { gitRun, svnInfoHuman, svnRun } from './git.js'
+import { gitRun, svnRun } from './git.js'
 import { externalTargetOf } from './res.js'
 import { containedPath, pathExists, workspaceRootOf } from '../workspace.js'
 import { FsError, readJsonBody, respondError, writeJson } from '../wire.js'
@@ -149,13 +149,7 @@ async function findTortoise(tool) {
 /** The SVN working-copy root at/above `dir`, or an empty string. */
 async function svnRootOf(dir) {
   try {
-    const root = (await svnRun(dir, ['info', '--show-item', 'wc-root'])).trim()
-    if (root !== '') return root
-  } catch (_oldSvn) {
-    /* `--show-item` needs SVN 1.9+; fall through to the human output */
-  }
-  try {
-    return await svnInfoHuman(dir, [/^Working Copy Root Path:\s*(.+)$/m])
+    return (await svnRun(dir, ['info', '--show-item', 'wc-root'])).trim()
   } catch (_noSvn) {
     return ''
   }

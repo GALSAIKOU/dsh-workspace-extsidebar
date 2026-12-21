@@ -57,10 +57,21 @@ export async function handleContentSearch(req, res, ctx, url) {
     // to stop honoring VCS ignore files. (The previous ternary passed
     // --no-ignore-vcs on BOTH branches, so .gitignore was never honored.)
     ...(url.searchParams.get('gitignore') === '1' ? [] : ['--no-ignore-vcs']),
+    // Hidden defaults are now explicit switches. All default to the previous
+    // behaviour: VCS / node_modules hard-skipped, binary files skipped,
+    // symlinks not followed, .ignore / .rgignore respected. `--no-ignore-dot`
+    // ripgrep's dot-ignore files (.ignore, .rgignore) independently of
+    // `--no-ignore-vcs`, which only covers VCS ignore files.
+    ...(url.searchParams.get('dotIgnore') === '0' ? ['--no-ignore-dot'] : []),
+    ...(url.searchParams.get('followSymlinks') === '1' ? ['--follow'] : []),
+    ...(url.searchParams.get('excludeBinary') === '0' ? ['--text'] : []),
     // NO --max-count / --max-filesize: those caps silently truncated a "find
     // all" search (2000 hits per file, 4 MiB per file). Completion is the
-    // contract; ripgrep still skips binary files on its own.
-    ...searchGlobArgs(url.searchParams.get('include'), url.searchParams.get('exclude')),
+    // contract; ripgrep still skips binary files unless --text is opted in.
+    ...searchGlobArgs(url.searchParams.get('include'), url.searchParams.get('exclude'), {
+      excludeVcs: url.searchParams.get('excludeVcs') !== '0',
+      excludeNodeModules: url.searchParams.get('excludeNodeModules') !== '0',
+    }),
   ]
   // `--word-regexp` is its own flag; ripgrep has no negated form, so it is
   // present or absent rather than always passed.

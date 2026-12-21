@@ -26,7 +26,9 @@ function shapeGlob(text) {
  * exclude line becomes negative. Lines naming a VCS directory are refused
  * as include globs. At most SEARCH_MAX_GLOBS rules are kept.
  */
-export function searchGlobRules(include, exclude) {
+export function searchGlobRules(include, exclude, options) {
+  const opts = options !== null && typeof options === 'object' ? options : {}
+  const excludeVcs = opts.excludeVcs !== false
   const rules = []
   const push = (glob, negate) => {
     const text = glob.trim()
@@ -37,8 +39,9 @@ export function searchGlobRules(include, exclude) {
     const text = line.trim()
     if (text === '') continue
     // Discovery for a content search still boots the VCS filters: an include
-    // glob must never re-admit one of them.
-    if (SEARCH_SKIP_DIR_SET.has(text.replace(/^!/, '').replace(/\/.*$/, ''))) continue
+    // glob must never re-admit one of them — unless the user switched the VCS
+    // exclusion off, in which case an explicit include glob is welcome.
+    if (excludeVcs && SEARCH_SKIP_DIR_SET.has(text.replace(/^!/, '').replace(/\/.*$/, ''))) continue
     if (text.startsWith('!')) push(text.slice(1), true)
     else push(text, false)
   }
@@ -56,15 +59,20 @@ export function searchGlobRules(include, exclude) {
  * and the hard skip list is always applied last so VCS metadata and
  * node_modules can never re-enter.
  */
-export function searchGlobArgs(include, exclude) {
-  const args = searchGlobRules(include, exclude).map((rule) => `--glob=${rule.negate ? '!' : ''}${rule.glob}`)
+export function searchGlobArgs(include, exclude, options) {
+  const opts = options !== null && typeof options === 'object' ? options : {}
+  const excludeVcs = opts.excludeVcs !== false
+  const excludeNodeModules = opts.excludeNodeModules !== false
+  const args = searchGlobRules(include, exclude, opts).map((rule) => `--glob=${rule.negate ? '!' : ''}${rule.glob}`)
   // The hard skip list is appended LAST and as plain negations, so it always
   // wins over any include glob the user typed. (A later positive glob would
   // otherwise re-include a skipped tree, which is what let node_modules back
-  // into the results.)
-  for (const name of SEARCH_SKIP_DIRS) args.push(`--glob=!${name}`)
-  // The same protection for the one dependency tree every JS project has.
-  args.push('--glob=!node_modules')
+  // into the results.) Each entry is now a user switch: the default keeps the
+  // historical behaviour, opting out drops that negation from the list.
+  if (excludeVcs) {
+    for (const name of SEARCH_SKIP_DIRS) args.push(`--glob=!${name}`)
+  }
+  if (excludeNodeModules) args.push('--glob=!node_modules')
   return args
 }
 
@@ -187,13 +195,19 @@ function compileGlob(pattern) {
  * the name search are filtered by ripgrep through searchGlobArgs; this exists
  * for directories (and for the directory walk's pruning).
  */
-export function searchPathFilter(include, exclude) {
-  const rules = searchGlobRules(include, exclude).map((rule) => ({
+export function searchPathFilter(include, exclude, options) {
+  const opts = options !== null && typeof options === 'object' ? options : {}
+  const excludeVcs = opts.excludeVcs !== false
+  const excludeNodeModules = opts.excludeNodeModules !== false
+  const rules = searchGlobRules(include, exclude, opts).map((rule) => ({
     ...compileGlob(rule.glob),
     negate: rule.negate,
   }))
   const hasPositive = rules.some((rule) => !rule.negate)
-  const hardSkip = new Set(SEARCH_HARD_SKIP_NAMES)
+  const hardSkip = new Set([
+    ...(excludeVcs ? SEARCH_SKIP_DIRS : []),
+    ...(excludeNodeModules ? ['node_modules'] : []),
+  ])
   const hardSkipped = (target) => target.split('/').some((part) => hardSkip.has(part))
   const matches = (rule, target, isDir) => {
     if (rule.dirOnly && !isDir) return false

@@ -13,7 +13,7 @@
  * only stop condition is the client disappearing (response closed).
  */
 import { spawn } from 'node:child_process'
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { SEARCH_SKIP_DIR_SET, SEARCH_SKIP_DIRS, searchGlobArgs, searchPathFilter } from '../search-globs.js'
 import { resolveRipgrep } from '../ripgrep.js'
@@ -72,10 +72,12 @@ function spawnRgList(executable, root, options, onPath, control) {
       '--path-separator=/',
       ...(options.hidden ? ['--hidden'] : []),
       ...(options.ignore ? [] : ['--no-ignore']),
-      // VCS metadata is never part of a workspace search, even with
-      // `--hidden --no-ignore` (the pruning pass uses both). The visible
-      // pass swaps in the caller's searchGlobArgs, which end with the same
-      // hard skip list (plus node_modules).
+      ...(options.follow ? ['--follow'] : []),
+      ...(options.dotIgnore === false ? ['--no-ignore-dot'] : []),
+      // VCS metadata is skipped by default, even with `--hidden --no-ignore`
+      // (the pruning pass uses both). The caller can opt out through the
+      // excludeVcs / excludeNodeModules switches; the visible pass feeds the
+      // resulting searchGlobArgs in, the pruning pass builds its own list.
       ...(options.globArgs ?? SEARCH_SKIP_DIRS.map((name) => `--glob=!${name}`)),
     ]
     let child
@@ -159,12 +161,21 @@ export async function handleNameSearch(req, res, ctx, url) {
   }
   const includeHidden = url.searchParams.get('hidden') === '1'
   const respectGitignore = url.searchParams.get('gitignore') === '1'
+  // Hidden defaults exposed as switches. Every absent param keeps the
+  // historical behaviour: VCS + node_modules skipped, symlinks not followed,
+  // dot-ignore files respected. Binary content plays no role in NAME search
+  // (only file names are listed), so that switch is accepted but inert here.
+  const excludeVcs = url.searchParams.get('excludeVcs') !== '0'
+  const excludeNodeModules = url.searchParams.get('excludeNodeModules') !== '0'
+  const followSymlinks = url.searchParams.get('followSymlinks') === '1'
+  const respectDotIgnore = url.searchParams.get('dotIgnore') !== '0'
+  const hardSkipOptions = { excludeVcs, excludeNodeModules }
   // The same include / exclude globs the content search forwards to ripgrep.
   // Files are filtered by ripgrep itself; the directory entries this route
   // adds on its own are filtered by the path-level twin of those rules.
   const include = url.searchParams.get('include') ?? ''
   const exclude = url.searchParams.get('exclude') ?? ''
-  const pathFilter = searchPathFilter(include, exclude)
+  const pathFilter = searchPathFilter(include, exclude, hardSkipOptions)
   let root
   try {
     root = await workspaceRootOf(ctx, sessionId)
@@ -303,7 +314,13 @@ export async function handleNameSearch(req, res, ctx, url) {
     ? spawnRgList(
         executable,
         root,
-        { hidden: true, ignore: false },
+        {
+          hidden: true,
+          ignore: false,
+          globArgs: searchGlobArgs('', '', hardSkipOptions),
+          follow: followSymlinks,
+          dotIgnore: respectDotIgnore,
+        },
         (target) => addPathAncestors(target, allAncestors),
         control,
       ).catch(() => ({ code: -1, stderr: '' }))
@@ -314,7 +331,13 @@ export async function handleNameSearch(req, res, ctx, url) {
     visibleResult = await spawnRgList(
       executable,
       root,
-      { hidden: includeHidden, ignore: respectGitignore, globArgs: searchGlobArgs(include, exclude) },
+      {
+        hidden: includeHidden,
+        ignore: respectGitignore,
+        globArgs: searchGlobArgs(include, exclude, hardSkipOptions),
+        follow: followSymlinks,
+        dotIgnore: respectDotIgnore,
+      },
       onVisibleFile,
       control,
     )
@@ -344,13 +367,25 @@ export async function handleNameSearch(req, res, ctx, url) {
     }
   }
   const rootAbs = resolve(root)
+  // Symlink following is opt-in. If allowed, resolve each followed link's
+  // realpath and keep a visited set so a link cycle cannot spin the walk
+  // forever (ripgrep does the same internally for its own file listing).
+  const followedRealpaths = new Set()
+  if (followSymlinks) {
+    try {
+      followedRealpaths.add(await realpath(rootAbs))
+    } catch {
+      /* root already passed stat; a failed realpath just means no seed */
+    }
+  }
   const queue = ['']
   for (let head = 0; head < queue.length; head += 1) {
     if (control.stopped()) return
     const rel = queue[head]
+    const dirAbs = rel === '' ? rootAbs : join(rootAbs, ...rel.split('/'))
     let entries
     try {
-      entries = await readdir(rel === '' ? rootAbs : join(rootAbs, ...rel.split('/')), { withFileTypes: true })
+      entries = await readdir(dirAbs, { withFileTypes: true })
     } catch {
       // An unreadable directory contributes no entries; the rest of the
       // workspace still searches (permission holes are not fatal).
@@ -359,14 +394,33 @@ export async function handleNameSearch(req, res, ctx, url) {
     entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
     for (const entry of entries) {
       if (control.stopped()) return
-      if (!entry.isDirectory()) continue
       const name = entry.name
+      let isDir = entry.isDirectory()
+      if (!isDir && followSymlinks && entry.isSymbolicLink()) {
+        const childAbs = join(dirAbs, name)
+        try {
+          isDir = (await stat(childAbs)).isDirectory()
+        } catch {
+          isDir = false
+        }
+        if (isDir) {
+          try {
+            const rp = await realpath(childAbs)
+            if (followedRealpaths.has(rp)) isDir = false
+            else followedRealpaths.add(rp)
+          } catch {
+            isDir = false
+          }
+        }
+      }
+      if (!isDir) continue
       if (!includeHidden && name.startsWith('.')) continue
-      if (SEARCH_SKIP_DIR_SET.has(name)) continue
+      if (excludeVcs && SEARCH_SKIP_DIR_SET.has(name)) continue
       const child = rel === '' ? name : `${rel}/${name}`
       if (ignoredOnly.has(child)) continue
       // Hard-skipped names (VCS dirs, node_modules) and directories an
-      // exclude glob names are never descended into.
+      // exclude glob names are never descended into; the hard-skip set is
+      // now built from the two switches (see searchPathFilter).
       if (pathFilter.prunesDir(child)) continue
       queue.push(child)
       if (pathFilter.dirVisible(child) && matchesQuery(child)) pushMatch({ path: child, type: 'directory' })

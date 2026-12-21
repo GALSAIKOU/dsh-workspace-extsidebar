@@ -98,11 +98,11 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - 路由：`GET/HEAD /workspace-region/bundle/<name>`，`<name>` 仅
   `markdown.js` / `mermaid.min.js` / `xterm.js` / `addon-fit.js` / `xterm.css`
   白名单；`index.js` 注入 `connection` + `webServer`，
-  fence 兼容宿主两代围栏：0.2.x 用
-`ctx.connection.requestRejection(req) === undefined`；0.3.0 起改用
-`ctx.connection.isTrustedRequest(req) === true`（admit 重命名 + 认证移入
-`connection.authentication` 子服务；宿主 webserver 现已在 authorize 阶段
-集中跑同一围栏，路由级检查保留作纵深防御）。
+  fence 用宿主 0.3.0 的
+`ctx.connection.isTrustedRequest(req) === true`（认证已移入
+`connection.authentication` 子服务；宿主 webserver 在 authorize 阶段
+集中跑同一围栏，路由级检查保留作纵深防御；0.2.x 的
+`requestRejection` 旧面已随旧宿主支持一并移除）。
 - 缓存：响应 `cache-control: no-cache` + ETag（sha1 前 12 位，按 mtime/size 记忆），
   支持 `If-None-Match` → 304。内容类型按扩展名：`.css` → `text/css`，其余 JS。
 - 客户端：`loadChunk(name, read)` 注入 `<script>` 一次并缓存 promise；
@@ -126,7 +126,7 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 
 - 路由：`POST /workspace-region/fs/<method>`，`<method>` ∈ `createFile`/`mkdir`/
   `rename`/`remove`；body `{sessionId, path, name?, content?}`。
-- 围栏：同 chunk 路由（Connection `requestRejection`/0.3.0 `isTrustedRequest`）。
+- 围栏：同 chunk 路由（Connection 0.3.0 `isTrustedRequest`）。
 - **包含检查**：目标经 `resolve` 后必须落在载体会话工作区根内（`relative` 非 `..`
   前缀）；空 `path` = 工作区根（createFile/mkdir 的父目录）。越界 403
   `outside-workspace`。写用 `node:fs` 直写 + 原子 temp/rename。
@@ -136,10 +136,10 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   `not-found`(404) / `fs-error` / `session-unknown`(404) / `unknown-token`(404)。
 - 客户端：`fsApi(method, payload)` 封装；文件页内联创建/重命名 + 删除二次确认。
 - 未做：删除回收站（规划 §5 风险④，可配置）。
-- **拖拽上传（B3 第四阶段）**：`POST /workspace-region/upload?sessionId&dir&name`
-  （exact 路由，body 原始字节）流式写 temp+rename；上限 100 MB（413 `too-large`）。
-  客户端树容器 `onDragOver/onDrop`，用 `XMLHttpRequest` 拿上传进度、可 abort 取消；
-  完成后刷新树。
+- **拖拽上传：已整体移除**（2026-12-21 废弃功能清理，见 `docs/CLEANUP-legacy-compat.md`）。
+  客户端早已没有上传 UI，`/workspace-region/upload` 路由、
+  `assertRelativeName` / `uniqueName` / `MAX_UPLOAD_BYTES` 助手一并删除；
+  100 MB 上限约束随之失效。
 - **多选批量（B3 第三阶段）**：文件树 Ctrl/Cmd+click 多选（`treeSource.selected`，
   行 `data-selected` 高亮）；批量条（已选 N 项 / 打开方式 / 删除 / 清除）；
   批量删除走汇总确认后逐个 `fs/remove`；「打开方式」用
@@ -175,9 +175,9 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - **B4c**：`git/stage` / `git/unstage` / `git/discard` / `git/commit` / `git/pull`
   （`--ff-only`）/ `git/push`（无 force）。客户端确认策略：stage/unstage 无确认；
   discard/commit/pull/push 全部二次确认（居中确认弹窗，标题与动作随操作）。
-- **B4d 打包下载**：`POST /workspace-region/archive?sessionId&name&paths`（exact）；
-  系统 `tar -a -c` 打 zip 到 tempdir 再流式返回并删除；`paths` 逗号分隔（空=根），
-  逐路径包含检查。客户端工具条「打包下载」（选中 → 打包选中；未选中 → 打包整个工作区）。
+- **B4d 打包下载：已整体移除**（见 §3.3 与 `docs/CLEANUP-legacy-compat.md`；
+  2026-12-21 删除 `/workspace-region/archive`、`/workspace-region/download` 路由，
+  `pipeFileToRes` 的 temp 清理参数随之移除，仅 `/raw` 保留）。
 - 未做：blame 的 UI 接入（host `git/blame` 已实现）。
 
 ### 2.8 TortoiseSVN / TortoiseGit 右键指令（vcs 路由）
@@ -270,6 +270,30 @@ AbortController，卸载时取消。
   两者**不共享按钮、不互相驱动**。`viewerExtras` 恒为 `{}`，查看器不再接收任何
   工具条折叠相关 prop。历史坑：曾让查看器头行复用工具条折叠开关（`toggleFileBar`），
   造成"收起搜索栏"和"文件内查找"互斥，已彻底移除。
+- **选区预填（2026-12-21）**：列根 `onColumnKeyDown`（capture）匹配快捷键后，用
+  `selectedTextInPane(paneElement, target)` 读取焦点窗格内的选区——编辑框取
+  `selectionStart/End`（仅 `TEXTAREA`，查找条/替换框的选区不算内容选区）；预览取
+  `window.getSelection()` 且要求 `commonAncestorContainer` 在 `[data-pane-index]` 窗格内。
+  文本经 `findQueryFromSelection` 归一（连续空白含换行折叠为单空格、trim、上限 1000 字符），
+  随事件 detail 的 `selection` 字段发出：`useTextFinder` 与 Markdown 预览的
+  `wsr:find-in-file` 监听把 `detail.selection` 写入查询；`FileTabBody` 的
+  `wsr:focus-file-search` 监听写入查询、必要时把全局 `search.mode` 切到 `content`（同一
+  pref，模式按钮同步）并 arm 自动开树 / 重跑。`selection === ""` 时各监听方保持原行为
+  （沿用上次查询）。`Ctrl+F` 会把焦点移进窗格内的 `.wsr-findInput`（浏览器此时已清掉
+  文档选区），所以 `Ctrl+Shift+F` 在 `selection === ""` 时再用 `findInputTextInPane`
+  读查找框（仅 `wsr-findInput` 或 `type="search"`；有选中取选中部分，否则取整段值），
+  替换框 `.wsr-replaceInput` 不参与；`Ctrl+F` 路径不读查找框。HTML 沙箱 iframe 内选区
+  不可跨文档访问，不参与。
+  桌面宿主可能把快捷键事件的目标 retarget 到 `<body>`（焦点仍在编辑框），所以列根额外
+  注册 `window` 捕获监听，并把 `onColumnKeyDown` 放在那里优先执行：窗格定位依次看事件
+  目标、`document.activeElement`、最近一次在 `[data-pane-index]` 内登记的选区（3 秒内）。
+  窗口级命中若焦点在第四栏之外的可编辑控件（主聊天框、设置输入框等）则直接放行，
+  `Ctrl+F` 仍只作用于焦点所在窗格。
+- **查找框重新聚焦（2026-12-21）**：`FindBar` 新增可控 prop `focusTick`（配 `inputRef` +
+  `lastFocusTickRef` 守卫，值未变时不抢焦点）：`useTextFinder` 每次 `wsr:find-in-file`
+  命中 / `openBar` 调用递增 `focusTick`，Markdown 预览自有查找器同样在 `onFind` 递增，
+  效果里 `focus()` + `select()`；`autoFocus` 只负责首次挂载。这样查找条已打开、焦点在
+  内容区时再按 `Ctrl+F`（无选区）也能回到查找框并全选原查询，且平时渲染不会抢焦点。
 - **分屏拖拽**（四处修复叠加，缺一不可）：
   1. `SplitPanes` 用**比例**做拖动基准，且 commit 时读 ref 中的最新 `tabs`，
      不再用手势起始帧的 px；
@@ -426,10 +450,15 @@ AbortController，卸载时取消。
 - **模式**：搜索配置存全局 `prefs.search.mode`（`name` | `content`），
   输入框左侧的 `wsr-searchMode` 按钮切换并立即重跑当前查询。
 - **过滤**：`include` / `exclude`（每行一个 glob）、`caseSensitive`、`wholeWord`、
-  `regex`、`includeHidden`、`respectGitignore`，全部持久化。
-  `filterActive` 为真时漏斗按钮高亮。包含/排除对**内容搜索、工作区替换与名称搜索**
-  都生效：三种路径共用 `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，
-  末尾强制 `!VCS` 与 `!node_modules`，最多 24 条）。名称搜索中 ripgrep 只列文件，
+  `regex`、`includeHidden`、`respectGitignore`，以及 5 个由隐藏默认规则转成的开关
+  `excludeVcsDirs` / `excludeNodeModules` / `excludeBinary` / `noFollowSymlinks` /
+  `respectDotIgnore`，全部持久化。过滤面板里所有开关**统一为「勾选 = 过滤生效」**
+  （默认勾选状态 = 原行为；取消勾选才放宽），`filterActive` 在任意项偏离默认时为真、
+  漏斗按钮高亮。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
+  `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，最多 24 条；末尾的
+  `!VCS` 与 `!node_modules` 现在由 `excludeVcs` / `excludeNodeModules` 两个开关控制，
+  默认仍追加以保证「硬跳过」优先级，取消后不再追加，且 include glob 才允许点名 VCS 目录）。
+  名称搜索中 ripgrep 只列文件，
   目录命中与 BFS 遍历由同文件的 `searchPathFilter`（同一批规则的路径级实现，支持
   `*` / `?` / `**` / `[...]` / `{a,b}`、无斜杠按 basename 匹配、正斜杠分隔）过滤：
   排除规则命中的目录不再下探，白名单规则用「探针子路径」判断目录是否可能包含
@@ -446,8 +475,11 @@ AbortController，卸载时取消。
   按两开关高亮。结果以 NDJSON `batch` 帧流式回传：每 256 条或 120ms flush 一次，
   客户端按到达顺序追加，不在客户端或 Host 做总量截断。目录只忽略“其文件全部被
   ignore/hidden 排除”的子树（`--no-ignore --hidden` 的目录集合减去可见集合），其余
-  目录（含空目录）都会参与匹配；符号链接/目录联接不跟随（与宿主搜索一致），VCS
-  元数据始终排除。`done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated`
+  目录（含空目录）都会参与匹配。符号链接默认不跟随，`followSymlinks=1` 时 ripgrep 加
+  `--follow`、BFS 目录遍历用 realpath 访问集做环路保护；VCS 元数据默认排除，
+  `excludeVcs=0` 时允许进入（注意 `.git` 同时是隐藏目录，要看到它还需 `hidden=1`）。
+  这两个开关通过 `searchPathFilter` 的 `hardSkip` 集合同样作用于目录命中与剪枝。
+  `done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated`
   恒为 false。持久化时只有「已完成且 ≤2000 条」的名称结果写入 `matches`；更大的
   结果集只保留查询，重载后由挂载 effect 重新搜索（且延后到树根层就绪后启动，避免
   工作区切换瞬间与首屏 `files.list` 争抢资源）。
@@ -462,8 +494,12 @@ AbortController，卸载时取消。
   分批提交，结果是「逐渐列出」而不是一次大绘制；每个文件最多保留
   `CONTENT_HUNKS_PER_FILE`（50）条命中用于展示，但计数是真实总数。
 - **宿主保护**：内容搜索的 `--max-count` / 总记录预算 / `deadlineMs` 已按用户
-  要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死、跳过
-  `.git` / `node_modules` 的保护仍在。
+  要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死。原先写死的
+  `.git` / `node_modules` 跳过、二进制跳过、符号链接不跟随、`.ignore` 强制尊重，
+  现均由面板开关控制（默认仍生效）；内容搜索四开关映射为 `--glob` 省略 /
+  `--text` / `--follow` / `--no-ignore-dot`，与 `--no-ignore-vcs`（尊重 .gitignore）
+  相互独立。工作区替换复用同一批过滤参数做候选枚举，但**保留逐文件 NUL 检查**，
+  二进制文件始终跳过——那是写安全规则，不是可见性过滤。
 - 注意：搜索提交走 `commitSearch`，**绕过 `normalizeTabs`**——
   后者会丢弃 `groups` 这类流式字段，导致每一帧都把结果清空。
 

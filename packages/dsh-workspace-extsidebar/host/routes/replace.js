@@ -109,6 +109,13 @@ export async function handleReplace(req, res, ctx, fence) {
   const useRegex = body.regex === true
   const includeHidden = body.includeHidden === true
   const respectGitignore = body.gitignore !== false
+  // Same switches as content search. Binary files stay excluded from REPLACE
+  // candidates regardless of the binary switch: the NUL guard below is a
+  // write-safety rule, not a visibility filter.
+  const excludeVcs = body.excludeVcs !== false
+  const excludeNodeModules = body.excludeNodeModules !== false
+  const followSymlinks = body.followSymlinks === true
+  const respectDotIgnore = body.dotIgnore !== false
   if (useRegex) {
     try {
       new RegExp(query, 'g' + (caseSensitive ? '' : 'i'))
@@ -148,7 +155,13 @@ export async function handleReplace(req, res, ctx, fence) {
     caseSensitive ? '--case-sensitive' : '--ignore-case',
     includeHidden ? '--hidden' : '--no-hidden',
     ...(respectGitignore ? [] : ['--no-ignore-vcs']),
-    ...searchGlobArgs(typeof body.include === 'string' ? body.include : '', typeof body.exclude === 'string' ? body.exclude : ''),
+    ...(respectDotIgnore ? [] : ['--no-ignore-dot']),
+    ...(followSymlinks ? ['--follow'] : []),
+    ...searchGlobArgs(
+      typeof body.include === 'string' ? body.include : '',
+      typeof body.exclude === 'string' ? body.exclude : '',
+      { excludeVcs, excludeNodeModules },
+    ),
   ]
   if (wholeWord) rgArgs.push('--word-regexp')
   if (!useRegex) rgArgs.push('--fixed-strings')

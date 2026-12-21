@@ -1653,3 +1653,155 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
     `Ctrl+A`+`Backspace` 清空提示消失；输入后立即清除无迟到提示；无运行时异常。证据
     `tmp/evidence/search-notice-clear/`（01–05 截图 + evidence.json）。
   - 收尾：隔离实例端口 5899 释放、临时 home / probe / Edge profile 清理，主 DSH 未触碰。
+
+## 2026-12-21 内容区选中文本 → 快捷键直接搜索（选区预填）
+
+需求：在文件查看内容区用鼠标选中一段内容后按 `Ctrl+F` / `Ctrl+Shift+F`，直接用选中文本搜索。
+
+实现（仅 `packages/dsh-workspace-extsidebar/client.js` + `verify/render-smoke.mjs` + 文档，无 Host / fork 改动）：
+- 新增 `findQueryFromSelection(raw)`：连续空白（含换行）折叠为单空格、首尾 trim、空串或
+  超过 `SELECTION_QUERY_LIMIT`（1000 字符）返回 `""`。
+- 新增 `selectedTextInPane(paneElement, target)`：仅接收 `[data-pane-index]` 窗格；
+  `document.activeElement`（或事件 target）为窗格内 `TEXTAREA` 时取 `selectionStart/End`
+  （仅编辑草稿；查找条/替换框的 `INPUT` 不算内容选区）；否则取 `window.getSelection()`，
+  要求非折叠且 `commonAncestorContainer` 在窗格内；异常一律降级 `""`。
+- 列根 `onColumnKeyDown`（capture）先匹配两个快捷键，再计算 `selection` 放进事件 detail：
+  `wsr:find-in-file` 加 `selection`，`wsr:focus-file-search` 加 `selection`；无选区为 `""`。
+- `useTextFinder`（代码/文本预览、JSONL 预览、编辑器共用）的 `wsr:find-in-file` 监听与
+  `openBar(prefill)` 支持预填；`SourceEditor` textarea 直接命中 Ctrl+F 时也从自身选区取
+  prefill（不经列 handler 的兜底路径）。Markdown 预览自己的监听同样写入 `findQuery`。
+- `FileTabBody` 的 `wsr:focus-file-search` 监听：`selection` 非空时，若全局搜索处于
+  `name` 模式先 `updateSearchPrefs({ mode: "content" })`（与模式按钮同一 pref），再
+  `setQuery(selection)`、`searchArmedRef = true`、递增 `searchRequestRef` / `searchEpoch`
+  强制重跑并走既有的「有结果自动展开文件树」；随后照常聚焦并全选搜索框。
+- 无选区时所有路径与原行为一致（沿用上次查询）；HTML 沙箱 iframe 内选区不可跨文档访问。
+- `verify/render-smoke.mjs` 新增 `selection-prefill` 附加检查（expected `+38 → +39`）：
+  覆盖归一化边界（多行折叠/空白/超长忽略/非字符串）、真实列 keydown handler + 临时
+  window 事件表驱动 Ctrl+F（预览选词预填并计数、无选区为空）与 Ctrl+Shift+F（FileTabBody
+  查询状态写入 + name→content 模式切换）、textarea 字段选区与窗外字段忽略。harness 的
+  `useEffect` 不判依赖每帧执行，FileTabBody 的「切换工作区清空搜索框」effect 会在下一次
+  渲染清掉本地 query，因此 Ctrl+Shift+F 断言改为校验写入的 query hook 状态与 mode。
+
+验证：
+- `node --check client.js`、`check-static.ps1` 68 项、`check-pii.ps1` 12 项、`render-smoke.mjs`
+  34/34 场景 + 39 附加项全绿。
+- 真机 C 层（隔离 Web 实例：`tmp/verify-selprefill/` 独立 home + `verify` profile +
+  `install.ps1 -Dev` junction + 夹具工作区 `src/app.js` / `notes.md` / `README.md`，
+  headless Edge/CDP，1920×1080）：真实鼠标拖选后按键，13/13 断言 PASS：
+  1. 代码预览选中 `needle` 按 Ctrl+F → `.wsr-findInput` 值 `needle`、计数 `1/2`、输入框聚焦；
+  2. 重新拖选后按 Ctrl+Shift+F（初始为空闲 profile / 名称模式）→ 搜索框值 `needle`、
+     占位符变「搜索工作区文件内容…」、结果列出 `notes.md` 与 `app.jssrc`（含 `app.js` 命中）；
+  3. 从结果打开 `notes.md`，Markdown 预览拖选 `needle` 按 Ctrl+F → 值 `needle`、计数 `1/2`；
+  4. 进入编辑态，在 `.wsr-editorArea` 选中 `item one` 按 Ctrl+F → 值 `item one`、计数 `1/1`；
+  5. 全程无未捕获异常。证据 `tmp/evidence/selprefill/`（01–06 截图 + evidence.json）。
+- 收尾：隔离 Web 进程（端口 5899）与 headless Edge（9346）已停并确认端口释放，临时 home /
+  夹具 / 探针 / Edge profile 已删除（证据保留），主 DSH 实例未触碰。
+
+## 2026-12-21 编辑态查找跳转高亮偏移（CRLF）
+
+- 现象：文件内查找跳到第 3/10 个 `import` 时，textarea 里的蓝色选区落在同一行后面的
+  `from` 上，而不是 `import`；用户报「高亮的内容区域和搜索的内容位置有偏差」。
+- 根因：`findTextMatches` 在 `draft` 上取偏移（草稿保留 CRLF），但浏览器 textarea 的
+  `.value` 会把 CRLF 归一为 LF；`SourceEditor.onReveal` 把原始偏移直接传给
+  `setSelectionRange`，每个前置行尾多一个 `\r`，选区就往后多偏一个字符。滚到哪一行
+  仍按 `split("\n")` 计算，所以只有高亮偏、行号滚动偏小。
+- 修复（`client.js`）：新增 `textareaOffsetOf(rawText, offset)`（统计 offset 前的 `\r` 并扣除），
+  `onReveal` 用它映射匹配起止两个偏移；查找计数、替换、保存仍走原始草稿偏移，
+  不改变文件行尾。
+- 验证：`node --check`、渲染冒烟 34/34 + 40 附加项（新增 `crlf-find` 回归，旧代码会 FAIL）、
+  `check-static` / `check-pii`。真机 C 层隔离 Web 实例（临时 home + verify profile +
+  `install.ps1 -Dev` junction + CRLF 夹具 `sample.mjs`，headless Edge/CDP）：编辑态输入
+  `import` 两次下一匹配 → 3/10；修复前选区 `[948,954]` = `rom "n`，修复后 `[929,935]` =
+  `import`，截图与 CDP 状态存 `tmp/evidence/crlf-find-jump/`。
+- 遗留观察：长行软换行时行号槽仍按逻辑行 18px 排布，与换行后的可视行会漂移（与本次
+  高亮偏移无关，未改）。
+- 收尾：隔离 Web / Edge 已停，端口 5899 / 9346 已释放，临时 home / 夹具 / 探针已删除，
+  主 DSH 实例未触碰。
+
+## 2026-12-21 先 Ctrl+F 再 Ctrl+Shift+F 工作区搜索不预填
+
+- 现象：在内容区（预览/编辑框）选中文本后按 `Ctrl+Shift+F` 未预填充到文件搜索栏；
+  直接按 `Ctrl+Shift+F` 的路径此前实测正常。
+- 根因（隔离 Web + headless Edge/CDP 复现）：先按 `Ctrl+F` 会把焦点移进窗格内的
+  `.wsr-findInput`（查找框自动聚焦），浏览器同时清掉原内容选区；此时再按
+  `Ctrl+Shift+F`，`selectedTextInPane` 按设计忽略窗格内的 `INPUT`（查找框不算内容选区），
+  `window.getSelection()` 已是空、折叠态，于是 `selection === ""`，只聚焦搜索框不预填。
+  编辑态 textarea 的 `selectionStart/End` 仍在，但 activeElement 是查找框，同样取不到。
+- 修复（`client.js`）：新增 `findInputTextInPane(paneElement, node)`，仅限窗格内
+  `.wsr-findInput`（或 `type="search"`）的文本框：有选中取选中部分，否则取整段值，再经
+  `findQueryFromSelection` 归一；替换框 `.wsr-replaceInput` 忽略。`onColumnKeyDown` 只在
+  `Ctrl+Shift+F` 且内容选区为空时用它补位（先看 target 再看 activeElement）；`Ctrl+F` 路径
+  与内容选区语义不变（查找框的选区仍不算内容选区）。
+- 验证：`node --check`、渲染冒烟 34/34（`selection-prefill` 扩展第 (3) 组断言：查找框
+  聚焦 + 空文档选区 → 仍预填并切 content，替换框不泄漏）、`check-static` 68、`check-pii` 12。
+  真机 C 层（隔离 Web 实例 + verify profile + headless Edge/CDP 9346）：修复前两次复现
+  （代码预览 `barValue=""`、编辑框 `barValue=""`），修复后同路径 `barValue="needle"` /
+  `"selection"` 且聚焦、切内容模式；直接选中的原路径复验仍预填 `needle`。证据
+  `tmp/evidence/selprefill2/`（f1–f4 截图 + findfocus.json）。
+- 收尾：隔离 Web（5899）与 Edge（9346）已停并确认端口释放，临时 home / 夹具 / 探针 /
+  Edge profile 已删除，主 DSH 未触碰。
+
+## 2026-12-21 查找条已打开时再按 Ctrl+F 不聚焦
+
+- 现象：文件内查找条已经打开、焦点回到内容区且没有选中文本时，再按 `Ctrl+F` 不会重新
+  聚焦查找输入框（不会像点击一下输入框那样把光标放进去）。
+- 根因：`FindBar` 只靠 `autoFocus`，而 `autoFocus` 仅在首次挂载生效；查找条继续挂载时
+  `wsr:find-in-file` 只是 `setOpen(true)`，没有任何聚焦动作。Markdown 预览自有查找器同理。
+- 修复（`client.js`）：`FindBar` 新增 `focusTick` prop、`inputRef` 与 `lastFocusTickRef`
+  守卫（tick 未变时不抢焦点）；`useTextFinder` 在每次 `wsr:find-in-file` 命中与
+  `openBar()` 调用时递增 `focusTick` 并作为字段返回，Markdown 预览的 `onFind` 递增其
+  `findFocusTick`；四处 `FindBar`（编辑器、文本/代码预览、JSONL 预览、Markdown 预览）
+  都传入。效果里 `focus()` + `select()`（全选原查询，直接输入即替换）。
+- 验证：`node --check`、渲染冒烟 34/34（`find-replace` 追加 `focusTick` 焦点/全选与
+  同 tick 不重复抢焦点断言）、`check-static` 68、`check-pii` 12。真机 C 层（隔离 Web +
+  verify profile + headless Edge/CDP 9346）11/11 断言全过：代码预览选词 Ctrl+F → 点击
+  内容区失焦 → Ctrl+F 无选区 → `findFocused=true` 且 `0..6` 全选；已聚焦再按保持全选；
+  Markdown 预览与编辑框同路径通过；`Ctrl+F`→`Ctrl+Shift+F` 仍预填工作区搜索
+  （`barValue="Selection"`）。证据 `tmp/evidence/findbar-focus/`（a1/a2/b2/c2 截图 +
+  evidence.json）。
+- 收尾：隔离 Web（5899）与 Edge（9346）已停并确认端口释放，临时 home / 夹具 / 探针 /
+  Edge profile 已删除，主 DSH 未触碰。
+
+## 2026-12-21 桌面宿主快捷键 retarget 导致 Ctrl+Shift+F 不预填
+
+- 现象：编辑器里选中 `existsSync` 后按 `Ctrl+Shift+F`，工作区搜索框仍是占位文字、模式也
+  没切到内容搜索。冒烟与隔离 Web 的常规路径此前都通过，说明缺陷只在桌面宿主的事件投递
+  路径上出现。
+- 根因：桌面宿主可能把快捷键 keydown 的目标改到 `<body>`，旧 `onColumnKeyDown` 只从
+  `event.target.closest("[data-pane-index]")` 找窗格；目标不在窗格里时 `selection` 直接为
+  空，随后只聚焦搜索框、不写查询、不切模式。焦点丢失到 `<body>` 后同样读不到选区。
+- 修复（`client.js`）：列根增加 `window` 捕获监听（经 `keyHandlerRef` 调最新 handler），
+  快捷键在宿主之前处理；窗格定位依次看事件目标、`document.activeElement`
+  （`closest("[data-pane-index]")`）、`onMouseUpCapture`/`onKeyUpCapture` 登记的 3 秒内
+  最近一次窗格内选区。窗口级命中若焦点在第四栏之外的可编辑控件（主聊天框 contenteditable
+  / 输入框 / textarea）则放行，不抢宿主快捷键；`Ctrl+F` 仍要求焦点在窗格内。
+- 验证：`node --check`、渲染冒烟 34/34 + 全部附加项（`selection-prefill` 新增「事件目标
+  在窗外、焦点仍在编辑框」用例，旧代码会 FAIL）。真机 C 层（隔离 Web + verify profile +
+  headless Edge/CDP，1920×1080）三条路径实际按键 PASS：① 编辑框选区 + 正常焦点 →
+  `searchValue="existsSync"`、模式 `content`、焦点在搜索框；② 选区 + `mouseup` 登记 + blur
+  到 `<body>` → 仍预填 `existsSync`（兜底生效）；③ 焦点在主聊天框 → 搜索框保持空、快捷键
+  不被劫持。证据 `tmp/evidence/shortcut-prefill-retarget/`（01 截图 + evidence.json）。
+- 收尾：隔离 Web（51125）与 Edge（9346）已停，临时 home / 夹具 / 新增探针已删，证据保留；
+  主 DSH 实例未触碰。
+
+## 2026-12-21 搜索隐藏过滤规则做成面板开关
+
+- 需求：文件搜索里写死的默认过滤规则（VCS 元数据、node_modules、二进制、符号链接、
+  .ignore/.rgignore）全部暴露到过滤面板，语义统一「勾选 = 过滤生效」，默认勾选态与
+  现行为一致。用户确认四组都要（符号链接与 .ignore 拆成两条独立开关）。
+- 实现：`client.js` 新增 5 个 prefs（excludeVcsDirs / excludeNodeModules / excludeBinary /
+  noFollowSymlinks / respectDotIgnore）+ 面板「默认过滤规则（勾选 = 生效）」分组 + 重置
+  归默认 + zh/en 词典 + filterActive 纳入新键 + 请求参数（内容/名称/替换三路）；
+  Host 端 `search-globs.js` 的硬跳过改为条件化（`searchGlobArgs`/`searchPathFilter`/
+  `searchGlobRules` 加 options），content/name/replace 路由接收新参数：二进制 → `--text`、
+  符号链接 → `--follow`、.ignore → `--no-ignore-dot`、VCS/node_modules → 去掉对应 `--glob=!`。
+- 真机复验（隔离 Web + headless Edge/CDP）抓到一个冒烟盖不住的真实缺陷：内容搜索请求把
+  「包含隐藏文件」参数名从 `hidden` 改成了 `includeHidden`，而 Host content 路由读 `hidden`
+  —— 内容模式下该开关完全失效（名称模式与路由直调都正常，只有 UI 内容模式受害）。
+  已修复（client.js 改回 `hidden`）并在真机确认。
+- 门禁：check-static 67、check-pii 12、render-smoke 34/34（含新增 filter-flags 场景）、
+  host-smoke 全过（临时 worktree + 可用 rg 副本；本机沙箱禁止从工作区路径执行 rg.exe）、
+  路由级探针 16/16、UI 级探针 29/29。证据 `tmp/evidence/filter-switches/`（探针 + 6 截图 +
+  evidence.json + routes-probe.txt）。
+- 收尾：隔离 Web 与 Edge 已停、端口释放，临时 home / 默认工作区夹具 6 文件 / Edge
+  profile / 临时 rg 副本 / worktree 均删除；主 DSH 实例未触碰。

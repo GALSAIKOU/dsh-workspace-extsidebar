@@ -209,6 +209,12 @@ window.__ModuleLoader__.load({
       "file.search.truncated": "结果过多，仅显示部分。",
       "file.search.progress": "正在显示 {shown}/{total}…",
       "file.search.working": "正在搜索…",
+      "file.search.excludeVcs": "排除版本控制目录（.git / .svn / …）",
+      "file.search.excludeNodeModules": "排除 node_modules 依赖目录",
+      "file.search.excludeBinary": "排除二进制文件",
+      "file.search.noFollowSymlinks": "不跟随符号链接",
+      "file.search.respectDotIgnore": "尊重 .ignore / .rgignore",
+      "file.search.filterRules": "默认过滤规则（勾选 = 生效）",
       "file.autosave.saving": "正在自动保存…",
       "file.autosave.pending": "等待自动保存…",
       "file.autosave.saved": "已自动保存 {time}",
@@ -220,7 +226,6 @@ window.__ModuleLoader__.load({
       "file.preview.loading": "正在读取文件…",
       "file.preview.rendering": "正在渲染…",
       "file.preview.failed": "无法读取该文件：{message}",
-      "file.preview.truncated": "仅显示前 {count} 行（文件较大，分页预览将在后续批次提供）。",
       "file.preview.empty": "该文件为空。",
       "file.preview.close": "关闭",
       "file.preview.back": "返回浏览",
@@ -385,6 +390,10 @@ window.__ModuleLoader__.load({
       "settings.tortoise.notInstalled": "未检测到安装",
       "settings.tortoise.all": "全选",
       "settings.tortoise.none": "全不选",
+      "settings.instRows": "页签条行数",
+      "settings.instRowsHint": "两行时页签条换行显示，窄栏也能同时看到更多已打开的文件。",
+      "settings.instRowsOne": "一行",
+      "settings.instRowsTwo": "两行",
       "git.svnUnsupported": "SVN 工作副本不支持提交图与历史；请在「变更」页查看差异。",
       "file.git.badge": "查看改动：{path}",
       "git.clean": "工作区没有改动。",
@@ -535,6 +544,12 @@ window.__ModuleLoader__.load({
       "file.search.truncated": "Too many results; showing a part.",
       "file.search.progress": "Showing {shown}/{total}…",
       "file.search.working": "Searching…",
+      "file.search.excludeVcs": "Exclude VCS metadata dirs (.git / .svn / …)",
+      "file.search.excludeNodeModules": "Exclude node_modules dependency dirs",
+      "file.search.excludeBinary": "Exclude binary files",
+      "file.search.noFollowSymlinks": "Do not follow symbolic links",
+      "file.search.respectDotIgnore": "Respect .ignore / .rgignore",
+      "file.search.filterRules": "Default filter rules (checked = active)",
       "file.autosave.saving": "Auto-saving…",
       "file.autosave.pending": "Waiting to auto-save…",
       "file.autosave.saved": "Auto-saved {time}",
@@ -546,7 +561,6 @@ window.__ModuleLoader__.load({
       "file.preview.loading": "Reading file…",
       "file.preview.rendering": "Rendering…",
       "file.preview.failed": "Could not read this file: {message}",
-      "file.preview.truncated": "Showing the first {count} lines only (large-file paging arrives in a later batch).",
       "file.preview.empty": "This file is empty.",
       "file.preview.close": "Close",
       "file.preview.back": "Back to the file tree",
@@ -711,6 +725,10 @@ window.__ModuleLoader__.load({
       "settings.tortoise.notInstalled": "Not installed",
       "settings.tortoise.all": "All",
       "settings.tortoise.none": "None",
+      "settings.instRows": "Tab strip rows",
+      "settings.instRowsHint": "With two rows the tab strip wraps, so a narrow column shows more open files at once.",
+      "settings.instRowsOne": "One row",
+      "settings.instRowsTwo": "Two rows",
       "git.svnUnsupported": "An SVN working copy has no commit graph or history here; open the Changes page for its diffs.",
       "file.git.badge": "View changes: {path}",
       "git.clean": "No changes in the working tree.",
@@ -850,6 +868,7 @@ window.__ModuleLoader__.load({
      *   hiddenTypes   type tabs the user switched off
      *   treeCompact   compact directory chains
      *   treeSort      { key: 'name'|'type', dirsFirst }
+     *   instRows      rows the instance (tab) strip wraps onto: 1 or 2
      *   mdToc         markdown outline panel
      *   mdPreview     markdown opens in preview mode (editing is the alternative)
      *   autoEdit      non-markdown/non-HTML text opens straight in the editor
@@ -858,8 +877,6 @@ window.__ModuleLoader__.load({
      *   search        the saved workspace-search configuration
      */
     const PREFS_KEY = "dsh.workspace-region.v1.prefs.v2";
-    /** Legacy keys, migrated on first read. */
-    const MD_TOC_PREF_KEY = "dsh.workspace-region.v1.prefs.mdToc";
 
     const DEFAULT_SEARCH_PREFS = {
       mode: "name", // name | content
@@ -870,12 +887,23 @@ window.__ModuleLoader__.load({
       regex: false,
       includeHidden: false,
       respectGitignore: true,
+      // Hidden defaults that used to be hard-coded in the host. All are
+      // "filter ON" by default so the checked state mirrors the behaviour
+      // users already had; unchecking relaxes that filter.
+      excludeVcsDirs: true,
+      excludeNodeModules: true,
+      excludeBinary: true,
+      noFollowSymlinks: true,
+      respectDotIgnore: true,
     };
 
     const DEFAULT_PREFS = {
       hiddenTypes: [],
       treeCompact: true,
       treeSort: { key: "name", dirsFirst: true },
+      // Rows the instance strip wraps onto: 1 (single scrolling line) or 2
+      // (a second line so a narrow column shows more open tabs at once).
+      instRows: 1,
       mdToc: false,
       mdPreview: true,
       autoEdit: false,
@@ -981,6 +1009,11 @@ window.__ModuleLoader__.load({
         regex: value.regex === true,
         includeHidden: value.includeHidden === true,
         respectGitignore: value.respectGitignore !== false,
+        excludeVcsDirs: value.excludeVcsDirs !== false,
+        excludeNodeModules: value.excludeNodeModules !== false,
+        excludeBinary: value.excludeBinary !== false,
+        noFollowSymlinks: value.noFollowSymlinks !== false,
+        respectDotIgnore: value.respectDotIgnore !== false,
       };
     }
 
@@ -1040,6 +1073,8 @@ window.__ModuleLoader__.load({
           key: sortRaw.key === "type" ? "type" : "name",
           dirsFirst: sortRaw.dirsFirst !== false,
         },
+        // Only 1 or 2 rows make sense; anything else falls back to one line.
+        instRows: value.instRows === 2 ? 2 : 1,
         mdToc: value.mdToc === true,
         mdPreview: value.mdPreview !== false,
         autoEdit: value.autoEdit === true,
@@ -1066,19 +1101,7 @@ window.__ModuleLoader__.load({
       } catch (_unavailable) {
         stored = null;
       }
-      const prefs = normalizePrefs(stored);
-      // One-time migration of the legacy standalone markdown-TOC switch. Only
-      // consulted when the v2 key has never been written, so a later explicit
-      // `false` is never overridden by the stale legacy value.
-      if (stored === null) {
-        try {
-          const legacy = localStorage.getItem(MD_TOC_PREF_KEY);
-          if (legacy !== null) prefs.mdToc = legacy === "true";
-        } catch (_unavailable) {
-          /* private mode */
-        }
-      }
-      return prefs;
+      return normalizePrefs(stored);
     }
 
     function writePrefs(prefs) {
@@ -1123,14 +1146,6 @@ window.__ModuleLoader__.load({
       return shown.includes(activeType) ? activeType : shown[0];
     }
 
-    /** Legacy standalone markdown-TOC accessors, kept as thin wrappers. */
-    function readMdTocPref() {
-      return prefsValue().mdToc === true;
-    }
-
-    function writeMdTocPref(value) {
-      commitPrefs({ mdToc: value === true });
-    }
     /**
      * Subscribe a source. Components call this directly with the module-level
      * source, so they re-render on every committed change without depending on
@@ -1193,7 +1208,6 @@ window.__ModuleLoader__.load({
       // the user-draggable widths, so an unsplit layout carries none.
       panes: [],
       paneCols: [],
-      paneRowSizes: [],
       activePane: 0,
       // Collapsible chrome (persisted view state): the level-one type bar and
       // the file page's toolbar row (search / new / layout / sort / refresh).
@@ -1225,9 +1239,7 @@ window.__ModuleLoader__.load({
      *
      * Two invariants carry the split model: `panes.length` IS the pane count
      * (1 = unsplit) and `paneCols.length` always matches it, so a ratio array
-     * can never describe a layout that is not on screen. A stored split saved
-     * by the previous "split mode" is replayed as the side-by-side layout it
-     * meant, instead of silently collapsing the panes.
+     * can never describe a layout that is not on screen.
      */
     function normalizeTabs(value) {
       const fallback = () => ({
@@ -1238,7 +1250,6 @@ window.__ModuleLoader__.load({
         tree: { ...DEFAULT_TABS.tree, sort: { ...DEFAULT_TABS.tree.sort } },
         panes: [],
         paneCols: [],
-        paneRowSizes: [],
         activePane: 0,
         typeBarCollapsed: false,
         fileBarCollapsed: false,
@@ -1314,10 +1325,7 @@ window.__ModuleLoader__.load({
         if (same.length > 0) active[activeType] = same[same.length - 1].key;
       }
       const view = value.view === "content" ? "content" : "browse";
-      // The legacy "split" layout meant the old split mode, which always drew
-      // the tree beside the panes; it migrates to the tree-pane choice "side".
-      const legacySplitLayout = value.layout === "split";
-      const storedLayout = value.layout === "side" || legacySplitLayout ? "side" : "stacked";
+      const storedLayout = value.layout === "side" ? "side" : "stacked";
       const layoutTreeWidth =
         typeof value.layoutTreeWidth === "number" && Number.isFinite(value.layoutTreeWidth)
           ? Math.min(320, Math.max(160, Math.round(value.layoutTreeWidth)))
@@ -1332,19 +1340,12 @@ window.__ModuleLoader__.load({
         },
       };
       // --- panes -------------------------------------------------------
-      // The legacy model stored `paneCount` (up to 4, a 2x2 grid) beside the
-      // keys. It is migrated to the column list: the old grid becomes two
-      // columns and any other count becomes that many columns.
-      const legacyCount = [2, 3, 4].includes(value.paneCount) ? value.paneCount : 1;
+      // `panes` IS the pane count. A pane naming a tab that no longer exists
+      // (LRU-evicted, hand-edited) is emptied instead of drawing a viewer for
+      // a dead key; the TREE tab is refused too (it is never pane content).
       const storedPanes = Array.isArray(value.panes) ? value.panes : [];
-      const wanted = Math.max(storedPanes.length, legacySplitLayout ? legacyCount : 0, 1);
-      let panes = Array.from({ length: wanted }, (_, index) => {
+      let panes = Array.from({ length: Math.max(storedPanes.length, 1) }, (_, index) => {
         const key = storedPanes[index];
-        // A pane naming a tab that no longer exists (LRU-evicted, hand-edited)
-        // is emptied instead of drawing a viewer for a dead key. The TREE tab
-        // is refused too: an old bug could persist "tree" into a pane slot,
-        // which pinned the tree at half width with no resize handle (feedback
-        // #11).
         const row = typeof key === "string" && key !== "" && seen.has(key)
           ? instances.find((item) => item.key === key)
           : undefined;
@@ -1359,7 +1360,6 @@ window.__ModuleLoader__.load({
       // A split needs at least two panes; one pane means "not split".
       if (panes.length < 2) panes.length = 1;
       const paneCols = normalizeSizes(value.paneCols, panes.length);
-      const paneRowSizes = normalizeSizes(value.paneRowSizes, 1);
       const activePane =
         typeof value.activePane === "number" && value.activePane >= 0 && value.activePane < panes.length
           ? Math.floor(value.activePane)
@@ -1389,7 +1389,6 @@ window.__ModuleLoader__.load({
         tree,
         panes,
         paneCols,
-        paneRowSizes,
         activePane,
         typeBarCollapsed,
         fileBarCollapsed,
@@ -2572,15 +2571,14 @@ window.__ModuleLoader__.load({
      */
     /**
      * The locale a registered entry carries. The runtime wraps registrations
-     * as `{ options }` (the sibling sidebar reads `entry.options.priority`),
-     * while older/simpler shapes keep the options at the top level. Reading
-     * only one shape is what made this plugin declare ITSELF broken and blank
-     * the whole column after five seconds.
+     * as `{ options }` (the sibling sidebar reads `entry.options.priority`).
+     * A seat whose entries expose no locale must not blank the column.
      */
     function entryLocale(entry) {
-      if (entry === null || typeof entry !== "object") return undefined;
-      const options = entry.options !== null && typeof entry.options === "object" ? entry.options : entry;
-      return typeof options.locale === "string" ? options.locale : undefined;
+      const options = entry !== null && typeof entry === "object" ? entry.options : undefined;
+      return options !== null && typeof options === "object" && typeof options.locale === "string"
+        ? options.locale
+        : undefined;
     }
 
     function checkIntegrity(ctx, options) {
@@ -2722,6 +2720,7 @@ window.__ModuleLoader__.load({
         ".wsr-filterInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-filterFlags{display:flex;flex-wrap:wrap;gap:4px 12px}",
         ".wsr-filterFlag{display:flex;align-items:center;gap:4px;font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);cursor:pointer}",
+        ".wsr-filterRulesHead{margin-top:4px;padding-top:6px;border-top:.5px solid var(--dsw-alias-border-l2)}",
         ".wsr-filterFoot{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding-top:2px}",
         // ---- content-search result rows ---------------------------------
         ".wsr-hunkRow{display:flex;align-items:baseline;gap:6px;padding:1px 8px 1px 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;overflow:hidden}",
@@ -2896,7 +2895,6 @@ window.__ModuleLoader__.load({
         ".wsr-conflict{display:flex;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-pager{display:flex;align-items:center;gap:6px;flex:none}",
-        ".wsr-pagerInfo{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);min-width:52px;text-align:center}",
         ".wsr-autosaveBar{gap:6px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:14px;white-space:nowrap}",
         ".wsr-autosaveDot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-success,#16a34a);flex:none}",
         ".wsr-autosaveBar[data-state='saving'] .wsr-autosaveDot{background:var(--dsw-alias-state-business-primary,#2563eb)}",
@@ -2995,7 +2993,6 @@ window.__ModuleLoader__.load({
         ".wsr-diffText{flex:1;min-height:0;overflow:auto;margin:0;padding:8px 10px;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;white-space:pre}",
         ".wsr-gitBadge{flex:none;min-width:18px;text-align:center;padding:0 3px;border-radius:3px;font-size:10px;line-height:14px;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-secondary);cursor:pointer}",
         ".wsr-vcsBadge{flex:none;padding:0 5px;border-radius:3px;font-size:10px;line-height:14px;letter-spacing:.04em;background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-secondary)}",
-        ".wsr-uploadMeta{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".wsr-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--dsw-alias-bg-base,#000) 45%,transparent);padding:12px}",
         ".wsr-overlayCard{width:100%;max-width:320px;padding:12px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-base));box-shadow:0 10px 30px rgba(0,0,0,.25)}",
         ".wsr-overlayTitle{font-size:13px;font-weight:600;line-height:18px}",
@@ -3653,10 +3650,17 @@ window.__ModuleLoader__.load({
         caseSensitive: options.prefs.caseSensitive === true ? "1" : "0",
         wholeWord: options.prefs.wholeWord === true ? "1" : "0",
         regex: options.prefs.regex === true ? "1" : "0",
-        includeHidden: options.prefs.includeHidden === true ? "1" : "0",
+        // The host's content route reads `hidden` (the name route shares the
+        // same query-param vocabulary); keep the wire name stable.
+        hidden: options.prefs.includeHidden === true ? "1" : "0",
         gitignore: options.prefs.respectGitignore !== false ? "1" : "0",
         include: options.prefs.include || "",
         exclude: options.prefs.exclude || "",
+        excludeVcs: options.prefs.excludeVcsDirs !== false ? "1" : "0",
+        excludeNodeModules: options.prefs.excludeNodeModules !== false ? "1" : "0",
+        excludeBinary: options.prefs.excludeBinary !== false ? "1" : "0",
+        followSymlinks: options.prefs.noFollowSymlinks === false ? "1" : "0",
+        dotIgnore: options.prefs.respectDotIgnore !== false ? "1" : "0",
       });
       if (params.toString().length > 6000) {
         // A pathological filter blob must not be silently dropped: refuse it
@@ -3793,6 +3797,13 @@ window.__ModuleLoader__.load({
         // same rules.
         include: prefs.include || "",
         exclude: prefs.exclude || "",
+        excludeVcs: prefs.excludeVcsDirs !== false ? "1" : "0",
+        excludeNodeModules: prefs.excludeNodeModules !== false ? "1" : "0",
+        // Binary detection is content-based; name search lists file names,
+        // so this flag only exists for the shared config shape.
+        excludeBinary: prefs.excludeBinary !== false ? "1" : "0",
+        followSymlinks: prefs.noFollowSymlinks === false ? "1" : "0",
+        dotIgnore: prefs.respectDotIgnore !== false ? "1" : "0",
       });
       if (params.toString().length > 6000) {
         patchSearch({ matches: [], groups: [], state: "error", error: "filters-too-long", running: false });
@@ -4564,6 +4575,9 @@ window.__ModuleLoader__.load({
       const dirtyMap = useSource(null, editorDirtySource, (value) => value);
       const gitFeed = useSource(null, gitSource, (value) => value);
       const vcsTools = useSource(null, vcsToolsSource, (value) => value);
+      // How many lines the strip wraps onto (1 or 2). Two rows let a narrow
+      // column show more open tabs without sideways scrolling.
+      const instRows = useSource(null, prefsSource, (value) => (value.instRows === 2 ? 2 : 1));
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const [dropdown, setDropdown] = useState(false);
       const [dragKey, setDragKey] = useState(null);
@@ -6646,6 +6660,23 @@ window.__ModuleLoader__.load({
       const t = typeof props.t === "function" ? props.t : (key) => key;
       const canReplace = props.canReplace === true;
       const [replaceOpen, setReplaceOpen] = useState(false);
+      const inputRef = useRef(null);
+      const focusTick = typeof props.focusTick === "number" ? props.focusTick : 0;
+      // `autoFocus` only fires on mount. Pressing Ctrl+F again while the bar is
+      // already open must still put the caret in the box (a second press should
+      // never feel dead), and selecting the existing query matches VSCode:
+      // typing replaces it instead of appending. The ref guard keeps ordinary
+      // re-renders (typing in the content, resizing) from stealing focus.
+      const lastFocusTickRef = useRef(0);
+      useEffect(() => {
+        if (focusTick <= 0 || focusTick === lastFocusTickRef.current) return undefined;
+        lastFocusTickRef.current = focusTick;
+        const input = inputRef.current;
+        if (input === null || input === undefined) return undefined;
+        if (typeof input.focus === "function") input.focus();
+        if (typeof input.select === "function") input.select();
+        return undefined;
+      }, [focusTick]);
       const hasError = typeof props.error === "string" && props.error !== "";
       const caseTitle = localized(t, "file.find.matchCase", "区分大小写", "Match case");
       const regexTitle = localized(t, "file.find.regex", "使用正则表达式", "Use regular expression");
@@ -6674,6 +6705,7 @@ window.__ModuleLoader__.load({
             : h(WsrSearchIcon, { size: 12 }),
           h("input", {
             className: "wsr-findInput",
+            ref: inputRef,
             // The native search clear is the only clear control here (no themed
             // twin), so type="search" stays; autoFocus makes the shortcut land
             // in the input instead of requiring a second click.
@@ -6856,6 +6888,28 @@ window.__ModuleLoader__.load({
       return out;
     }
 
+    /**
+     * The finder works on the RAW draft (what gets saved), but a textarea
+     * normalizes CRLF / lone CR to LF in `.value`. setSelectionRange therefore
+     * needs offsets in the normalized text: every `\r` before the match was
+     * dropped by the browser, so the highlight drifts one character per line
+     * before it (the reported "jump highlights the wrong text" defect on
+     * CRLF files). Mapping only the selection keeps find/replace on raw
+     * offsets, so saving never changes the file's line endings.
+     */
+    function textareaOffsetOf(rawText, offset) {
+      if (typeof rawText !== "string" || typeof offset !== "number" || offset <= 0) return 0;
+      let dropped = 0;
+      let at = 0;
+      while (at < offset) {
+        const next = rawText.indexOf("\r", at);
+        if (next === -1 || next >= offset) break;
+        dropped += 1;
+        at = next + 1;
+      }
+      return Math.max(0, offset - dropped);
+    }
+
     /** Readable compile error for the regex toggle; null when the query is fine. */
     function finderPatternError(query, useRegex) {
       if (query === "" || useRegex !== true) return null;
@@ -6891,6 +6945,99 @@ window.__ModuleLoader__.load({
       return text.replace(new RegExp(escapeRegexLiteral(query), "gi"), () => replacement);
     }
 
+    // ---- selection → find / workspace-search prefill ----------------------
+    // The in-file find bar and the workspace search box are single-line
+    // inputs, so a selection is collapsed onto one line (runs of whitespace,
+    // newlines included, become one space) and trimmed. A selection longer
+    // than the cap is almost certainly a "select all" accident and would make
+    // a workspace content search scan for an entire file, so it is ignored.
+    const SELECTION_QUERY_LIMIT = 1000;
+    function findQueryFromSelection(raw) {
+      if (typeof raw !== "string") return "";
+      const collapsed = raw.replace(/\s+/g, " ").trim();
+      if (collapsed === "" || collapsed.length > SELECTION_QUERY_LIMIT) return "";
+      return collapsed;
+    }
+
+    /**
+     * Text currently selected INSIDE a file pane (the content area):
+     *  - a focused textarea inside it (the editor draft) uses its own
+     *    selectionStart/End — window.getSelection() does not expose a field
+     *    selection in every engine, and a selection inside a find-bar <input>
+     *    is editing the query rather than selecting content;
+     *  - otherwise the document selection, but only when its range lies inside
+     *    the pane (selecting a tab title or another pane never prefills).
+     * Returns the normalized query, or "" when nothing is selected.
+     */
+    function selectedTextInPane(paneElement, target) {
+      if (paneElement === null || paneElement === undefined) return "";
+      try {
+        const inPane = (node) =>
+          node !== null &&
+          node !== undefined &&
+          (typeof paneElement.contains !== "function" || paneElement.contains(node));
+        const fieldText = (node) => {
+          if (node === null || node === undefined) return "";
+          // Only the editor draft is content: a selection inside a find-bar
+          // input is editing the query, not selecting text to search for.
+          if (node.tagName !== "TEXTAREA") return "";
+          if (typeof node.selectionStart !== "number" || typeof node.selectionEnd !== "number") return "";
+          if (node.selectionEnd <= node.selectionStart) return "";
+          if (!inPane(node)) return "";
+          return typeof node.value === "string" ? node.value.slice(node.selectionStart, node.selectionEnd) : "";
+        };
+        const doc = typeof document !== "undefined" && document !== null ? document : null;
+        let raw = fieldText(doc !== null ? doc.activeElement : null);
+        if (raw === "") raw = fieldText(target);
+        if (raw !== "") return findQueryFromSelection(raw);
+        if (typeof window === "undefined" || window === null || typeof window.getSelection !== "function") return "";
+        const selection = window.getSelection();
+        if (selection === null || selection === undefined) return "";
+        if (selection.isCollapsed === true) return "";
+        if (typeof selection.rangeCount === "number" && selection.rangeCount === 0) return "";
+        raw = String(selection.toString() || "");
+        if (raw === "") return "";
+        if (typeof selection.getRangeAt === "function") {
+          const range = selection.getRangeAt(0);
+          const ancestor = range !== null && range !== undefined ? range.commonAncestorContainer : null;
+          if (ancestor !== null && ancestor !== undefined && inPane(ancestor) !== true) return "";
+        }
+        return findQueryFromSelection(raw);
+      } catch (_unavailable) {
+        return "";
+      }
+    }
+
+    /**
+     * Text of the in-file find box inside a pane, when focus sits in it.
+     * Ctrl+F moves focus into that box (and the browser drops the document
+     * selection by then), so a Ctrl+Shift+F pressed right after must read the
+     * query from the box instead of seeing "nothing selected". Only the find
+     * query input qualifies: a replace value or any other control is not
+     * content to search for.
+     */
+    function findInputTextInPane(paneElement, node) {
+      if (paneElement === null || paneElement === undefined) return "";
+      if (node === null || node === undefined) return "";
+      try {
+        if (node.tagName !== "INPUT") return "";
+        if (typeof paneElement.contains === "function" && paneElement.contains(node) !== true) return "";
+        const cls = typeof node.className === "string" ? node.className : "";
+        const type = typeof node.type === "string" ? node.type : "";
+        if (cls.split(/\s+/).indexOf("wsr-findInput") === -1 && type !== "search") return "";
+        if (typeof node.value !== "string") return "";
+        const start = node.selectionStart;
+        const end = node.selectionEnd;
+        const picked =
+          typeof start === "number" && typeof end === "number" && end > start
+            ? node.value.slice(start, end)
+            : node.value;
+        return findQueryFromSelection(picked);
+      } catch (_unavailable) {
+        return "";
+      }
+    }
+
     /**
      * String-backed in-file finder shared by the editor (mutable draft) and the
      * read-only code preview. Both search a string; only "reveal" differs —
@@ -6919,6 +7066,9 @@ window.__ModuleLoader__.load({
       };
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
+      // Bumped on every shortcut/`openBar` call so the already-mounted bar
+      // re-focuses its input (autoFocus only handles the first mount).
+      const [focusTick, setFocusTick] = useState(0);
       const [matchCase, setMatchCase] = useState(false);
       const [useRegex, setUseRegex] = useState(false);
       const matches = useMemo(
@@ -6943,7 +7093,15 @@ window.__ModuleLoader__.load({
         const onFind = (event) => {
           const detail = event && event.detail;
           if (!detail || detail.paneIndex !== paneIndex) return;
+          // A selection in the content area seeds the query (Ctrl+F on selected
+          // text); without one the bar keeps whatever was searched last.
+          if (typeof detail.selection === "string" && detail.selection !== "") {
+            setFindQuery(detail.selection);
+            setFindIndex(0);
+          }
           setOpen(true);
+          // Focus/select the input even when the bar is already open.
+          setFocusTick((value) => value + 1);
           detail.handled = true;
         };
         window.addEventListener("wsr:find-in-file", onFind);
@@ -6952,6 +7110,7 @@ window.__ModuleLoader__.load({
       return {
         open: findOpen,
         query: findQuery,
+        focusTick: focusTick,
         count: matches.length,
         matches: matches,
         // Replaces can shrink the list between renders; clamp so the badge and
@@ -6960,7 +7119,14 @@ window.__ModuleLoader__.load({
         matchCase: matchCase,
         useRegex: useRegex,
         patternError: patternError,
-        openBar: () => setOpen(true),
+        openBar: (prefill) => {
+          if (typeof prefill === "string" && prefill !== "") {
+            setFindQuery(prefill);
+            setFindIndex(0);
+          }
+          setOpen(true);
+          setFocusTick((value) => value + 1);
+        },
         toggleBar: () => setOpen(!findOpen),
         closeBar: () => {
           setOpen(false);
@@ -7010,7 +7176,13 @@ window.__ModuleLoader__.load({
           const area = areaRef.current;
           if (area === null) return;
           area.focus();
-          area.setSelectionRange(match.at, match.at + match.len);
+          // `draft` keeps CRLF; the textarea exposes LF only. Convert BOTH ends
+          // so the blue selection covers the actual match instead of text a
+          // few lines further down (CRLF files were visibly offset).
+          area.setSelectionRange(
+            textareaOffsetOf(draft, match.at),
+            textareaOffsetOf(draft, match.at + match.len),
+          );
           const line = draft.slice(0, match.at).split("\n").length;
           area.scrollTop = Math.max(0, (line - 1) * 18 - area.clientHeight / 2);
         },
@@ -7079,6 +7251,7 @@ window.__ModuleLoader__.load({
               onNext: find.next,
               onPrev: find.prev,
               onClose: find.closeBar,
+              focusTick: find.focusTick,
               // A draft exists here, so the replace row unlocks.
               canReplace: true,
               replaceValue: replaceValue,
@@ -7117,7 +7290,14 @@ window.__ModuleLoader__.load({
                 if (typeof props.onSave === "function") void props.onSave({ keepEditing: true });
               } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
                 event.preventDefault();
-                find.openBar();
+                // Direct hits on the field (outside the column handler) still
+                // seed the bar with the field's own selected text.
+                const area = areaRef.current;
+                const prefill =
+                  area !== null && typeof area.selectionStart === "number" && typeof area.selectionEnd === "number"
+                    ? findQueryFromSelection(area.value.slice(area.selectionStart, area.selectionEnd))
+                    : "";
+                find.openBar(prefill);
               }
             },
           }),
@@ -7263,6 +7443,7 @@ window.__ModuleLoader__.load({
             onNext: find.next,
             onPrev: find.prev,
             onClose: find.closeBar,
+            focusTick: find.focusTick,
             // Read-only preview: find only, no replace row.
             canReplace: false,
           })
@@ -7414,6 +7595,7 @@ window.__ModuleLoader__.load({
       // removed before every new query, so the highlight never accumulates or
       // corrupts the document structure.
       const [findOpen, setFindOpen] = useState(false);
+      const [findFocusTick, setFindFocusTick] = useState(0);
       const [findQuery, setFindQuery] = useState("");
       const [findIndex, setFindIndex] = useState(0);
       const [findCount, setFindCount] = useState(0);
@@ -7512,7 +7694,13 @@ window.__ModuleLoader__.load({
           const detail = event && event.detail;
           if (!detail || detail.paneIndex !== props.paneIndex) return;
           if (editor.editing || bodyRef.current === null) return;
+          if (typeof detail.selection === "string" && detail.selection !== "") {
+            setFindQuery(detail.selection);
+            setFindIndex(0);
+          }
           setFindOpen(true);
+          // Focus/select the input even when the bar is already open.
+          setFindFocusTick((value) => value + 1);
           detail.handled = true;
         };
         window.addEventListener("wsr:find-in-file", onFind);
@@ -7546,6 +7734,7 @@ window.__ModuleLoader__.load({
             onNext: () => stepFind(1),
             onPrev: () => stepFind(-1),
             onClose: closeFind,
+            focusTick: findFocusTick,
             canReplace: false,
           })
         : null;
@@ -7776,6 +7965,7 @@ window.__ModuleLoader__.load({
             onNext: find.next,
             onPrev: find.prev,
             onClose: find.closeBar,
+            focusTick: find.focusTick,
             canReplace: false,
           })
         : null;
@@ -7970,16 +8160,12 @@ window.__ModuleLoader__.load({
         token !== undefined
           ? `/workspace-region/res/raw?token=${encodeURIComponent(token)}`
           : `/workspace-region/raw?sessionId=${encodeURIComponent(props.sessionId)}&path=${encodeURIComponent(props.path)}`;
-      // No download action: downloading workspace files was removed by
-      // request (docs/DEVELOPMENT.md §3.3). Image preview keeps reload and
-      // close only.
-      const actions = null;
       const body = h(
         "div",
         { className: "wsr-imageBody" },
         h("img", { className: "wsr-image", src: src, alt: baseName(props.path), title: props.path }),
       );
-      return h(ViewerShell, { t: t, path: props.path, actions: h(React.Fragment, null, actions, props.actions), belowHead: props.belowHead, onReload: props.onReload, closePreview: props.closePreview }, body);
+      return h(ViewerShell, { t: t, path: props.path, actions: props.actions, belowHead: props.belowHead, onReload: props.onReload, closePreview: props.closePreview }, body);
     }
 
     /** Dispatch a file to its viewer by extension (ROADMAP B2). */
@@ -8333,7 +8519,9 @@ window.__ModuleLoader__.load({
       const fileBarCollapsed = tabs.fileBarCollapsed === true;
 
       // The configurable "search files" shortcut is dispatched by the column
-      // root (which knows the prefs); this body owns the actual input.
+      // root (which knows the prefs); this body owns the actual input. Pressing
+      // it with text selected in the content area seeds the box with that text
+      // (content search): the shortcut then means "where else does this appear".
       useEffect(() => {
         const onFocusSearch = (event) => {
           const detail = event && event.detail;
@@ -8341,6 +8529,20 @@ window.__ModuleLoader__.load({
           detail.handled = true;
           if (fileBarCollapsed) {
             props.commitTabs(setFileBarCollapsed(tabsSource.getSnapshot(), false));
+          }
+          const selected = typeof detail.selection === "string" ? detail.selection : "";
+          if (selected !== "") {
+            // A selection is file CONTENT, so a name-mode toolbar flips to
+            // content mode first (the same global pref the mode button writes);
+            // otherwise a code snippet would be looked up as a file name.
+            const prefsNow = prefsSource.getSnapshot();
+            if (prefsNow.search.mode !== "content") props.updateSearchPrefs({ mode: "content" });
+            // Treat it like a hand-typed query: arm the tree auto-open and
+            // re-run even when the selection equals the current query.
+            searchArmedRef.current = true;
+            setQuery(selected);
+            searchRequestRef.current += 1;
+            setSearchEpoch((value) => value + 1);
           }
           setFocusSearchTick((value) => value + 1);
         };
@@ -8450,6 +8652,11 @@ window.__ModuleLoader__.load({
               caseSensitive: searchPrefs.caseSensitive === true,
               wholeWord: searchPrefs.wholeWord === true,
               regex: searchPrefs.regex === true,
+              excludeVcs: searchPrefs.excludeVcsDirs !== false,
+              excludeNodeModules: searchPrefs.excludeNodeModules !== false,
+              excludeBinary: searchPrefs.excludeBinary !== false,
+              followSymlinks: searchPrefs.noFollowSymlinks === false,
+              dotIgnore: searchPrefs.respectDotIgnore !== false,
               includeHidden: searchPrefs.includeHidden === true,
               gitignore: searchPrefs.respectGitignore !== false,
               include: searchPrefs.include || "",
@@ -9077,8 +9284,6 @@ window.__ModuleLoader__.load({
           })
         : null;
 
-      // Downloading workspace files (single and archive) was removed by
-
       // Cancel an in-flight manual refresh when the file page unmounts.
       useEffect(
         () => () => {
@@ -9130,17 +9335,6 @@ window.__ModuleLoader__.load({
           props.openTree();
         }
       }, [tabs.activeType, hasFileInstances]);
-
-      // Entering the content split: seed the first pane with the active file so
-      // the layout never opens empty.
-      useEffect(() => {
-        if (tabs.layout !== "split" || tabs.paneCount < 2) return;
-        const activeKey = active !== null && active.kind === "file" ? active.key : null;
-        if (tabs.panes.every((key) => key === null) && activeKey !== null && typeof props.commitTabs === "function") {
-          props.commitTabs(assignPane(tabs, 0, activeKey));
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [tabs.layout, tabs.paneCount]);
 
       // Host-detected "open with" applications for the file under the menu.
       useEffect(() => {
@@ -9278,6 +9472,11 @@ window.__ModuleLoader__.load({
         searchPrefs.regex,
         searchPrefs.include,
         searchPrefs.exclude,
+        searchPrefs.excludeVcsDirs,
+        searchPrefs.excludeNodeModules,
+        searchPrefs.excludeBinary,
+        searchPrefs.noFollowSymlinks,
+        searchPrefs.respectDotIgnore,
       ]);
 
       // Search results render INSIDE the tree pane. With the tree pane hidden
@@ -9354,7 +9553,12 @@ window.__ModuleLoader__.load({
         searchPrefs.wholeWord === true ||
         searchPrefs.regex === true ||
         searchPrefs.includeHidden === true ||
-        searchPrefs.respectGitignore !== true;
+        searchPrefs.respectGitignore !== true ||
+        searchPrefs.excludeVcsDirs === false ||
+        searchPrefs.excludeNodeModules === false ||
+        searchPrefs.excludeBinary === false ||
+        searchPrefs.noFollowSymlinks === false ||
+        searchPrefs.respectDotIgnore === false;
 
       const modeButton = h(
         "button",
@@ -9573,6 +9777,15 @@ window.__ModuleLoader__.load({
                 h("span", null, localized(t, "file.search.gitignore", "尊重 .gitignore", "Respect .gitignore")),
               ),
             ),
+            // Hidden defaults are now explicit, uniform switches: every row
+            // below is a FILTER, checked = that filter is active, and the
+            // default checked state mirrors the behaviour users already had.
+            h("div", { className: "wsr-filterHead wsr-filterRulesHead" }, localized(t, "file.search.filterRules", "默认过滤规则（勾选 = 生效）", "Default filter rules (checked = active)")),
+            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeVcs", "排除版本控制目录（.git / .svn / …）", "Exclude VCS metadata dirs (.git / .svn / …)"), "excludeVcsDirs")),
+            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeNodeModules", "排除 node_modules 依赖目录", "Exclude node_modules dependency dirs"), "excludeNodeModules")),
+            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeBinary", "排除二进制文件", "Exclude binary files"), "excludeBinary")),
+            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.noFollowSymlinks", "不跟随符号链接", "Do not follow symbolic links"), "noFollowSymlinks")),
+            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.respectDotIgnore", "尊重 .ignore / .rgignore", "Respect .ignore / .rgignore"), "respectDotIgnore")),
             h(
               "div",
               { className: "wsr-filterFoot" },
@@ -9590,6 +9803,11 @@ window.__ModuleLoader__.load({
                       regex: false,
                       includeHidden: false,
                       respectGitignore: true,
+                      excludeVcsDirs: true,
+                      excludeNodeModules: true,
+                      excludeBinary: true,
+                      noFollowSymlinks: true,
+                      respectDotIgnore: true,
                     });
                   },
                 },
@@ -10231,21 +10449,7 @@ window.__ModuleLoader__.load({
                   "Empty pane: pick a tab above, open a file in the tree, or drag a tab here",
                 ),
               )
-            : row.kind === "tree"
-              ? // Defensive: the tree tab must never occupy a pane (feedback
-                // #11). A legacy slot that slipped through renders as empty
-                // instead of a broken path-less viewer.
-                h(
-                  "div",
-                  { className: "wsr-paneEmpty" },
-                  localized(
-                    t,
-                    "file.pane.empty",
-                    "空窗格：点上方页签，或在文件树里打开文件（可把页签拖进来）",
-                    "Empty pane: pick a tab above, open a file in the tree, or drag a tab here",
-                  ),
-                )
-              : viewerFor(row, closePane, index),
+            : viewerFor(row, closePane, index),
         );
       };
       // The content panes draw when a FILE tab is active (stacked) or the tree
@@ -11831,6 +12035,22 @@ window.__ModuleLoader__.load({
       // change the hook count (React #310).
       const prefs = useSource(null, prefsSource, (value) => value);
       const carrier = carrierSessionId(region);
+      // A global shortcut can be delivered with <body> as its target even
+      // while the editor still owns focus. Keep the live handler in a ref so a
+      // window-capture listener can see the keystroke before any host handler,
+      // and remember the last selection made inside a file pane as a fallback.
+      const shortcutHandledRef = useRef(false);
+      const keyHandlerRef = useRef(null);
+      const lastPaneSelectionRef = useRef({ pane: null, text: "", at: 0 });
+      useEffect(() => {
+        const onWindowKeyDown = (event) => {
+          shortcutHandledRef.current = false;
+          const handler = keyHandlerRef.current;
+          if (typeof handler === "function") handler(event, true);
+        };
+        window.addEventListener("keydown", onWindowKeyDown, true);
+        return () => window.removeEventListener("keydown", onWindowKeyDown, true);
+      }, []);
       // One boot probe per workspace/carrier: the test harness runs effects on
       // every render, and a real focus handler owns retries after failures.
       const vcsBootKeyRef = useRef(undefined);
@@ -12336,10 +12556,42 @@ window.__ModuleLoader__.load({
        * to host commands and a second global default would collide. Focus must
        * be inside the column, so the rest of the app keeps its own bindings.
        */
-      const onColumnKeyDown = (event) => {
-        if (event.defaultPrevented || event.isComposing) return;
+      /** Remember a real content selection for the global shortcut fallback. */
+      const rememberPaneSelection = (event) => {
+        const target = event !== null && event !== undefined ? event.target : null;
+        let paneElement = null;
         try {
-          const target = event.target;
+          paneElement =
+            target !== null && typeof target.closest === "function" ? target.closest("[data-pane-index]") : null;
+        } catch (_unavailable) {
+          paneElement = null;
+        }
+        if (paneElement === null) {
+          try {
+            const active = typeof document !== "undefined" && document !== null ? document.activeElement : null;
+            paneElement =
+              active !== null && typeof active.closest === "function" ? active.closest("[data-pane-index]") : null;
+          } catch (_unavailable) {
+            paneElement = null;
+          }
+        }
+        if (paneElement === null) return;
+        const text = selectedTextInPane(paneElement, target);
+        if (text !== "") lastPaneSelectionRef.current = { pane: paneElement, text, at: Date.now() };
+      };
+      /**
+       * The column's two configurable shortcuts. They are matched HERE, not in
+       * the host shortcut registry, because Ctrl+F/Ctrl+Shift+F already belong
+       * to host commands and a second global default would collide. A window
+       * capture listener calls this first: Electron can deliver a shortcut
+       * with <body> as its target while the editor still owns focus, which
+       * made the old target-only lookup miss the selection entirely.
+       */
+      const handleColumnKeyDown = (event, fromWindow) => {
+        if (event.defaultPrevented || event.isComposing) return;
+        if (shortcutHandledRef.current === true) return;
+        const target = event.target;
+        try {
           if (
             target !== null &&
             typeof target.closest === "function" &&
@@ -12351,16 +12603,15 @@ window.__ModuleLoader__.load({
           /* a non-DOM target: keep going */
         }
         if (tabs.activeType !== "file") return;
-        if (shortcutMatches(event, prefs.shortcuts.searchFiles)) {
-          const detail = { handled: false };
-          if (emitColumnEvent("wsr:focus-file-search", detail) && detail.handled) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          return;
+        const matchesSearchFiles = shortcutMatches(event, prefs.shortcuts.searchFiles);
+        const matchesFindInFile = !matchesSearchFiles && shortcutMatches(event, prefs.shortcuts.findInFile);
+        if (!matchesSearchFiles && !matchesFindInFile) return;
+        let activeElement = null;
+        try {
+          activeElement = typeof document !== "undefined" && document !== null ? document.activeElement : null;
+        } catch (_unavailable) {
+          activeElement = null;
         }
-        if (!shortcutMatches(event, prefs.shortcuts.findInFile)) return;
-        const target = event.target;
         let paneElement = null;
         try {
           paneElement =
@@ -12368,16 +12619,86 @@ window.__ModuleLoader__.load({
         } catch (_unavailable) {
           paneElement = null;
         }
+        if (paneElement === null) {
+          try {
+            paneElement =
+              activeElement !== null && typeof activeElement.closest === "function"
+                ? activeElement.closest("[data-pane-index]")
+                : null;
+          } catch (_unavailable) {
+            paneElement = null;
+          }
+        }
+        // A window-capture hit with focus in an editable OUTSIDE the column
+        // belongs to that field (chat composer, settings input, …).
+        if (fromWindow === true && paneElement === null) {
+          try {
+            if (
+              activeElement !== null &&
+              typeof activeElement.closest === "function" &&
+              activeElement.closest("[data-workspace-region]") === null
+            ) {
+              const tag = typeof activeElement.tagName === "string" ? activeElement.tagName.toUpperCase() : "";
+              if (tag === "INPUT" || tag === "TEXTAREA" || activeElement.isContentEditable === true) return;
+            }
+          } catch (_unavailable) {
+            /* keep the column's own shortcut */
+          }
+        }
         // Ctrl+F only means "find in this file" when focus is in a file pane;
         // elsewhere the browser/host find keeps working.
-        if (paneElement === null) return;
+        if (matchesFindInFile && paneElement === null) return;
+        // Text selected inside the content pane seeds the box the shortcut
+        // opens (VSCode-style): Ctrl+F → in-file find, Ctrl+Shift+F → workspace
+        // search. Outside a pane (toolbar, tree) there is no selection to take.
+        let selection = selectedTextInPane(paneElement, target);
+        if (matchesSearchFiles && selection === "") {
+          // Ctrl+F first moves focus into the in-file find box and the browser
+          // drops the old content selection, so the find query is the selected
+          // text to seed the workspace search with.
+          selection =
+            findInputTextInPane(paneElement, target) || findInputTextInPane(paneElement, activeElement);
+        }
+        if (matchesSearchFiles && selection === "") {
+          // Last resort: a selection made in a file pane moments ago, even if
+          // the keystroke was retargeted to <body> and focus was dropped too.
+          const remembered = lastPaneSelectionRef.current;
+          if (
+            typeof remembered.text === "string" &&
+            remembered.text !== "" &&
+            typeof remembered.at === "number" &&
+            Date.now() - remembered.at < 3000 &&
+            remembered.pane !== null &&
+            (typeof document === "undefined" ||
+              document === null ||
+              typeof document.contains !== "function" ||
+              document.contains(remembered.pane) !== false)
+          ) {
+            selection = remembered.text;
+          }
+        }
+        if (matchesSearchFiles) {
+          const detail = { handled: false, selection: selection };
+          if (emitColumnEvent("wsr:focus-file-search", detail) && detail.handled) {
+            event.preventDefault();
+            event.stopPropagation();
+            shortcutHandledRef.current = true;
+          }
+          return;
+        }
         const parsed = Number(paneElement.getAttribute("data-pane-index"));
-        const detail = { paneIndex: Number.isFinite(parsed) ? parsed : tabs.activePane, handled: false };
+        const detail = {
+          paneIndex: Number.isFinite(parsed) ? parsed : tabs.activePane,
+          handled: false,
+          selection: selection,
+        };
         if (emitColumnEvent("wsr:find-in-file", detail) && detail.handled) {
           event.preventDefault();
           event.stopPropagation();
+          shortcutHandledRef.current = true;
         }
       };
+      keyHandlerRef.current = handleColumnKeyDown;
       // AnimationEnd on the panel root (target-checked: descendant animations
       // bubble) retires the enter/exit classes promptly.
       const onPanelAnimationEnd = (event) => {
@@ -12396,7 +12717,9 @@ window.__ModuleLoader__.load({
         {
           className: panelClassName,
           "data-workspace-region": true,
-          onKeyDownCapture: onColumnKeyDown,
+          onKeyDownCapture: (event) => handleColumnKeyDown(event, false),
+          onMouseUpCapture: rememberPaneSelection,
+          onKeyUpCapture: rememberPaneSelection,
           onAnimationEnd: onPanelAnimationEnd,
           style: { width: panelWidth },
         },

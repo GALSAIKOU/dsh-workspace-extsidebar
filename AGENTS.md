@@ -91,9 +91,10 @@
 
 ### 2.5 安全与隐私
 
-- Host 路由必须保留 Connection `requestRejection` 围栏；新增路由复用同一模式 + JSON body
+- Host 路由必须保留 Connection `isTrustedRequest` 围栏（宿主 0.3.0，`requestRejection`
+  旧面已弃）；新增路由复用同一模式 + JSON body
   上限 + 工作区包含性检查；写入用 temp + rename 原子落盘。
-- JSON 请求正文上限 8 MB；上传上限 100 MB（413 `too-large`）。
+- JSON 请求正文上限 8 MB。
 - 不引入网络访问、遥测、外部 CDN；离线包必须自足。
 - 不在仓库写个人路径 / 邮箱 / 机器名 / 凭证；提交前跑 `.\tests\check-pii.ps1`。
 - 不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记；本仓只负责两个 bundle 的增删。
