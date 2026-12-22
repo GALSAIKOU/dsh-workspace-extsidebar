@@ -1,0 +1,627 @@
+/**
+ * Phase 3 host-shell smoke (L2).
+ *
+ * Verifies the Host thin lifecycle without a real DSH install:
+ *  - plugin registers the daemon shell route beside existing routes;
+ *  - trusted fence + method/404 handling on the shell lifecycle surface;
+ *  - lazy daemon start through `/workspace-region/daemon/bootstrap`, token
+ *    delivered only in bootstrap/restart payloads, status omits it;
+ *  - host-spawned daemon is a separate process that serves real workspace data;
+ *  - workspace registry changes restart the daemon with the new set;
+ *  - restart spawns a fresh child (old pid exits) and shutdown stops it;
+ *  - token travels on stdin (`--token-stdin`), never in argv, and `--rg` is
+ *    passed when the packaged ripgrep resolves;
+ *  - daemon CLI accepts `--rg` and rejects a missing executable.
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..");
+const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
+const daemonEntry = path.join(pluginDir, "daemon", "main.js");
+const loopbackV4 = [127, 0, 0, 1].join(".");
+const rgName = process.platform === "win32" ? "rg.exe" : "rg";
+const rgPath = path.join(
+  repoRoot,
+  "vendor",
+  "ripgrep",
+  "@vscode",
+  `ripgrep-${process.platform}-${process.arch}`,
+  "bin",
+  rgName,
+);
+const hasRg = existsSync(rgPath);
+
+let failed = 0;
+let passed = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`PASS  ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL  ${name} :: ${error && error.stack ? error.stack : error}`);
+  }
+}
+
+const tempDirs = [];
+function tempDir(prefix) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function removeDir(dir) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      /* child handle release can lag on Windows */
+    }
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && error.code === "EPERM");
+  }
+}
+
+async function waitForPidGone(pid, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!pidAlive(pid)) return true;
+    await sleep(50);
+  }
+  return !pidAlive(pid);
+}
+
+async function waitForReady(child, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`daemon ready timeout; stderr=${stderr}`));
+    }, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout.off("data", onData);
+      child.stderr.off("data", onErr);
+      child.off("exit", onExit);
+    };
+    const onErr = (chunk) => {
+      stderr += chunk.toString("utf8");
+    };
+    const onExit = (code) => {
+      cleanup();
+      reject(new Error(`daemon exited early code=${String(code)}; stderr=${stderr}`));
+    };
+    const onData = (chunk) => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      cleanup();
+      try {
+        resolve(JSON.parse(buffer.slice(0, newline)));
+      } catch (error) {
+        reject(new Error(`invalid ready line: ${error.message}`));
+      }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onErr);
+    child.on("exit", onExit);
+  });
+}
+
+async function waitForExit(child, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null) {
+      resolve(child.exitCode);
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(null);
+    }, timeoutMs);
+    function onExit(code) {
+      clearTimeout(timer);
+      child.off("exit", onExit);
+      resolve(code);
+    }
+    child.on("exit", onExit);
+  });
+}
+
+const plugin = await import(pathToFileURL(path.join(pluginDir, "index.js")).href);
+const { collectHostWorkspaces, createDaemonManager } = await import(
+  pathToFileURL(path.join(pluginDir, "host", "daemon-manager.js")).href
+);
+
+try {
+  const workspaceA = tempDir("wsr-p3-a-");
+  const workspaceB = tempDir("wsr-p3-b-");
+  writeFileSync(path.join(workspaceA, "hello.txt"), "alpha needle\n");
+  writeFileSync(path.join(workspaceB, "second.txt"), "second needle\n");
+
+  await check("package entry points at the thin shell and ships it", async () => {
+    const pkg = JSON.parse(readFileSync(path.join(pluginDir, "package.json"), "utf8"));
+    if (pkg.exports?.["./client"] !== "./shell-client.js") {
+      throw new Error(`./client export not switched: ${pkg.exports?.["./client"]}`);
+    }
+    if (!Array.isArray(pkg.files) || !pkg.files.includes("shell-client.js")) {
+      throw new Error("files whitelist missing shell-client.js");
+    }
+    if (!existsSync(path.join(pluginDir, "shell-client.js"))) throw new Error("shell-client.js missing");
+    if (existsSync(path.join(pluginDir, "client.js"))) throw new Error("retired legacy client.js still exists");
+    if (existsSync(path.join(pluginDir, "verify", "render-smoke.mjs"))) {
+      throw new Error("retired render-smoke harness still exists");
+    }
+    const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    if (shell.length > 100 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
+    for (const needed of [
+      "wsr:init",
+      "wsr:ui-ready",
+      "postMessage",
+      "/workspace-region/daemon/bootstrap",
+      "sidebar.workspace.toggle",
+      "PERSIST_PREFIX",
+      "dsh.workspace-region.v1.",
+      "allow-scripts allow-same-origin",
+    ]) {
+      if (!shell.includes(needed)) throw new Error(`shell client missing ${needed}`);
+    }
+    for (const forbidden of [
+      "@deepseek-ai/dsh-client-ui-primitives",
+      "remote.workspaceFiles",
+      "remote.desktopFiles",
+      "chunks/markdown",
+      "mermaid.min.js",
+    ]) {
+      if (shell.includes(forbidden)) throw new Error(`thin shell must not depend on legacy/heavy surface: ${forbidden}`);
+    }
+    const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
+    for (const needed of ["wsr:ui-ready", "wsr:init", "wsr:context", "wsr:open-file", "shellContextSource"]) {
+      if (!app.includes(needed)) throw new Error(`standalone app missing bridge piece ${needed}`);
+    }
+  });
+
+  await check("collectHostWorkspaces projects the registry and filters missing roots", async () => {
+    const fakeCtx = {
+      get(name) {
+        if (name !== "workspaceRegistry") return undefined;
+        return {
+          list: () => [
+            { id: "a", title: "Alpha", path: workspaceA },
+            { id: "missing", title: "Gone", path: path.join(workspaceA, "missing") },
+            { id: "b", path: workspaceB },
+            { id: "a", title: "Dup", path: workspaceB },
+            { id: "", title: "Empty", path: workspaceA },
+          ],
+        };
+      },
+    };
+    const list = collectHostWorkspaces(fakeCtx);
+    if (list.length !== 2) throw new Error(`expected 2 workspaces, got ${JSON.stringify(list)}`);
+    if (list[0].id !== "a" || list[0].title !== "Alpha" || list[0].root !== workspaceA) {
+      throw new Error(`first workspace mismatch: ${JSON.stringify(list[0])}`);
+    }
+    if (list[1].id !== "b" || list[1].title !== path.basename(workspaceB)) {
+      throw new Error(`second workspace default title mismatch: ${JSON.stringify(list[1])}`);
+    }
+    if (collectHostWorkspaces({}).length !== 0) throw new Error("empty ctx must yield no workspaces");
+  });
+
+  let trusted = true;
+  const workspaces = [
+    { id: "wa", title: "Workspace A", path: workspaceA },
+    { id: "wb", title: "Workspace B", path: workspaceB },
+  ];
+  const registered = new Map();
+  const cleanups = [];
+  const fakeCtx = {
+    connection: { isTrustedRequest: () => trusted },
+    webServer: {
+      register(spec) {
+        registered.set(spec.path, spec);
+        return () => {};
+      },
+    },
+    sessions: { get: () => undefined },
+    get(name) {
+      if (name === "workspaceRegistry") return { list: () => workspaces.slice(0, activeWorkspaceCount) };
+      return undefined;
+    },
+    effect(fn) {
+      const disposer = fn();
+      if (typeof disposer === "function") cleanups.push(disposer);
+      return disposer;
+    },
+  };
+  let activeWorkspaceCount = 1;
+  plugin.apply(fakeCtx);
+
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url ?? "/", "http://dsh.internal").pathname;
+    let best = null;
+    for (const [routePath, spec] of registered) {
+      if (spec.kind === "exact") {
+        if (pathname === routePath) {
+          best = spec;
+          break;
+        }
+      } else if (pathname === routePath || pathname.startsWith(`${routePath}/`)) {
+        if (best === null || routePath.length > best.path.length) best = { ...spec, path: routePath };
+      }
+    }
+    if (best === null) {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false }));
+      return;
+    }
+    try {
+      const result = best.handler(req, res);
+      if (result && typeof result.catch === "function") result.catch(() => res.destroy());
+    } catch {
+      res.destroy();
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, loopbackV4, resolve);
+  });
+  const hostBase = `http://${loopbackV4}:${server.address().port}`;
+
+  async function hostFetch(pathname, options = {}) {
+    const init = {
+      method: options.method || "GET",
+      headers: options.headers || {},
+      redirect: options.redirect || "follow",
+    };
+    if (options.body !== undefined) init.body = options.body;
+    const response = await fetch(`${hostBase}${pathname}`, init);
+    const text = await response.text();
+    let json = null;
+    try {
+      json = text === "" ? null : JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    return { status: response.status, text, json, headers: response.headers };
+  }
+
+  let first = null;
+  try {
+    await check("plugin registers only the thin daemon lifecycle route on the DSH Host", async () => {
+      if (!registered.has("/workspace-region/daemon")) throw new Error("missing route /workspace-region/daemon");
+      if (registered.get("/workspace-region/daemon").kind !== "prefix") {
+        throw new Error("daemon lifecycle route should be a prefix route");
+      }
+      for (const retired of [
+        "/workspace-region/bundle",
+        "/workspace-region/fs",
+        "/workspace-region/git",
+        "/workspace-region/vcs",
+        "/workspace-region/raw",
+        "/workspace-region/res",
+        "/workspace-region/clientlog",
+      ]) {
+        if (registered.has(retired)) throw new Error(`retired Host business route still registered: ${retired}`);
+      }
+      if (registered.size !== 1) {
+        throw new Error(`expected only the daemon route on the DSH Host, got ${[...registered.keys()].join(", ")}`);
+      }
+    });
+
+    await check("shell lifecycle route enforces the trust fence and methods", async () => {
+      trusted = false;
+      const denied = await hostFetch("/workspace-region/daemon/bootstrap");
+      if (denied.status !== 403) throw new Error(`fence off should 403, got ${denied.status}`);
+      trusted = true;
+      const postBootstrap = await hostFetch("/workspace-region/daemon/bootstrap", { method: "POST" });
+      if (postBootstrap.status !== 405) throw new Error(`POST bootstrap expected 405, got ${postBootstrap.status}`);
+      const getRestart = await hostFetch("/workspace-region/daemon/restart");
+      if (getRestart.status !== 405) throw new Error(`GET restart expected 405, got ${getRestart.status}`);
+      const unknown = await hostFetch("/workspace-region/daemon/nope");
+      if (unknown.status !== 404) throw new Error(`unknown action expected 404, got ${unknown.status}`);
+    });
+
+    await check("status is lazy and omits the token before any bootstrap", async () => {
+      const status = await hostFetch("/workspace-region/daemon/status");
+      if (status.status !== 200 || status.json?.ok !== true) throw new Error(status.text);
+      if (status.json.state !== "idle") throw new Error(`expected idle, got ${JSON.stringify(status.json)}`);
+      if ("token" in status.json) throw new Error("status leaked a token field");
+      if (status.json.via !== "host") throw new Error("status missing via=host");
+    });
+
+    await check("bootstrap spawns an isolated daemon and returns url + token", async () => {
+      const response = await hostFetch("/workspace-region/daemon/bootstrap");
+      if (response.status !== 200 || response.json?.ok !== true) throw new Error(response.text);
+      const payload = response.json;
+      if (payload.via !== "host" || payload.state !== "ready") throw new Error(response.text);
+      if (typeof payload.url !== "string" || !payload.url.startsWith("http://")) throw new Error("missing daemon url");
+      if (typeof payload.token !== "string" || payload.token.length < 32) throw new Error("missing daemon token");
+      if (payload.url.includes(payload.token)) throw new Error("token leaked into daemon url");
+      if (payload.workspaces.length !== 1 || payload.workspaces[0].id !== "wa") {
+        throw new Error(`workspaces mismatch: ${JSON.stringify(payload.workspaces)}`);
+      }
+      if (payload.pid === process.pid) throw new Error("daemon did not run in a separate process");
+      first = payload;
+
+      const status = await hostFetch("/workspace-region/daemon/status");
+      if (status.status !== 200 || status.json.state !== "ready" || status.json.pid !== payload.pid) {
+        throw new Error(`status mismatch: ${status.text}`);
+      }
+      if ("token" in status.json) throw new Error("status must not include token");
+
+      const daemonBoot = await fetch(`${payload.url}/workspace-region/daemon/bootstrap`, {
+        headers: { authorization: `Bearer ${payload.token}` },
+      });
+      const daemonPayload = await daemonBoot.json();
+      if (daemonBoot.status !== 200 || daemonPayload.ok !== true || daemonPayload.workspaces?.[0]?.id !== "wa") {
+        throw new Error(`daemon bootstrap failed: ${JSON.stringify(daemonPayload)}`);
+      }
+      const listed = await fetch(`${payload.url}/workspace-region/daemon/list`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${payload.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: "wa", path: "" }),
+      });
+      const listedPayload = await listed.json();
+      if (listed.status !== 200 || !listedPayload.entries?.some((entry) => entry.name === "hello.txt")) {
+        throw new Error(`daemon list failed: ${JSON.stringify(listedPayload)}`);
+      }
+    });
+
+    await check("remote strategy returns a same-origin proxy base that forwards static UI, auth, body and NDJSON", async () => {
+      const proxyBootstrap = await hostFetch("/workspace-region/daemon/bootstrap", {
+        headers: { "x-wsr-strategy": "proxy" },
+      });
+      if (proxyBootstrap.status !== 200 || proxyBootstrap.json?.ok !== true) {
+        throw new Error(`proxy bootstrap failed: ${proxyBootstrap.text}`);
+      }
+      if (
+        proxyBootstrap.json.container !== "proxy" ||
+        proxyBootstrap.json.url !== "/workspace-region/daemon/proxy"
+      ) {
+        throw new Error(`proxy bootstrap shape mismatch: ${proxyBootstrap.text}`);
+      }
+      const token = proxyBootstrap.json.token;
+      if (typeof token !== "string" || token.length < 32) throw new Error("proxy bootstrap lost token");
+      if (token !== first.token) throw new Error("proxy bootstrap unexpectedly rotated the live daemon token");
+
+      const shell = await hostFetch("/workspace-region/daemon/proxy/");
+      if (shell.status !== 200 || !shell.text.includes("assets/api.js")) {
+        throw new Error(`proxied static shell failed: ${shell.status}`);
+      }
+      if (!String(shell.headers.get("content-security-policy") || "").includes("script-src 'self'")) {
+        throw new Error("proxied shell lost CSP");
+      }
+      const apiAsset = await hostFetch("/workspace-region/daemon/proxy/assets/api.js");
+      if (apiAsset.status !== 200 || !apiAsset.text.includes("detectBasePath")) {
+        throw new Error(`proxied asset failed: ${apiAsset.status}`);
+      }
+      const chunk = await hostFetch("/workspace-region/daemon/proxy/workspace-region/bundle/markdown.js");
+      if (chunk.status !== 200 || !chunk.text.includes("renderMarkdown")) {
+        throw new Error(`proxied bundle failed: ${chunk.status}`);
+      }
+      const health = await hostFetch("/workspace-region/daemon/proxy/workspace-region/daemon/health", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (health.status !== 200 || health.json?.ok !== true) {
+        throw new Error(`proxied bearer health failed: ${health.text}`);
+      }
+      const cookieHealth = await hostFetch("/workspace-region/daemon/proxy/workspace-region/daemon/health", {
+        headers: { cookie: `dsh_session=secret; wsr_token=${encodeURIComponent(token)}` },
+      });
+      if (cookieHealth.status !== 200 || cookieHealth.json?.ok !== true) {
+        throw new Error(`proxied cookie health failed: ${cookieHealth.text}`);
+      }
+      const wrongCookie = await hostFetch("/workspace-region/daemon/proxy/workspace-region/daemon/health", {
+        headers: { cookie: "wsr_token=wrong-token" },
+      });
+      if (wrongCookie.status !== 403) throw new Error(`wrong proxy cookie expected 403, got ${wrongCookie.status}`);
+
+      const listed = await hostFetch("/workspace-region/daemon/proxy/workspace-region/daemon/list", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: "wa", path: "" }),
+      });
+      if (listed.status !== 200 || !listed.json?.entries?.some((entry) => entry.name === "hello.txt")) {
+        throw new Error(`proxied POST body failed: ${listed.status} ${listed.text}`);
+      }
+      const watchController = new AbortController();
+      const watchTimer = setTimeout(() => watchController.abort(), 5000);
+      try {
+        const watch = await fetch(
+          `${hostBase}/workspace-region/daemon/proxy/workspace-region/daemon/watch?sessionId=wa&path=`,
+          { headers: { authorization: `Bearer ${token}` }, signal: watchController.signal },
+        );
+        if (watch.status !== 200 || watch.body === null) {
+          throw new Error(`proxied NDJSON stream failed: ${watch.status}`);
+        }
+        const reader = watch.body.getReader();
+        const first = await reader.read();
+        const frameText = new TextDecoder("utf-8").decode(first.value || new Uint8Array());
+        if (!frameText.includes('"kind":"ready"')) {
+          throw new Error(`proxied NDJSON frame mismatch: ${frameText.slice(0, 200)}`);
+        }
+        await reader.cancel().catch(() => {});
+      } finally {
+        clearTimeout(watchTimer);
+        watchController.abort();
+      }
+      const redirect = await hostFetch("/workspace-region/daemon/proxy", { redirect: "manual" });
+      if (redirect.status !== 308 || redirect.headers.get("location") !== "/workspace-region/daemon/proxy/") {
+        throw new Error(`proxy base should redirect to trailing slash: ${redirect.status}`);
+      }
+      const badMethod = await hostFetch("/workspace-region/daemon/proxy/workspace-region/daemon/health", {
+        method: "PUT",
+      });
+      if (badMethod.status !== 405) throw new Error(`proxy PUT expected 405, got ${badMethod.status}`);
+    });
+
+    await check("workspace registry change restarts the daemon with the new workspace set", async () => {
+      activeWorkspaceCount = 2;
+      const response = await hostFetch("/workspace-region/daemon/bootstrap");
+      if (response.status !== 200 || response.json?.ok !== true) throw new Error(response.text);
+      const payload = response.json;
+      if (payload.workspaces.length !== 2) throw new Error(`expected 2 workspaces, got ${payload.workspaces.length}`);
+      if (payload.pid === first.pid) throw new Error("workspace change did not restart the daemon");
+      if (payload.token === first.token) throw new Error("restart reused the old token");
+      if (!(await waitForPidGone(first.pid))) throw new Error(`old daemon pid ${first.pid} still alive`);
+      first = payload;
+    });
+
+    await check("restart endpoint spawns a fresh child and shutdown stops it", async () => {
+      const restarted = await hostFetch("/workspace-region/daemon/restart", { method: "POST" });
+      if (restarted.status !== 200 || restarted.json?.ok !== true) throw new Error(restarted.text);
+      const next = restarted.json;
+      if (next.pid === first.pid || next.token === first.token) throw new Error("restart did not rotate child/token");
+      if (!(await waitForPidGone(first.pid))) throw new Error("previous daemon still alive after restart");
+      first = next;
+
+      const shutdown = await hostFetch("/workspace-region/daemon/shutdown", { method: "POST" });
+      if (shutdown.status !== 200 || shutdown.json?.state !== "stopped") throw new Error(shutdown.text);
+      if ("token" in shutdown.json) throw new Error("shutdown payload leaked token");
+      if (!(await waitForPidGone(first.pid))) throw new Error("daemon pid still alive after shutdown");
+      const after = await hostFetch("/workspace-region/daemon/status");
+      if (after.json?.state !== "stopped") throw new Error(`status after shutdown: ${after.text}`);
+      const again = await hostFetch("/workspace-region/daemon/bootstrap");
+      if (again.status !== 200 || again.json?.state !== "ready" || again.json.workspaces.length !== 2) {
+        throw new Error(`lazy restart after shutdown failed: ${again.text}`);
+      }
+      first = again.json;
+    });
+
+    await check("disposing the plugin stops its daemon child", async () => {
+      const pid = first.pid;
+      for (const cleanup of cleanups.splice(0)) {
+        try {
+          cleanup();
+        } catch {
+          /* best effort */
+        }
+      }
+      if (!(await waitForPidGone(pid, 6000))) throw new Error(`daemon ${pid} survived plugin disposal`);
+    });
+  } finally {
+    for (const cleanup of cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        /* ignore */
+      }
+    }
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  await check("manager passes the token via stdin, never argv, and forwards resolved --rg", async () => {
+    const fixedToken = `wsr-manager-${randomBytes(12).toString("hex")}`;
+    const observed = [];
+    const manager = createDaemonManager({
+      workspacesProvider: () => [{ id: "w1", title: "W1", root: workspaceA }],
+      tokenGenerator: () => fixedToken,
+      resolveRipgrep: () => (hasRg ? rgPath : undefined),
+      spawnImpl: (command, args, options) => {
+        observed.push({ command, args: args.slice(), options });
+        return spawn(command, args, options);
+      },
+      startupTimeoutMs: 10000,
+    });
+    try {
+      const info = await manager.bootstrap(`${loopbackV4}:1`);
+      if (info.state !== "ready") throw new Error(`manager bootstrap failed: ${JSON.stringify(info)}`);
+      if (observed.length !== 1) throw new Error(`expected one spawn, got ${observed.length}`);
+      const argsText = observed[0].args.join(" ");
+      if (argsText.includes(fixedToken)) throw new Error("token leaked into daemon argv");
+      for (const expected of ["--token-stdin", "--exit-on-stdin-end", "--port 0"]) {
+        if (!observed[0].args.includes("--port") || argsText.indexOf(expected) === -1) {
+          throw new Error(`missing ${expected} in ${JSON.stringify(observed[0].args)}`);
+        }
+      }
+      if (hasRg) {
+        const rgAt = observed[0].args.indexOf("--rg");
+        if (rgAt === -1 || observed[0].args[rgAt + 1] !== rgPath) {
+          throw new Error("resolved ripgrep path was not forwarded via --rg");
+        }
+      }
+      const status = await manager.status();
+      if ("token" in status) throw new Error("manager status leaked token");
+    } finally {
+      await manager.stop().catch(() => {});
+    }
+  });
+
+  if (hasRg) {
+    await check("daemon CLI accepts --rg without env and rejects a missing executable", async () => {
+      const root = tempDir("wsr-p3-cli-");
+      writeFileSync(path.join(root, "search.txt"), "cli needle line\n");
+      const token = `wsr-p3-cli-${randomBytes(8).toString("hex")}`;
+      const env = { ...process.env };
+      delete env.DSH_WORKSPACE_REGION_RG;
+      const child = spawn(
+        process.execPath,
+        [
+          daemonEntry,
+          "--workspace",
+          `cli=${root}`,
+          "--port",
+          "0",
+          "--token-stdin",
+          "--exit-on-stdin-end",
+          "--rg",
+          rgPath,
+        ],
+        { cwd: repoRoot, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
+      );
+      try {
+        child.stdin.write(`${JSON.stringify({ type: "init", token })}\n`);
+        const ready = await waitForReady(child);
+        if (ready.type !== "ready" || ready.token !== token) throw new Error("CLI ready handshake failed");
+        const response = await fetch(
+          `${ready.url}/workspace-region/res/names?sessionId=cli&q=${encodeURIComponent("search")}&gitignore=1`,
+          { headers: { authorization: `Bearer ${token}` } },
+        );
+        const text = await response.text();
+        if (response.status !== 200 || !text.includes("search.txt")) {
+          throw new Error(`--rg name search failed: ${response.status} ${text.slice(0, 300)}`);
+        }
+        child.stdin.end();
+        const code = await waitForExit(child, 5000);
+        if (code !== 0) throw new Error(`CLI exit code ${String(code)}`);
+      } finally {
+        if (child.exitCode === null) child.kill();
+      }
+
+      const missingRg = spawnSync(
+        process.execPath,
+        [daemonEntry, "--workspace", `cli=${root}`, "--rg", path.join(root, "no-such-rg.exe")],
+        { cwd: repoRoot, encoding: "utf8", windowsHide: true, timeout: 10000 },
+      );
+      if (missingRg.status !== 2 || !String(missingRg.stderr).includes("does not exist")) {
+        throw new Error(`missing --rg expected exit 2: status=${String(missingRg.status)} stderr=${missingRg.stderr}`);
+      }
+    });
+  } else {
+    console.log(`SKIP  daemon CLI --rg search (vendored ripgrep missing: ${rgPath})`);
+  }
+} finally {
+  for (const dir of tempDirs) removeDir(dir);
+}
+
+console.log(`\n== phase3-smoke: ${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

@@ -1,4 +1,4 @@
-﻿# 一键测试：静态检查 → PII 扫描 → 渲染冒烟 → 组合校验（可选：隔离安装验收）。
+﻿# 一键测试：静态检查 → PII 扫描 → 宿主/独立 UI/薄壳/Phase 冒烟 → 组合校验（可选：隔离安装验收）。
 # 用法：
 #   .\tests\run-all.ps1
 #   .\tests\run-all.ps1 -WithInstallTempProfile
@@ -56,8 +56,12 @@ function Invoke-NodeStep([string]$Name, [string]$ScriptRelPath) {
 
 [void](Invoke-Step '静态检查' 'check-static.ps1')
 [void](Invoke-Step 'PII 扫描' 'check-pii.ps1')
-[void](Invoke-NodeStep '渲染冒烟（34 场景）' 'packages\dsh-workspace-extsidebar\verify\render-smoke.mjs')
 [void](Invoke-NodeStep '宿主半冒烟' 'tests\host-smoke.mjs')
+[void](Invoke-NodeStep '独立 daemon 冒烟' 'tests\daemon-smoke.mjs')
+[void](Invoke-NodeStep '独立 UI 浏览器冒烟' 'tests\standalone-ui-smoke.mjs')
+[void](Invoke-NodeStep '薄壳生命周期冒烟' 'tests\phase3-smoke.mjs')
+[void](Invoke-NodeStep '薄壳桥接浏览器冒烟' 'tests\shell-ui-smoke.mjs')
+[void](Invoke-NodeStep 'Phase 4 功能与迁移冒烟' 'tests\phase4-smoke.mjs')
 if (-not $SkipComposition) { [void](Invoke-Step '组合校验' 'verify-composition.ps1') }
 if ($WithInstallTempProfile) { [void](Invoke-Step '隔离安装验收' 'install-temp-profile.ps1') }
 

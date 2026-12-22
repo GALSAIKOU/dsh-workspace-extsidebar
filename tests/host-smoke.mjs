@@ -183,8 +183,72 @@ const ctx = {
 };
 
 const plugin = await import(pathToFileURL(path.join(pluginDir, "index.js")).href);
-plugin.apply(ctx);
-check("host plugin registers all routes without throwing", () => {
+const { handleChunk } = await import(pathToFileURL(path.join(pluginDir, "host", "chunks.js")).href);
+const { handleFs } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "fs.js")).href);
+const { handleGit } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
+const { handleVcs } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "tortoise.js")).href);
+const { handleRaw } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "files.js")).href);
+const { handleResource } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "res.js")).href);
+const { handleClientLog } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "clientlog.js")).href);
+const { buildConnectionFence, guardedRoute } = await import(pathToFileURL(path.join(pluginDir, "host", "router.js")).href);
+
+// The DSH Host no longer exposes the old business routes; the route modules
+// are the shared implementation used by daemon/server.js. Mount the same
+// handler table into this fake context so the existing route tests keep
+// exercising the shared modules, then separately assert the plugin itself
+// registers only the daemon lifecycle route.
+function mountSharedRoutes(targetCtx, targetMap) {
+  const fence = buildConnectionFence(targetCtx);
+  const defs = [
+    ["prefix", "/workspace-region/bundle", (req, res) => handleChunk(req, res, fence), "lazy chunk route"],
+    ["prefix", "/workspace-region/fs", (req, res) => handleFs(req, res, targetCtx, fence), "fs write route"],
+    ["prefix", "/workspace-region/git", (req, res) => handleGit(req, res, targetCtx, fence), "git/svn read route"],
+    ["prefix", "/workspace-region/vcs", (req, res) => handleVcs(req, res, targetCtx, fence), "tortoise launcher route"],
+    ["exact", "/workspace-region/raw", (req, res) => handleRaw(req, res, targetCtx, fence), "raw file route"],
+    ["prefix", "/workspace-region/res", (req, res) => handleResource(req, res, targetCtx, fence), "resource route"],
+    ["exact", "/workspace-region/clientlog", (req, res) => handleClientLog(req, res, fence), "client log route"],
+  ];
+  for (const [kind, path, handler, label] of defs) {
+    targetMap.set(path, guardedRoute(label, handler));
+  }
+}
+
+mountSharedRoutes(ctx, routes);
+{
+  const pluginRoutes = new Map();
+  const pluginCtx = {
+    connection: { isTrustedRequest: () => true },
+    webServer: {
+      register(spec) {
+        pluginRoutes.set(spec.path, spec);
+        return () => {};
+      },
+    },
+    effect(fn) {
+      return fn();
+    },
+    get() {
+      return undefined;
+    },
+  };
+  plugin.apply(pluginCtx);
+  check("DSH Host plugin registers only the daemon lifecycle route", () => {
+    if (!pluginRoutes.has("/workspace-region/daemon")) throw new Error("missing daemon shell route");
+    for (const retired of [
+      "/workspace-region/bundle",
+      "/workspace-region/fs",
+      "/workspace-region/git",
+      "/workspace-region/vcs",
+      "/workspace-region/raw",
+      "/workspace-region/res",
+      "/workspace-region/clientlog",
+    ]) {
+      if (pluginRoutes.has(retired)) throw new Error(`retired Host route still registered: ${retired}`);
+    }
+    if (pluginRoutes.size !== 1) throw new Error(`unexpected Host routes: ${[...pluginRoutes.keys()].join(", ")}`);
+  });
+}
+check("shared route modules mount all daemon-reused routes", () => {
   for (const route of [
     "/workspace-region/git",
     "/workspace-region/vcs",
@@ -230,10 +294,10 @@ check("host plugin registers all routes without throwing", () => {
     });
   const routesT = new Map();
   const routesF = new Map();
-  const trusted = { connection: { isTrustedRequest: () => true }, webServer: { register: (spec) => routesT.set(spec.path, spec.handler) }, effect: (fn) => fn() };
-  const untrusted = { connection: { isTrustedRequest: () => false }, webServer: { register: (spec) => routesF.set(spec.path, spec.handler) }, effect: (fn) => fn() };
-  await Promise.resolve(plugin.apply(trusted));
-  await Promise.resolve(plugin.apply(untrusted));
+  const trusted = { connection: { isTrustedRequest: () => true }, webServer: { register: (spec) => routesT.set(spec.path, spec.handler) }, effect: (fn) => fn(), sessions: ctx.sessions, get: ctx.get };
+  const untrusted = { connection: { isTrustedRequest: () => false }, webServer: { register: (spec) => routesF.set(spec.path, spec.handler) }, effect: (fn) => fn(), sessions: ctx.sessions, get: ctx.get };
+  mountSharedRoutes(trusted, routesT);
+  mountSharedRoutes(untrusted, routesF);
   const payload = { scope: "smoke", message: "fence probe" };
   const allowCode = await call030(routesT.get("/workspace-region/clientlog"), payload);
   const denyCode = await call030(routesF.get("/workspace-region/clientlog"), payload);

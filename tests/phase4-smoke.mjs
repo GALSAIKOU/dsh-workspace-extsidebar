@@ -1,0 +1,483 @@
+/**
+ * Phase 4 smoke (L2): terminal bridge, legacy persistence migration, host
+ * route retirement and legacy UI demotion.
+ *
+ * Runs without DSH/Chromium:
+ *  - package exports/ships the thin shell; the retired legacy 790 KB client.js
+ *    and its render-smoke harness are gone from the repository;
+ *  - the thin shell carries the postMessage terminal bridge + legacy context
+ *    readers without heavy terminal/chunk code;
+ *  - the standalone state module imports legacy DSH-origin prefs/tabs once
+ *    (idempotently) and persists terminal tabs with the existing key domain;
+ *  - terminal UI/bridge dictionaries exist in both zh/en and the tasks page
+ *    keeps the honest no-data-source placeholder;
+ *  - the daemon chunk allowlist still exposes the xterm runtime + AddonFit + CSS.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(here, "..");
+const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
+
+let passed = 0;
+let failed = 0;
+function check(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log(`PASS  ${name}`);
+  } catch (error) {
+    failed += 1;
+    console.log(`FAIL  ${name} :: ${error && error.stack ? error.stack : error}`);
+  }
+}
+
+function makeStorage() {
+  const values = new Map();
+  return {
+    get length() {
+      return values.size;
+    },
+    key(index) {
+      return [...values.keys()][index] ?? null;
+    },
+    getItem(key) {
+      return values.has(key) ? values.get(key) : null;
+    },
+    setItem(key, value) {
+      values.set(String(key), String(value));
+    },
+    removeItem(key) {
+      values.delete(key);
+    },
+    clear() {
+      values.clear();
+    },
+  };
+}
+
+function loadState(storage) {
+  const source = readFileSync(path.join(pluginDir, "standalone", "state.js"), "utf8");
+  const sandbox = {
+    window: {},
+    localStorage: storage,
+    console,
+    crypto: globalThis.crypto,
+    TextEncoder,
+    TextDecoder,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Set,
+    Map,
+    String,
+    Number,
+    Boolean,
+    isFinite,
+  };
+  vm.runInNewContext(source, sandbox, { filename: "state.js" });
+  return sandbox.window.WsrState;
+}
+
+const pkg = JSON.parse(readFileSync(path.join(pluginDir, "package.json"), "utf8"));
+
+check("package ships the thin shell (not the legacy 790 KB client) and keeps the standalone assets", () => {
+  if (pkg.exports?.["./client"] !== "./shell-client.js") throw new Error("client export is not the thin shell");
+  if (!pkg.files.includes("shell-client.js")) throw new Error("files whitelist missing shell-client.js");
+  if (pkg.files.includes("client.js")) throw new Error("legacy client.js is still shipped in package files");
+  if (!existsSync(path.join(pluginDir, "shell-client.js"))) throw new Error("shell-client.js missing");
+  if (existsSync(path.join(pluginDir, "client.js"))) throw new Error("retired legacy client.js still exists");
+  if (existsSync(path.join(pluginDir, "verify", "render-smoke.mjs"))) {
+    throw new Error("retired verify/render-smoke.mjs still exists");
+  }
+  for (const required of [
+    "daemon/*.js",
+    "host/*.js",
+    "host/routes/*.js",
+    "standalone/*.js",
+    "standalone/*.css",
+    "standalone/*.html",
+    "vendor/react/*.js",
+  ]) {
+    if (!pkg.files.includes(required)) throw new Error(`files whitelist missing ${required}`);
+  }
+});
+
+check("thin shell carries terminal bridge + legacy context readers without heavy UI code", () => {
+  const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+  for (const marker of [
+    "wsr:term-open",
+    "wsr:term-release",
+    "wsr:term-state",
+    "wsr:term-ack",
+    "wsr:term-write",
+    "wsr:term-resize",
+    "wsr:term-connect",
+    "wsr:term-refresh",
+    "wsr:term-close",
+    "wsr:term-recover",
+    "wsr:term-recovered",
+    "wsr:persist-prefs",
+    "wsr:persist-workspace",
+    "writePrefsMerge",
+    "webTerminals",
+    "readLegacyObject",
+    "prefs.v2",
+    "legacy",
+  ]) {
+    if (!shell.includes(marker)) throw new Error(`shell missing terminal/legacy marker: ${marker}`);
+  }
+  for (const forbidden of ["function TerminalTabBody", "xterm.js", "addon-fit.js", "mermaid.min.js", "chunks/markdown"]) {
+    if (shell.includes(forbidden)) throw new Error(`thin shell must not embed heavy terminal/UI code: ${forbidden}`);
+  }
+  if (shell.length > 100 * 1024) throw new Error(`thin shell exceeded 100 KB: ${shell.length}`);
+});
+
+check("standalone state imports legacy DSH-origin prefs/tabs once and persists terminal tabs", () => {
+  const storage = makeStorage();
+  const State = loadState(storage);
+  const legacy = {
+    prefs: {
+      theme: "light",
+      lang: "zh",
+      wrapLines: false,
+      autoSave: false,
+      treeCompact: false,
+      mdToc: true,
+      treeSort: { key: "type", dirsFirst: false },
+      searchPresets: [
+        { name: " TS only ", include: "*.ts", mode: "content" },
+        { name: "TS only", include: "*.js", mode: "name" },
+      ],
+      search: {
+        mode: "content",
+        include: "*.ts",
+        exclude: "dist/**",
+        caseSensitive: true,
+        wholeWord: true,
+        regex: true,
+        includeHidden: true,
+        respectGitignore: false,
+        excludeVcsDirs: false,
+        excludeNodeModules: false,
+        excludeBinary: false,
+        noFollowSymlinks: false,
+        respectDotIgnore: false,
+      },
+    },
+    workspaceId: "ws-import",
+    workspace: {
+      shown: true,
+      width: 480,
+      layout: "side",
+      tabs: {
+        activeType: "file",
+        active: { file: "file:src/app.ts", terminal: "terminal:s1:c1" },
+        tree: { expanded: ["src", "src/components"] },
+        instances: [
+          { key: "file:src/app.ts", type: "file", kind: "file", path: "src/app.ts", name: "app.ts", cursorLine: 12 },
+          {
+            key: "terminal:s1:c1",
+            type: "terminal",
+            kind: "terminal",
+            sessionId: "s1",
+            contentId: "c1",
+            terminalId: "host-term-1",
+            name: "Terminal",
+          },
+        ],
+      },
+    },
+  };
+  const first = State.importLegacy(legacy);
+  if (!first.prefs || !first.workspace) throw new Error(`first import did not apply: ${JSON.stringify(first)}`);
+  const prefs = JSON.parse(storage.getItem("dsh.workspace-region.v1.prefs.v2"));
+  if (prefs.wrapLines !== false || prefs.autoSave !== false || prefs.treeCompact !== false) {
+    throw new Error(`prefs booleans not migrated: ${JSON.stringify(prefs)}`);
+  }
+  if (prefs.treeSort?.key !== "type" || prefs.treeSort?.dirsFirst !== false) {
+    throw new Error(`treeSort not migrated: ${JSON.stringify(prefs.treeSort)}`);
+  }
+  if (prefs.mdToc !== true) throw new Error(`mdToc not migrated: ${JSON.stringify(prefs)}`);
+  if (
+    !Array.isArray(prefs.searchPresets) ||
+    prefs.searchPresets.length !== 1 ||
+    prefs.searchPresets[0].name !== "TS only" ||
+    prefs.searchPresets[0].include !== "*.ts" ||
+    prefs.searchPresets[0].mode !== "content"
+  ) {
+    throw new Error(`searchPresets not normalized/migrated: ${JSON.stringify(prefs.searchPresets)}`);
+  }
+  if (
+    prefs.search?.mode !== "content" ||
+    prefs.search?.include !== "*.ts" ||
+    prefs.search?.exclude !== "dist/**" ||
+    prefs.search?.caseSensitive !== true ||
+    prefs.search?.wholeWord !== true ||
+    prefs.search?.regex !== true ||
+    prefs.search?.includeHidden !== true ||
+    prefs.search?.respectGitignore !== false ||
+    prefs.search?.excludeVcsDirs !== false ||
+    prefs.search?.excludeNodeModules !== false ||
+    prefs.search?.excludeBinary !== false ||
+    prefs.search?.noFollowSymlinks !== false ||
+    prefs.search?.respectDotIgnore !== false
+  ) {
+    throw new Error(`search prefs not migrated: ${JSON.stringify(prefs.search)}`);
+  }
+  const workspace = JSON.parse(storage.getItem("dsh.workspace-region.v1.ws-import"));
+  if (workspace.shown !== true || workspace.width !== 480 || workspace.layout !== "side") {
+    throw new Error(`legacy workspace fields lost: ${JSON.stringify(workspace)}`);
+  }
+  const tabs = workspace.tabs;
+  if (tabs.activeFileKey !== "file:src/app.ts" || tabs.activeTerminalKey !== "terminal:s1:c1") {
+    throw new Error(`active keys not mapped from legacy shape: ${JSON.stringify(tabs)}`);
+  }
+  if (!tabs.tree.expanded.includes("src/components")) throw new Error("expanded tree not migrated");
+  const terminal = tabs.instances.find((row) => row.type === "terminal");
+  if (!terminal || terminal.sessionId !== "s1" || terminal.contentId !== "c1" || terminal.terminalId !== "host-term-1") {
+    throw new Error(`terminal row not normalized: ${JSON.stringify(terminal)}`);
+  }
+
+  // Second import must not overwrite standalone values the user already has.
+  storage.setItem("dsh.workspace-region.v1.prefs.v2", JSON.stringify({ ...prefs, theme: "dark" }));
+  storage.setItem("dsh.workspace-region.v1.ws-import", JSON.stringify({ ...workspace, shown: false }));
+  const second = State.importLegacy({
+    prefs: { ...legacy.prefs, wrapLines: true },
+    workspaceId: "ws-import",
+    workspace: { shown: true, width: 999, tabs: { instances: [] } },
+  });
+  if (second.prefs || second.workspace) throw new Error(`second import must be a no-op: ${JSON.stringify(second)}`);
+  if (JSON.parse(storage.getItem("dsh.workspace-region.v1.prefs.v2")).theme !== "dark") {
+    throw new Error("standalone prefs overwritten by legacy re-import");
+  }
+  if (JSON.parse(storage.getItem("dsh.workspace-region.v1.ws-import")).shown !== false) {
+    throw new Error("standalone workspace overwritten by legacy re-import");
+  }
+
+  // Terminal tab helpers update active keys and persist round-trip.
+  let live = State.normalizeTabs(tabs);
+  live = State.openTerminalInstance(live, { sessionId: "s2", contentId: "c2", name: "Second" });
+  if (live.activeTerminalKey !== "terminal:s2:c2" || live.instances.filter((row) => row.type === "terminal").length !== 2) {
+    throw new Error(`openTerminalInstance failed: ${JSON.stringify(live)}`);
+  }
+  live = State.closeInstance(live, "terminal:s2:c2");
+  if (live.activeTerminalKey !== "terminal:s1:c1") throw new Error(`terminal close fallback failed: ${JSON.stringify(live)}`);
+  live = State.attachTerminalInstance(live, "s3", { id: "host-9", title: "Attached" });
+  if (!live.instances.some((row) => row.terminalId === "host-9" && row.key.includes("attach:host-9"))) {
+    throw new Error(`attachTerminalInstance failed: ${JSON.stringify(live)}`);
+  }
+  State.writePersisted("ws-import", live);
+  const reloaded = State.readPersisted("ws-import");
+  if (!reloaded.tabs.instances.some((row) => row.type === "terminal" && row.terminalId === "host-9")) {
+    throw new Error(`terminal tabs did not persist round-trip: ${JSON.stringify(reloaded.tabs)}`);
+  }
+
+  // Split panes: normalized persistence, drop-to-split, focus/ratios/remove and
+  // close compaction. The pane list itself is the split model (2+ = split).
+  const persistedSplit = State.normalizeTabs({
+    activeType: "file",
+    active: { file: "file:a.txt" },
+    panes: ["file:a.txt", "file:b.txt"],
+    paneCols: [1, 3],
+    activePane: 1,
+    tree: { expanded: ["src"] },
+    instances: [
+      { key: "file:a.txt", type: "file", kind: "file", path: "a.txt" },
+      { key: "file:b.txt", type: "file", kind: "file", path: "b.txt" },
+      { key: "file:c.txt", type: "file", kind: "file", path: "c.txt" },
+    ],
+  });
+  if (
+    persistedSplit.panes.length !== 2 ||
+    persistedSplit.panes[0] !== "file:a.txt" ||
+    persistedSplit.panes[1] !== "file:b.txt" ||
+    Math.abs(persistedSplit.paneCols[0] - 0.25) > 0.0001 ||
+    persistedSplit.activePane !== 1
+  ) {
+    throw new Error(`persisted split not normalized: ${JSON.stringify(persistedSplit)}`);
+  }
+  const unsplit = State.normalizeTabs({
+    activeType: "file",
+    active: { file: "file:a.txt" },
+    panes: [],
+    instances: persistedSplit.instances,
+  });
+  if (unsplit.panes.length !== 0 || unsplit.paneCols.length !== 0) {
+    throw new Error(`unsplit tabs kept panes: ${JSON.stringify(unsplit)}`);
+  }
+  const splitRight = State.dropIntoPane(unsplit, 0, "file:b.txt", { visible: "file:a.txt", side: "right" });
+  if (
+    splitRight.panes.length !== 2 ||
+    splitRight.panes[0] !== "file:a.txt" ||
+    splitRight.panes[1] !== "file:b.txt" ||
+    splitRight.activePane !== 1 ||
+    splitRight.activeFileKey !== "file:b.txt"
+  ) {
+    throw new Error(`drop-to-split right failed: ${JSON.stringify(splitRight)}`);
+  }
+  const splitLeft = State.dropIntoPane(unsplit, 0, "file:b.txt", { visible: "file:a.txt", side: "left" });
+  if (splitLeft.panes[0] !== "file:b.txt" || splitLeft.panes[1] !== "file:a.txt" || splitLeft.activePane !== 0) {
+    throw new Error(`drop-to-split left failed: ${JSON.stringify(splitLeft)}`);
+  }
+  const resized = State.setPaneCols(splitRight, [3, 1]);
+  if (Math.abs(resized.paneCols[0] - 0.75) > 0.0001 || Math.abs(resized.paneCols[1] - 0.25) > 0.0001) {
+    throw new Error(`pane ratios not normalized: ${JSON.stringify(resized.paneCols)}`);
+  }
+  const focused = State.focusPane(splitRight, 0);
+  if (focused.activePane !== 0 || focused.activeFileKey !== "file:a.txt") {
+    throw new Error(`focusPane failed: ${JSON.stringify(focused)}`);
+  }
+  const splitThree = State.splitFile(splitRight, "file:c.txt");
+  if (splitThree.panes.length !== 3 || splitThree.panes[2] !== "file:c.txt" || splitThree.activeFileKey !== "file:c.txt") {
+    throw new Error(`splitFile did not grow panes: ${JSON.stringify(splitThree)}`);
+  }
+  const removedPane = State.removePane(splitRight, 1);
+  if (removedPane.panes.length !== 0 || removedPane.activeFileKey !== "file:a.txt" || removedPane.paneCols.length !== 0) {
+    throw new Error(`removePane did not collapse split: ${JSON.stringify(removedPane)}`);
+  }
+  const closedSplit = State.closeInstance(splitRight, "file:a.txt");
+  if (closedSplit.panes.length !== 0 || closedSplit.activeFileKey !== "file:b.txt") {
+    throw new Error(`closeInstance did not compact split: ${JSON.stringify(closedSplit)}`);
+  }
+  const closedMany = State.closeMany(splitRight, ["file:a.txt"]);
+  if (closedMany.panes.length !== 0 || closedMany.activeFileKey !== "file:b.txt") {
+    throw new Error(`closeMany did not compact split: ${JSON.stringify(closedMany)}`);
+  }
+  if (
+    !State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { ...State.DEFAULT_SEARCH_PREFS, mode: "content", include: "*.ts" }) ||
+    State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { mode: "name", include: "*.ts" })
+  ) {
+    throw new Error("sameSearchPrefs comparison mismatch");
+  }
+});
+
+check("terminal/tasks dictionaries and chunk allowlist keep both languages and honest tasks placeholder", () => {
+  const i18n = readFileSync(path.join(pluginDir, "standalone", "i18n.js"), "utf8");
+  for (const key of [
+    "terminal.directUnsupported",
+    "terminal.landing",
+    "terminal.new",
+    "terminal.refreshList",
+    "terminal.existing",
+    "terminal.attach",
+    "terminal.status.loading",
+    "terminal.status.disconnected",
+    "terminal.closeConfirm",
+    "tasks.placeholder",
+  ]) {
+    const occurrences = i18n.split(`"${key}"`).length - 1;
+    if (occurrences < 2) throw new Error(`i18n key missing from both zh/en dictionaries: ${key} (${occurrences})`);
+  }
+  if (!i18n.includes("任务页暂不可用") || !i18n.includes("Tasks are unavailable")) {
+    throw new Error("tasks placeholder is not explicit in both languages");
+  }
+  if (!i18n.includes("webTerminals") || !i18n.includes("独立直开模式暂不支持终端")) {
+    throw new Error("terminal capability boundary copy missing");
+  }
+  const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
+  for (const marker of [
+    "wsr:term-open",
+    "wsr:term-state",
+    "wsr:term-recovered",
+    "wsr:term-write",
+    "wsr:term-resize",
+    "wsr:term-ack",
+    "wsr:term-close",
+    "wsr:term-release",
+    "State.importLegacy",
+    "loadTerminalRuntime",
+    "TerminalTabBody",
+    "TerminalPage",
+  ]) {
+    if (!app.includes(marker)) throw new Error(`standalone app missing terminal/migration marker: ${marker}`);
+  }
+  const chunks = readFileSync(path.join(pluginDir, "host", "chunks.js"), "utf8");
+  for (const name of ["xterm.js", "addon-fit.js", "xterm.css", "markdown.js", "mermaid.min.js"]) {
+    if (!chunks.includes(name)) throw new Error(`daemon chunk allowlist missing ${name}`);
+  }
+});
+
+check("optional Desktop webview container, proxy popout fallback and authenticated bridge markers exist", () => {
+  const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+  for (const marker of [
+    "desktopBrowserBridge",
+    "desktop-webview",
+    "window.dshDesktop",
+    "bridge.acquire",
+    "bridge.release",
+    "webview",
+    "console-message",
+    "__WSR_WEBVIEW__:",
+    "wsr_embed",
+    "contentWindow.postMessage",
+    "fallbackWebview",
+    "webviewFallback",
+    "popoutUrl",
+    "data-wsr-popout",
+    "Open in new window",
+  ]) {
+    if (!shell.includes(marker)) throw new Error(`thin shell missing webview/proxy/popout marker: ${marker}`);
+  }
+  const shellRoute = readFileSync(path.join(pluginDir, "host", "routes", "daemon-shell.js"), "utf8");
+  for (const marker of ["/workspace-region/daemon/proxy", "proxyDaemonRequest", "wantsProxy", "x-wsr-strategy"]) {
+    if (!shellRoute.includes(marker)) throw new Error(`daemon shell route missing proxy marker: ${marker}`);
+  }
+  const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
+  for (const marker of [
+    "__WSR_WEBVIEW__:",
+    "webviewEmbedded",
+    "webviewBridgeId",
+    "wsr_embed",
+    "dsh-app://app",
+    "access_token",
+  ]) {
+    if (!app.includes(marker)) throw new Error(`standalone app missing webview/proxy marker: ${marker}`);
+  }
+  const proxy = readFileSync(path.join(pluginDir, "host", "daemon-proxy.js"), "utf8");
+  for (const marker of ["proxyDaemonRequest", "wsr_token", "authorization", "FORWARDED_REQUEST_HEADERS"]) {
+    if (!proxy.includes(marker)) throw new Error(`daemon proxy missing marker: ${marker}`);
+  }
+});
+
+check("host composition root exposes only the daemon lifecycle route and keeps shared route modules", () => {
+  const index = readFileSync(path.join(pluginDir, "index.js"), "utf8");
+  if (!index.includes("handleDaemonShell")) throw new Error("index.js does not mount daemon shell route");
+  for (const forbidden of [
+    "import { handleFs }",
+    "import { handleGit }",
+    "import { handleVcs }",
+    "import { handleRaw }",
+    "import { handleResource }",
+    "import { handleClientLog }",
+    "import { handleChunk }",
+    "workspace-region/fs",
+    "workspace-region/git",
+    "workspace-region/res",
+  ]) {
+    if (index.includes(forbidden)) throw new Error(`index.js still wires a retired Host route: ${forbidden}`);
+  }
+  for (const modulePath of [
+    "host/routes/fs.js",
+    "host/routes/git.js",
+    "host/routes/tortoise.js",
+    "host/routes/files.js",
+    "host/routes/res.js",
+    "host/routes/clientlog.js",
+    "host/routes/daemon.js",
+  ]) {
+    if (!existsSync(path.join(pluginDir, modulePath))) throw new Error(`shared daemon route module missing: ${modulePath}`);
+  }
+  const daemon = readFileSync(path.join(pluginDir, "daemon", "server.js"), "utf8");
+  for (const used of ["handleFs", "handleGit", "handleVcs", "handleRaw", "handleResource", "handleClientLog", "handleChunk"]) {
+    if (!daemon.includes(used)) throw new Error(`daemon server does not reuse ${used}`);
+  }
+});
+
+console.log(`\n== phase4-smoke: ${passed} passed, ${failed} failed`);
+process.exit(failed === 0 ? 0 : 1);

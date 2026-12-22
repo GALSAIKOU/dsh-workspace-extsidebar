@@ -16,12 +16,15 @@
 
 | 步骤 | 脚本 | 断言 |
 |---|---|---|
-| 静态检查 | `tests/check-static.ps1` | JS 语法（node --check）、JSON 可解析、包名/版本/inject、cordis patch name 与包名一致、`files` 条目存在、locale 元数据、无旧名残留、PS1 带 UTF-8 BOM |
+| 静态检查 | `tests/check-static.ps1` | JS 语法（node --check）、JSON 可解析、包名/版本/inject、cordis patch name 与包名一致、`files` 条目存在、locale 元数据、无旧名残留、PS1 带 UTF-8 BOM、旧 `client.js`/`verify/render-smoke.mjs` 不存在 |
 | PII 扫描 | `tests/check-pii.ps1` | 无绝对用户路径、邮箱、内网 IP、密钥形态、私钥块、赋值型口令、手机号、本机机器名 |
-| 渲染冒烟 | `packages/dsh-workspace-extsidebar/verify/render-smoke.mjs` | 34 个渲染场景 + 48 项附加检查全绿（含设置面板、5 类页签、窄栏降级、窄栏工具栏折叠、完整性门、拖放分屏、树菜单、Tortoise 子菜单与嵌套仓库识别） |
+| Host 冒烟 | `tests/host-smoke.mjs` | 共享路由、Host 围栏与仅生命周期路由 |
+| Daemon 冒烟 | `tests/daemon-smoke.mjs` | daemon 独立进程生命周期/token 围栏/bootstrap/list/read/save/search/replace/git/watch（含多路径 POST）/静态壳 |
+| 独立 UI 冒烟 | `tests/standalone-ui-smoke.mjs` | headless Edge/CDP：文件树/搜索/替换/编辑保存/图片/Markdown TOC+Mermaid/HTML 沙箱/JSONL/文件查找/行跳转/替换/搜索预设/紧凑目录链/分屏/页签菜单/批量关闭/代理挂载/零异常（无浏览器时 SKIP） |
+| 薄壳/桥冒烟 | `tests/phase3-smoke.mjs`、`tests/shell-ui-smoke.mjs`、`tests/phase4-smoke.mjs` | 生命周期/围栏/代理策略/跨源 iframe OOPIF/postMessage+终端桥/旧数据迁移/可选 Desktop webview 与独立窗口标记/旧文件已删除 |
 | 组合校验 | `tests/verify-composition.ps1` | 临时 home 指向真实 profile 跑 `dsh --dump-config`：两个 `# ==` bundle 均进入组合、loader 行 `workspace-extsidebar` 存在、无 `cannot resolve`、宿主版本为 0.3.0-rc.4 |
 
-预期总耗时 < 30s（组合校验含一次 DSH 启动）。
+预期总耗时约 30–60s（含真实 headless Edge/CDP 浏览器冒烟与一次 DSH 组合校验）。
 
 ## 二、隔离安装验收
 
@@ -37,6 +40,9 @@
 ## 三、真机 UI 验收
 
 前置：`.\tools\install.ps1 -Dev`（或复制模式）→ 完全退出并重启 DSH Desktop → 刷新页面。
+验证优先使用隔离 home / 独立实例（见 `docs/TEMP-VERIFICATION-HOME.md`）；L2 容器/桥接/远程代理/Desktop webview
+的自动与隔离真机证据见 `packages/dsh-workspace-extsidebar/docs/DESIGN-l2-standalone.md` Phase 2–5 与
+`tmp/evidence/l2-phase{2,3,4,5}/`。下表为人工清单，历史 F11/F12 的下载/上传入口已按产品决策移除。
 
 ### 3.1 安装与入口
 

@@ -12,7 +12,7 @@
       └── vendor/ripgrep/@vscode/{ripgrep,ripgrep-win32-x64}
 
   bundle 内容只复制各自 package.json 的 `files` 白名单（与 npm 同源），
-  主插件额外带 verify/render-smoke.mjs；设计稿、开发文档、测试与笔记不进入产物。
+  设计稿、开发文档、测试与笔记不进入产物。
 
   构建后自动按 SHA256SUMS.txt 回验，并可选打 zip。
 
@@ -48,17 +48,14 @@ function Copy-Tree([string]$Source, [string]$Destination) {
 
 # 按 package.json 的 files 白名单复制 bundle（与 npm 打包同源），仓库内的设计稿、
 # 开发文档、测试与笔记不进入产物。每条白名单必须至少命中一个文件，防止改了
-# files 却漏带运行文件。主插件额外带渲染冒烟：离线包 README 的校验步骤要用。
-$bundleExtras = @{
-  'dsh-workspace-extsidebar' = @('verify/render-smoke.mjs')
-}
+# files 却漏带运行文件。
 
 function Copy-Bundle([string]$Name, [string]$Source, [string]$Destination) {
   $pkg = Get-PackageJson (Join-Path $Source 'package.json')
   if (-not $pkg.files) { throw "bundle $Name 的 package.json 缺少 files 白名单" }
   New-Item -ItemType Directory -Path $Destination -Force | Out-Null
   $all = Get-ChildItem -LiteralPath $Source -Recurse -File
-  $entries = @('package.json') + @($pkg.files) + @($bundleExtras[$Name])
+  $entries = @('package.json') + @($pkg.files)
   foreach ($entry in $entries) {
     if (-not $entry) { continue }
     $pattern = $entry.Replace('\', '/')
