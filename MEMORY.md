@@ -20,16 +20,17 @@
 
 ## 仓库事实
 
-- 主插件版本 `0.9.0`（0.7.7=离线包导入基线，0.8.0=改名基线，0.8.1=许可证署名同步，0.9.0=搜索/自动保存/SVN/快捷键/容错批次）；fork `0.3.0-rc.4.4col.1`（上游 ui-layout 在 rc.2→rc.4 字节一致，无新增移植项，版本号随宿主同步；版本规则 `<宿主版本>.4col.N`；.1=重基线宿主 0.3.0-rc.2：inertProps、拖拽 0 位移守卫与上游合流、`useSidebarOccupied`、`dsh.layout.widths` 宽度持久化（workspacebar 偏好仍归插件）、ThemePresenter 样式观察器；0.2.2-rc.5.4col.3 的转移式拖拽保留）
+- 主插件版本 `0.9.0`；fork `0.3.0-rc.4.4col.1`（版本规则 `<宿主版本>.4col.N`；0.3.0-rc.4 上游 ui-layout 与 rc.2 字节一致，无新增移植项；workspacebar 偏好仍归插件；含 inertProps、拖拽守卫、宽度持久化、ThemePresenter、转移式拖拽）
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
 - 页签条行数：`prefs.instRows`（1 / 2，默认 1）；设置页「页签条」下拉与页签条「▾（更多）」底部快捷按钮共用；两行时 `.wsr-instbar[data-rows='2']` 换行并在条内纵向滚动；打开 / 切换 / 恢复页签后 `revealInScrollBox()` 自动把当前页签滚入可视区（单行横向 / 两行纵向，不滚动祖先）
 - Host 路由前缀：`/workspace-region/{bundle,fs,git,vcs,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md；upload/archive/download 已随下载/上传能力整体移除，见 docs/CLEANUP-legacy-compat.md）
 - Host 半布局：`index.js` 仅入口（inject/apply/路由表），实现拆在 `host/`（共享层 log/wire/router/workspace/chunks/ripgrep/search-globs + `routes/` 按路由组一文件）；纯 SVN 解析留插件根 `vcs.js`（host-smoke 按路径 import）；`package.json` files 白名单含 `host/*.js` + `host/routes/*.js`
-- Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（`ProcPath`/`Directory`，含 WOW6432Node）与 Program Files 回退；`/vcs/tools` 返回可用性与命令白名单，`/vcs/repo` 按目标路径向上找最近**有效** `.git`/`.svn` 工作副本（Git 含 `HEAD` 或 `gitdir:` 目标含 `HEAD`；SVN 非空 `wc.db`；空占位目录跳过，子目录独立仓库优先，工作区根/外层 checkout 回退；亦接受 `{sessionId, token}` 走 `externalTargetOf` + 无边界搜索），`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`（同样支持 token）；`path` 分支仅放行工作区内路径与白名单 `/command`；客户端页签右键统一走 `tabTortoiseTarget(row)`（文件页签 / 改动页签 / 外部 token 页签）
-- 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内搜索快捷键为插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索 / `Ctrl+G` 物理行跳转，仅焦点在第四栏时生效）；物理行跳转覆盖文本/代码预览与编辑态、Markdown 渲染块（chunk 输出 `data-src-line`）、JSONL 物理行，HTML 预览仅编辑态可用；内容区（代码/Markdown/JSONL 预览与编辑框）有选区时快捷键用选区预填查询（Ctrl+Shift+F 预填工作区搜索并把名称模式切到内容模式；空白折叠为单空格、>1000 字符忽略；查找框自身/HTML iframe 内选区不参与；先 Ctrl+F 再 Ctrl+Shift+F 时用查找框当前查询补位，替换框除外；查找条已打开时再按 Ctrl+F 会重新聚焦查找框并全选原查询）
-- 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换
-- 名称搜索：插件路由 `GET /workspace-region/res/names?sessionId&q&hidden&gitignore`，流式 NDJSON（256 条 / 120ms 一帧）；ripgrep 列文件 + BFS 补目录，无总量上限、含空目录；ignore/hidden 语义不变；符号链接/目录联接不跟随
+- Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（含 WOW6432Node）与 Program Files 回退；`/vcs/tools` 返回可用性与命令白名单；`/vcs/repo` 按目标路径向上找最近有效 `.git`/`.svn`（支持 `{sessionId,token}` 外部路径）；`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`（支持 token；`path` 仅工作区内+白名单）；客户端页签右键走 `tabTortoiseTarget(row)`
+- 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内快捷键插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索 / `Ctrl+G` 物理行跳转，仅焦点在第四栏生效）；物理行跳转覆盖文本/代码/编辑/Markdown/JSONL，HTML 仅编辑态；内容区选区预填查询（Ctrl+Shift+F 切内容模式并同步 `tabs.search.mode`；空白折叠单空格、不设长度上限；查找框自身/HTML iframe 不参与；先 Ctrl+F 再 Ctrl+Shift+F 用查找框当前值；查找条打开时 Ctrl+F 重新聚焦全选）
+- 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换；每文件全部命中保留（预览 50 行可展开）；参数编码 >6000 字符改 POST JSON；`done.partial`（rg exit 2）在计数旁显示警告
+- 名称搜索：插件路由 `/workspace-region/res/names`（GET，长参数 POST），流式 NDJSON（256 条 / 120ms 一帧）；ripgrep 列文件 + BFS 补目录，无总量/查询长度上限、含空目录；ignore/hidden 语义不变；符号链接/目录联接不跟随
+- 上限清理：编辑无行数上限、>1M 字符分块原子写（saveBegin/Chunk/Commit）；读遇宿主 2MiB byte cap 回退 `/res/read`；替换无 5MiB 跳过并出 skip 报告；实例无 20 上限；Git 历史/图分页；glob 无 24/选区无 1000 字符上限（详见 CHANGELOG 2026-12-22）
 - 终端页（B5）：宿主 `webTerminals` 服务（`view/close/recover`，结构化探测、不 inject）+ vendor xterm 6.0.0/addon-fit（`chunks/xterm.js` 等，懒加载）；实例键 `terminal:<sessionId>:<contentId>`，`contentId` = 宿主 `dsh.terminal.binding.v1.*` 恢复绑定；切页签只 detach、关页签确认后终止进程；xterm 快照帧 `reset`+写入、写后 `acknowledge`
 - 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取
 - 插件日志：`~/.dsh/logs/dsh-workspace-extsidebar.log`（宿主初始化/路由与客户端错误共用）

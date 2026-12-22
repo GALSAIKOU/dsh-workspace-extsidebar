@@ -71,11 +71,10 @@ window.__ModuleLoader__.load({
     // Level-one types. `file` is the only type with a body in B1; the others are
     // declared now so the type bar, instance model, and persistence are stable.
     const TAB_TYPES = ["file", "changes", "git", "tasks", "terminal"];
-    const INSTANCES_PER_TYPE_MAX = 20;
-    // Editing and the read-only preview both read the WHOLE file (paged until
-    // eof) and are refused past this cap; past the cap the file is read-only,
-    // so a save can never truncate it. The old pager UI was removed by request.
-    const MAX_EDIT_LINES = 50000;
+    // Saves stay on the single JSON request while ≤1M JS chars (worst-case
+    // JSON escaping is ≤6 bytes/char, below the host's 8 MiB JSON body cap).
+    // Larger drafts page through the host's atomic chunked-save session.
+    const SAVE_CHUNK_CHARS = 1000000;
     // Large read-only previews (text / code) render as content-visibility
     // chunks instead of one giant text node: Chromium then lays out and paints
     // only the chunks near the viewport, so opening a 14k+ line file no longer
@@ -91,12 +90,6 @@ window.__ModuleLoader__.load({
     // of creating tens of thousands of DOM nodes up front.
     const JSONL_VIRTUAL_LINES = 1000;
     const JSONL_ROW_HEIGHT = 26.5;
-    // The editor's wrapped-line gutter is measured through an off-screen
-    // mirror of the whole draft, which forces a full text layout per keystroke.
-    // Keep that accurate measurement for normal files; past this many lines
-    // the gutter falls back to the fixed line-height stride so typing a large
-    // file never pays the mirror layout cost on every key.
-    const EDITOR_MIRROR_MAX_LINES = 2000;
     // Search results render in batches so a large result set never blocks the
     // UI in one paint (feedback #2).
     const SEARCH_BATCH = 200;
@@ -106,9 +99,10 @@ window.__ModuleLoader__.load({
     // finished result sets still survive a reload, and larger ones re-run
     // from the persisted query on mount.
     const SEARCH_PERSIST_MAX = 2000;
-    // Content-search streaming cadence and per-file preview cap. The COUNT of
-    // hits is always the real total; only the lines drawn under one file are
-    // capped so a hot file cannot flood the list.
+    // Content-search streaming cadence and per-file preview page size. Every
+    // hit is kept on the group; the tree draws this many lines per file up
+    // front and offers an explicit "show more" row for the rest so a hot file
+    // neither floods the first paint nor hides later hits.
     const CONTENT_FLUSH_MS = 120;
     const CONTENT_HUNKS_PER_FILE = 50;
     // The column's own shortcuts are LOCAL (not registered with the host
@@ -227,6 +221,7 @@ window.__ModuleLoader__.load({
       "file.failed": "读取失败：{message}",
       "file.retry": "重试",
       "file.truncated": "目录条目过多，仅显示前 {count} 项。",
+      "file.search.partial": "搜索可能不完整：部分文件或目录无法读取。",
       "file.noCarrier": "该工作区没有可用会话，无法读取文件。请先在该工作区打开一个会话。",
       "file.empty": "这个工作区还没有可列出的文件。",
       "file.search.empty": "没有匹配的文件。",
@@ -349,7 +344,17 @@ window.__ModuleLoader__.load({
       "file.search.replaceRunning": "正在替换（已改 {files} 个文件、{count} 处）…",
       "file.search.replaceDone": "已在 {files} 个文件中替换 {count} 处",
       "file.search.replaceDoneSkipped": "已在 {files} 个文件中替换 {count} 处（跳过 {skipped} 个，失败 {failed} 个）",
+      "file.search.replaceReportSummary": "上次替换结果：已改 {files} 个文件、{count} 处；跳过 {skipped} 个，失败 {failed} 个",
+      "file.search.replaceSkippedLabel": "跳过：",
+      "file.search.replaceFailedLabel": "失败：",
+      "file.search.replaceReportClose": "关闭替换结果",
+      "file.search.skip.dirty": "页签有未保存修改",
+      "file.search.skip.binary": "二进制文件",
+      "file.search.skip.unmatched": "匹配结果与搜索不一致",
+      "file.search.skip.unknown": "未知原因",
       "file.search.replaceEmpty": "没有可替换的匹配项。",
+      "file.search.moreHits": "显示其余 {count} 行",
+      "file.search.fewerHits": "收起命中行",
       "file.name.placeholder": "名称…",
       "file.create": "创建",
       "file.rename.apply": "重命名",
@@ -473,6 +478,9 @@ window.__ModuleLoader__.load({
       "git.history.title": "提交历史",
       "git.graph.title": "提交图",
       "git.show.title": "提交详情",
+      "git.loadMore": "加载更多",
+      "git.loadingMore": "正在加载更多…",
+      "git.loadedAll": "已加载全部 {count} 条",
       "git.stage": "暂存",
       "git.unstage": "取消暂存",
       "git.discard": "丢弃",
@@ -607,6 +615,7 @@ window.__ModuleLoader__.load({
       "file.failed": "Read failed: {message}",
       "file.retry": "Retry",
       "file.truncated": "Too many entries; showing the first {count}.",
+      "file.search.partial": "Search may be incomplete: some files or folders could not be read.",
       "file.noCarrier": "This workspace has no usable session, so files cannot be read. Open a session in this workspace first.",
       "file.empty": "This workspace has no listable files yet.",
       "file.search.empty": "No matching files.",
@@ -729,7 +738,17 @@ window.__ModuleLoader__.load({
       "file.search.replaceRunning": "Replacing ({files} files, {count} matches)…",
       "file.search.replaceDone": "Replaced {count} matches in {files} files",
       "file.search.replaceDoneSkipped": "Replaced {count} matches in {files} files ({skipped} skipped, {failed} failed)",
+      "file.search.replaceReportSummary": "Last replace: {count} matches in {files} files; {skipped} skipped, {failed} failed",
+      "file.search.replaceSkippedLabel": "Skipped:",
+      "file.search.replaceFailedLabel": "Failed:",
+      "file.search.replaceReportClose": "Close replace report",
+      "file.search.skip.dirty": "tab has unsaved edits",
+      "file.search.skip.binary": "binary file",
+      "file.search.skip.unmatched": "ripgrep and matcher disagree",
+      "file.search.skip.unknown": "unknown reason",
       "file.search.replaceEmpty": "No matches to replace.",
+      "file.search.moreHits": "Show {count} more lines",
+      "file.search.fewerHits": "Show fewer lines",
       "file.name.placeholder": "Name…",
       "file.create": "Create",
       "file.rename.apply": "Rename",
@@ -853,6 +872,9 @@ window.__ModuleLoader__.load({
       "git.history.title": "Commit history",
       "git.graph.title": "Commit graph",
       "git.show.title": "Commit detail",
+      "git.loadMore": "Load more",
+      "git.loadingMore": "Loading more…",
+      "git.loadedAll": "All {count} loaded",
       "git.stage": "Stage",
       "git.unstage": "Unstage",
       "git.discard": "Discard",
@@ -1343,7 +1365,7 @@ window.__ModuleLoader__.load({
       // Workspace search: the live query plus its rendered result pages. Hits
       // arrive in growing batches (never one giant paint), so `searchShown`
       // is how many leading results are currently mounted.
-      search: { query: "", mode: "name", matches: null, state: "idle", error: undefined, truncated: false, shown: 0, scanned: 0, running: false },
+      search: { query: "", mode: "name", matches: null, state: "idle", error: undefined, truncated: false, partial: false, shown: 0, scanned: 0, running: false },
       instances: [],
       active: { file: null, changes: null, git: null, tasks: null, terminal: null },
     };
@@ -1504,6 +1526,7 @@ window.__ModuleLoader__.load({
         state: ["idle", "loading", "done", "error"].includes(storedSearch.state) ? storedSearch.state : "idle",
         error: typeof storedSearch.error === "string" ? storedSearch.error : undefined,
         truncated: storedSearch.truncated === true,
+        partial: storedSearch.partial === true,
         shown: typeof storedSearch.shown === "number" ? storedSearch.shown : 0,
         scanned: typeof storedSearch.scanned === "number" ? storedSearch.scanned : 0,
         running: storedSearch.running === true,
@@ -1685,17 +1708,10 @@ window.__ModuleLoader__.load({
           active: { ...tabs.active, file: key },
         };
       }
-      let instances = [
+      const instances = [
         ...tabs.instances,
         { key, type: "file", kind: "file", path, name: baseName(path), cursorLine: cursorLine, unread: background },
       ];
-      const same = instances.filter((row) => row.type === "file");
-      if (same.length > INSTANCES_PER_TYPE_MAX) {
-        const dropped = new Set(
-          same.slice(0, same.length - INSTANCES_PER_TYPE_MAX).map((row) => row.key),
-        );
-        instances = instances.filter((row) => !dropped.has(row.key));
-      }
       if (background) return { ...tabs, instances };
       return {
         ...tabs,
@@ -1739,7 +1755,7 @@ window.__ModuleLoader__.load({
         );
         return { ...tabs, activeType: "file", instances, active: { ...tabs.active, file: key } };
       }
-      let instances = [
+      const instances = [
         ...tabs.instances,
         {
           key,
@@ -1753,11 +1769,6 @@ window.__ModuleLoader__.load({
           unread: false,
         },
       ];
-      const same = instances.filter((row) => row.type === "file");
-      if (same.length > INSTANCES_PER_TYPE_MAX) {
-        const dropped = new Set(same.slice(0, same.length - INSTANCES_PER_TYPE_MAX).map((row) => row.key));
-        instances = instances.filter((row) => !dropped.has(row.key));
-      }
       return { ...tabs, activeType: "file", instances, active: { ...tabs.active, file: key } };
     }
 
@@ -1850,7 +1861,7 @@ window.__ModuleLoader__.load({
         typeof options.name === "string" && options.name !== ""
           ? options.name
           : localized(undefined, "tab.terminal", "终端", "Terminal");
-      let instances = [
+      const instances = [
         ...tabs.instances,
         {
           key,
@@ -1865,11 +1876,6 @@ window.__ModuleLoader__.load({
           unread: false,
         },
       ];
-      const same = instances.filter((row) => row.type === "terminal");
-      if (same.length > INSTANCES_PER_TYPE_MAX) {
-        const dropped = new Set(same.slice(0, same.length - INSTANCES_PER_TYPE_MAX).map((row) => row.key));
-        instances = instances.filter((row) => !dropped.has(row.key));
-      }
       return { ...tabs, activeType: "terminal", instances, active: { ...tabs.active, terminal: key } };
     }
 
@@ -2871,6 +2877,8 @@ window.__ModuleLoader__.load({
         ".wsr-filterFoot{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding-top:2px}",
         // ---- content-search result rows ---------------------------------
         ".wsr-hunkRow{display:flex;align-items:baseline;gap:6px;padding:1px 8px 1px 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;overflow:hidden}",
+        ".wsr-hunkMore{color:var(--dsw-alias-state-business-primary,#2563eb)}",
+        ".wsr-truncatedRow{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);cursor:default;white-space:normal;padding-top:2px;padding-bottom:2px}",
         ".wsr-hunkRow:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-hunkLine{flex:none;min-width:34px;text-align:right;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);color:var(--dsw-alias-label-disabled,var(--dsw-alias-label-secondary))}",
         ".wsr-hunkText{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace)}",
@@ -3072,9 +3080,11 @@ window.__ModuleLoader__.load({
         ".wsr-editorGutterLayer{position:absolute;top:0;left:0;right:0;height:0}",
         ".wsr-editorLineNo{position:absolute;left:0;right:0;box-sizing:border-box;padding:0 8px 0 10px;text-align:right;white-space:pre;line-height:18px;height:18px}",
         ".wsr-editorArea{flex:1;min-width:0;height:100%;box-sizing:border-box;border:0;resize:none;padding:8px 12px;background:transparent;color:inherit;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px;outline:none;white-space:pre;overflow:auto}",
-        // Off-screen mirror used only to measure physical line tops under
-        // the same font / width / wrap as the textarea (no DOM per line).
-        ".wsr-editorMirror{position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;tab-size:8;padding:0;margin:0;border:0;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
+        // Off-screen probe used to measure a physical line's wrap rows under
+        // the same font / width / wrap as the textarea. Only edited lines are
+        // measured (the whole document is never laid out per keystroke).
+        ".wsr-editorMirror{position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;tab-size:8;padding:0;margin:0;border:0;box-sizing:content-box;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:12px;line-height:18px}",
+        ".wsr-editorMirrorLine{display:block;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal}",
         ".wsr-conflict{display:flex;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-subtle,transparent)}",
         ".wsr-conflictText{flex:1;min-width:0;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-pager{display:flex;align-items:center;gap:6px;flex:none}",
@@ -3099,6 +3109,8 @@ window.__ModuleLoader__.load({
         ".wsr-previewBody[data-md='true']{overflow:hidden}",
         ".wsr-mdHit{background:color-mix(in srgb,var(--dsw-alias-state-warning,#d97706) 35%,transparent);color:inherit;border-radius:2px;padding:0 1px}",
         ".wsr-mdHitActive{background:var(--dsw-alias-state-business-primary,#2563eb);color:#fff}",
+        ".wsr-markdownBody::highlight(wsr-md-find){background:color-mix(in srgb,var(--dsw-alias-state-warning,#d97706) 35%,transparent);color:inherit}",
+        ".wsr-markdownBody::highlight(wsr-md-find-active){background:var(--dsw-alias-state-business-primary,#2563eb);color:#fff}",
         ".wsr-markdownBody h1,.wsr-markdownBody h2,.wsr-markdownBody h3,.wsr-markdownBody h4,.wsr-markdownBody h5,.wsr-markdownBody h6{line-height:1.35;margin:16px 0 8px;font-weight:600}",
         ".wsr-markdownBody h1{font-size:20px}.wsr-markdownBody h2{font-size:17px}.wsr-markdownBody h3{font-size:15px}.wsr-markdownBody h4,.wsr-markdownBody h5,.wsr-markdownBody h6{font-size:13px}",
         ".wsr-markdownBody p{margin:8px 0}",
@@ -3134,6 +3146,13 @@ window.__ModuleLoader__.load({
         ".wsr-inlineBtnGhost:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-notice{padding:6px 10px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}",
         ".wsr-noticeError{color:var(--dsw-alias-label-danger,#dc2626)}",
+        ".wsr-replaceReport{flex:none;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent);padding:6px 10px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}",
+        ".wsr-replaceReportHead{display:flex;align-items:flex-start;gap:6px}",
+        ".wsr-replaceReportTitle{flex:1;min-width:0}",
+        ".wsr-replaceReportList{max-height:120px;overflow:auto;margin-top:4px;display:flex;flex-direction:column;gap:2px}",
+        ".wsr-replaceReportRow{display:flex;align-items:baseline;gap:8px;min-width:0}",
+        ".wsr-replaceReportPath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:10px;color:var(--dsw-alias-label-primary)}",
+        ".wsr-replaceReportReason{flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-menu{position:fixed;z-index:50;min-width:170px;box-sizing:border-box;padding:4px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 8px 24px rgba(0,0,0,.22)}",
         ".wsr-menu::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%))}",
         ".wsr-menuRow{display:block;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;text-align:left;padding:6px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;box-sizing:border-box}",
@@ -3161,6 +3180,11 @@ window.__ModuleLoader__.load({
         ".wsr-logSubject{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
         ".wsr-logMeta{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-logDetail{flex:none;max-height:45%;overflow:auto;border-top:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-subtle,transparent)}",
+        ".wsr-loadFooter{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 8px;flex:none}",
+        ".wsr-loadMore{appearance:none;-webkit-appearance:none;width:100%;padding:6px 8px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:14px;cursor:pointer}",
+        ".wsr-loadMore:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
+        ".wsr-loadMore:disabled{opacity:.5;cursor:default}",
+        ".wsr-loadEnd{font-size:11px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-changes{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
         ".wsr-branchBar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);font-size:12px;flex:none}",
         ".wsr-branchName{font-weight:600}",
@@ -3551,6 +3575,18 @@ window.__ModuleLoader__.load({
           });
           if (entry.type === "directory" && isOpen) visit(childPath, depth + 1);
         }
+        if (level && level.truncated === true) {
+          rows.push({
+            path: dir,
+            name: "",
+            type: "notice",
+            depth,
+            open: false,
+            leaf: true,
+            truncatedNotice: true,
+            count: entries.length,
+          });
+        }
       };
       visit("", 0);
       return rows;
@@ -3676,6 +3712,7 @@ window.__ModuleLoader__.load({
      */
     function contentRows(search) {
       const collapsed = search.collapsedFiles instanceof Set ? search.collapsedFiles : new Set();
+      const expanded = search.expandedFiles instanceof Set ? search.expandedFiles : new Set();
       const groups = Array.isArray(search.groups) ? search.groups : [];
       const rows = [];
       for (const group of groups) {
@@ -3693,7 +3730,9 @@ window.__ModuleLoader__.load({
           hits: group.hits,
         });
         if (collapsed.has(group.path)) continue;
-        for (const hunk of hunks) {
+        const isExpanded = expanded.has(group.path);
+        const shown = isExpanded ? hunks : hunks.slice(0, CONTENT_HUNKS_PER_FILE);
+        for (const hunk of shown) {
           rows.push({
             path: group.path,
             name: (hunk.text || "").trim() || "L" + String(hunk.line),
@@ -3708,6 +3747,21 @@ window.__ModuleLoader__.load({
             leaf: true,
             search: true,
             contentHunk: true,
+          });
+        }
+        if (hunks.length > CONTENT_HUNKS_PER_FILE) {
+          rows.push({
+            path: group.path,
+            name: "",
+            type: "hunk",
+            depth: 1,
+            line: 0,
+            open: false,
+            leaf: true,
+            search: true,
+            contentMore: true,
+            expanded: isExpanded,
+            remaining: hunks.length - CONTENT_HUNKS_PER_FILE,
           });
         }
       }
@@ -3823,9 +3877,9 @@ window.__ModuleLoader__.load({
       }
       const group = groups[index];
       group.hits += 1;
-      // A file can produce a lot of hits; only the first few are drawn under
-      // it, but every hit is counted so the total stays truthful.
-      if (group.hunks.length < CONTENT_HUNKS_PER_FILE) group.hunks.push(hit);
+      // Keep every hit on the group; contentRows draws the first page per
+      // file and exposes the remainder behind an explicit "show more" row.
+      group.hunks.push(hit);
       return group;
     }
 
@@ -3862,24 +3916,35 @@ window.__ModuleLoader__.load({
         followSymlinks: options.prefs.noFollowSymlinks === false ? "1" : "0",
         dotIgnore: options.prefs.respectDotIgnore !== false ? "1" : "0",
       });
-      if (params.toString().length > 6000) {
-        // A pathological filter blob must not be silently dropped: refuse it
-        // with a message the filter row can show.
-        patchSearch({ matches: [], groups: [], state: "error", error: "filters-too-long", running: false });
-        return;
-      }
+      const encoded = params.toString();
+      const request =
+        encoded.length > 6000
+          ? {
+              url: "/workspace-region/res/content",
+              init: {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(Object.fromEntries(params)),
+              },
+            }
+          : { url: `/workspace-region/res/content?${encoded}`, init: {} };
       patchSearch({
+        mode: "content",
         state: "loading",
         running: true,
         groups: [],
         totalHits: 0,
         matches: [],
+        truncated: false,
+        partial: false,
+        error: undefined,
         matchCase: options.prefs.caseSensitive === true,
         useRegex: options.prefs.regex === true,
       });
       let groups = [];
       let totalHits = 0;
       let lastFlush = 0;
+      let donePartial = false;
       // Flushing every frame would commit hundreds of times for a big scan, so
       // batches are published on a short cadence instead. The cadence keeps the
       // list visibly growing without starving the renderer.
@@ -3890,9 +3955,10 @@ window.__ModuleLoader__.load({
         patchSearch({ groups: groups.slice(), totalHits, matches: groups.map((g) => ({ path: g.path, type: "file" })) });
       };
       try {
-        const response = await fetch(`/workspace-region/res/content?${params.toString()}`, {
+        const response = await fetch(request.url, {
           credentials: "same-origin",
           signal: controller.signal,
+          ...request.init,
         });
         if (!response.ok || response.body === null) {
           patchSearch({ matches: [], groups: [], state: "error", error: `request failed (${response.status})`, running: false });
@@ -3927,6 +3993,11 @@ window.__ModuleLoader__.load({
               totalHits += 1;
               // Group order is by first hit; keep the list stable and readable.
               flush(false);
+            } else if (frame.type === "done") {
+              // ripgrep exits with code 2 when some files/directories could
+              // not be read: the host flags `partial` so the UI can warn that
+              // the result set may be incomplete instead of claiming success.
+              donePartial = frame.partial === true || frame.truncated === true;
             } else if (frame.type === "error") {
               failure = frame.message || "search failed";
             } else if (frame.type === "stopped") {
@@ -3940,6 +4011,7 @@ window.__ModuleLoader__.load({
                 matches: groups.map((g) => ({ path: g.path, type: "file" })),
                 state: "done",
                 truncated: true,
+                partial: false,
                 running: false,
               });
               return;
@@ -3962,6 +4034,8 @@ window.__ModuleLoader__.load({
           totalHits,
           matches: groups.map((g) => ({ path: g.path, type: "file" })),
           state: "done",
+          truncated: false,
+          partial: donePartial,
           running: false,
         });
       } catch (error) {
@@ -4005,18 +4079,28 @@ window.__ModuleLoader__.load({
         followSymlinks: prefs.noFollowSymlinks === false ? "1" : "0",
         dotIgnore: prefs.respectDotIgnore !== false ? "1" : "0",
       });
-      if (params.toString().length > 6000) {
-        patchSearch({ matches: [], groups: [], state: "error", error: "filters-too-long", running: false });
-        return;
-      }
+      const encoded = params.toString();
+      const request =
+        encoded.length > 6000
+          ? {
+              url: "/workspace-region/res/names",
+              init: {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(Object.fromEntries(params)),
+              },
+            }
+          : { url: `/workspace-region/res/names?${encoded}`, init: {} };
       // Stamp the effective flags so result-row highlighting (`literalRanges`)
       // matches what the host matched with, without threading prefs deeper.
       patchSearch({
+        mode: "name",
         matches: [],
         groups: [],
         state: "loading",
         running: true,
         truncated: false,
+        partial: false,
         error: undefined,
         matchCase: prefs.caseSensitive === true,
         useRegex: prefs.regex === true,
@@ -4034,9 +4118,10 @@ window.__ModuleLoader__.load({
         patchSearch({ matches: matches.slice(), state: "loading", running: true, truncated: false });
       };
       try {
-        const response = await fetch(`/workspace-region/res/names?${params.toString()}`, {
+        const response = await fetch(request.url, {
           credentials: "same-origin",
           signal: controller.signal,
+          ...request.init,
         });
         if (!response.ok || response.body === null) {
           patchSearch({ matches: [], groups: [], state: "error", error: `request failed (${response.status})`, running: false });
@@ -4071,7 +4156,15 @@ window.__ModuleLoader__.load({
               flush(false);
             } else if (frame.type === "done") {
               flush(true);
-              patchSearch({ matches: matches.slice(), state: "done", truncated: false, running: false, scanned: matches.length, error: undefined });
+              patchSearch({
+                matches: matches.slice(),
+                state: "done",
+                truncated: frame.truncated === true,
+                partial: frame.partial === true || frame.truncated === true,
+                running: false,
+                scanned: matches.length,
+                error: undefined,
+              });
               return;
             } else if (frame.type === "error") {
               failure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
@@ -4091,7 +4184,7 @@ window.__ModuleLoader__.load({
         // A host that ends the stream without a `done` frame still produced
         // a complete result set as far as this client can tell.
         flush(true);
-        patchSearch({ matches: matches.slice(), state: "done", truncated: false, running: false, scanned: matches.length, error: undefined });
+        patchSearch({ matches: matches.slice(), state: "done", truncated: false, partial: false, running: false, scanned: matches.length, error: undefined });
       } catch (error) {
         if (controller.signal.aborted) return;
         patchSearch({ matches: [], groups: [], state: "error", error: errorMessage(error), running: false });
@@ -5565,8 +5658,11 @@ window.__ModuleLoader__.load({
       // never paints in one frame.
       const [searchVisible, setSearchVisible] = useState(SEARCH_BATCH);
       useEffect(() => {
+        // Reset only when the query/mode changes: streamed batches grow the
+        // result set without sending the mounted prefix back to 200. The
+        // timer below pages the rest in progressively.
         setSearchVisible(SEARCH_BATCH);
-      }, [search === null ? "" : search.query, search === null || search.matches === null ? 0 : search.matches.length]);
+      }, [search === null ? "" : search.query, search === null ? "" : search.mode]);
       useEffect(() => {
         if (!searching) return undefined;
         if (searchVisible >= rowsRaw.length) return undefined;
@@ -5579,7 +5675,12 @@ window.__ModuleLoader__.load({
       // Shift-range anchor and the visible-row order it ranges over (§5.2).
       const anchorRef = useRef(null);
       const selectVisibleRef = useRef([]);
-      selectVisibleRef.current = rows.map((row) => row.path);
+      const selectAllRef = useRef([]);
+      const selectablePath = (row) => row.truncatedNotice !== true && row.contentMore !== true;
+      selectVisibleRef.current = rows.filter(selectablePath).map((row) => row.path);
+      // Ctrl/Cmd+A selects the whole current result set (including streamed
+      // rows not yet mounted by progressive rendering), not just the prefix.
+      selectAllRef.current = Array.from(new Set(rowsRaw.filter(selectablePath).map((row) => row.path)));
       // Reveal support (§6.1): the scroll container, the row nodes by path and
       // the row currently flashing. A directory hit asks for a reveal before
       // its level exists, so the effect below waits for the row to appear.
@@ -5820,12 +5921,56 @@ window.__ModuleLoader__.load({
       };
 
       const renderRow = (row) => {
+        if (row.truncatedNotice === true) {
+          return h(
+            "div",
+            {
+              key: `truncated:${row.path}`,
+              role: "note",
+              className: "wsr-row wsr-truncatedRow",
+              style: { paddingLeft: `${8 + row.depth * 12}px` },
+            },
+            formatTemplate(
+              localized(t, "file.truncated", "目录条目过多，仅显示前 {count} 项。", "Too many entries; showing the first {count}."),
+              { count: String(row.count) },
+            ),
+          );
+        }
         if (
           props.renaming !== null &&
           props.renaming !== undefined &&
           props.renaming.path === row.path
         ) {
           return renameRowElement(row);
+        }
+        if (row.contentMore === true) {
+          const label = row.expanded
+            ? localized(t, "file.search.fewerHits", "收起命中行", "Show fewer lines")
+            : formatTemplate(
+                localized(t, "file.search.moreHits", "显示其余 {count} 行", "Show {count} more lines"),
+                { count: String(row.remaining) },
+              );
+          return h(
+            "div",
+            {
+              key: `more:${row.path}`,
+              role: "treeitem",
+              className: "wsr-row wsr-hunkRow wsr-hunkMore",
+              tabIndex: 0,
+              "aria-label": `${row.path}: ${label}`,
+              style: { paddingLeft: `${8 + row.depth * 12}px` },
+              onClick: () => {
+                if (typeof props.onToggleExpandFile === "function") props.onToggleExpandFile(row.path);
+              },
+              onKeyDown: (event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                if (typeof props.onToggleExpandFile === "function") props.onToggleExpandFile(row.path);
+              },
+            },
+            h("span", { className: "wsr-hunkLine" }, row.expanded ? "−" : "…"),
+            h("span", { className: "wsr-hunkText" }, label),
+          );
         }
         // A content hit under a file: a compact line row. Clicking it opens the
         // file AT that line, which is the only useful action for a hit.
@@ -6165,7 +6310,7 @@ window.__ModuleLoader__.load({
           onKeyDown: (event) => {
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
               event.preventDefault();
-              if (typeof props.setSelection === "function") props.setSelection(selectVisibleRef.current);
+              if (typeof props.setSelection === "function") props.setSelection(selectAllRef.current);
               return;
             }
             if (event.key === "Escape" && typeof props.clearSelection === "function") {
@@ -6422,8 +6567,8 @@ window.__ModuleLoader__.load({
     /**
      * Read a WHOLE text file for the read-only preview. The host read is page
      * capped, so the read pages internally (readFullText) and the preview
-     * scrolls; the old pager UI was removed by request. Past MAX_EDIT_LINES
-     * the read refuses and the viewer shows the too-large state.
+     * scrolls; the old pager UI was removed by request. There is no line-count
+     * refusal: large files rely on the preview's chunked / virtualized views.
      */
     function useWholeText(ctx, sessionId, path, reloadSeq, target) {
       const sessionRef = useRef(sessionId);
@@ -6532,9 +6677,81 @@ window.__ModuleLoader__.load({
       return payload;
     }
 
+    /**
+     * Fallback workspace page read through our own host route (same page
+     * shape and containment checks): the host provider caps a page at 2 MiB,
+     * which makes a single line/block larger than that unreadable through
+     * `workspaceFiles.read`; our route reads the file directly and slices by
+     * lines without a byte cap, so large files/single long lines still open.
+     */
+    async function readWorkspacePage(sessionId, path, offset, limit) {
+      const response = await fetch("/workspace-region/res/read", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ sessionId, path: wirePath(path), offset, limit }),
+      });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (_unavailable) {
+        throw new Error("server returned a non-JSON response");
+      }
+      if (payload === null || typeof payload !== "object" || payload.ok !== true) {
+        const message =
+          payload && payload.error && typeof payload.error.message === "string"
+            ? payload.error.message
+            : `request failed (${response.status})`;
+        const error = new Error(message);
+        error.code = payload && payload.error && payload.error.code ? payload.error.code : String(response.status);
+        throw error;
+      }
+      return payload;
+    }
+
+    /**
+     * Save a text draft (workspace `{sessionId, path}` or external `{token}`):
+     * small drafts keep the single `fs/save` JSON request; drafts over the
+     * conservative JSON-safe threshold use the chunked save session
+     * (`saveBegin → saveChunk* → saveCommit`) so each request body stays below
+     * the shared 8 MiB JSON cap while the host still writes atomically and
+     * preserves the CRLF / expectedMtimeMs conflict contract.
+     */
+    async function saveTextContent(targetFields, content, expectedMtimeMs) {
+      if (typeof content !== "string") throw new Error("content must be a string");
+      const payload = { ...targetFields };
+      if (typeof expectedMtimeMs === "number") payload.expectedMtimeMs = expectedMtimeMs;
+      if (content.length <= SAVE_CHUNK_CHARS) {
+        payload.content = content;
+        return fsApi("save", payload);
+      }
+      const begin = await fsApi("saveBegin", payload);
+      const saveId = begin && typeof begin.saveId === "string" ? begin.saveId : "";
+      if (saveId === "") throw new Error("server returned no save session id");
+      let index = 0;
+      try {
+        for (let offset = 0; offset < content.length; offset += SAVE_CHUNK_CHARS) {
+          await fsApi("saveChunk", {
+            saveId,
+            index,
+            content: content.slice(offset, offset + SAVE_CHUNK_CHARS),
+          });
+          index += 1;
+        }
+        return await fsApi("saveCommit", { saveId });
+      } catch (error) {
+        try {
+          await fsApi("saveAbort", { saveId });
+        } catch (_ignored) {
+          /* best-effort cleanup; the host also expires abandoned sessions */
+        }
+        throw error;
+      }
+    }
+
     /** Write an EXTERNAL file, with the same mtime-conflict contract as save. */
     async function saveExternal(token, content, expectedMtimeMs) {
-      return fsApi("save", { token, content, expectedMtimeMs });
+      return saveTextContent({ token }, content, expectedMtimeMs);
     }
 
     /** The instance's read handle, when it is an external tab. */
@@ -6648,6 +6865,14 @@ window.__ModuleLoader__.load({
         } else {
           const result = await files.read(sessionId, wirePath(path), { offset, limit }, undefined);
           unwrapped = unwrapRemote(result);
+          if (!unwrapped.ok && /\bbyte cap\b/i.test(errorMessage(unwrapped.error))) {
+            try {
+              const page = await readWorkspacePage(sessionId, path, offset, limit);
+              unwrapped = { ok: true, value: page };
+            } catch (fallbackError) {
+              unwrapped = { ok: false, error: errorMessage(fallbackError) };
+            }
+          }
         }
         if (!unwrapped.ok) return { ok: false, error: unwrapped.error };
         const page = unwrapped.value || {};
@@ -6664,9 +6889,6 @@ window.__ModuleLoader__.load({
         pageCount += 1;
         totalLines += lines;
         if (typeof onPage === "function") onPage({ text: fullText, lines: totalLines });
-        if (totalLines > MAX_EDIT_LINES) {
-          return { ok: false, error: "too-large", lines: totalLines };
-        }
         if (page.eof === true || lines === 0) break;
         offset += lines;
       }
@@ -6727,8 +6949,8 @@ window.__ModuleLoader__.load({
      * Shared editor state for every editable viewer (text / markdown / html /
      * jsonl): a full-document draft, the mtime-baseline save, the conflict
      * banner, the dirty registration and the save handler the three-option
-     * close uses. Editing is refused past MAX_EDIT_LINES, so a save can never
-     * truncate a large file.
+     * close uses. Saves of large drafts use the host's chunked atomic save
+     * session, so no line-count cap is needed to protect saves.
      */
     function useFileEditor(ctx, sessionId, path, key, t, target) {
       const prefs = useSource(null, prefsSource, (value) => value);
@@ -6885,7 +7107,7 @@ window.__ModuleLoader__.load({
         try {
           const result = external
             ? await saveExternal(token, draft, baseline)
-            : await fsApi("save", { sessionId, path, content: draft, expectedMtimeMs: baseline });
+            : await saveTextContent({ sessionId, path }, draft, baseline);
           setBaseline(typeof result.mtimeMs === "number" ? result.mtimeMs : undefined);
           setBaselineText(draft);
           setEditorDirty(key, false);
@@ -7398,40 +7620,17 @@ window.__ModuleLoader__.load({
       return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
     }
 
-    /** Character offset where each row of `rows.join("\n")` starts. */
-    function lineStartsOfRows(rows) {
-      const starts = new Array(rows.length);
-      let offset = 0;
+    /** Prefix sums of per-physical-line visual row counts: prefix[i] = rows before i. */
+    function buildRowPrefix(rows) {
+      const prefix = new Array(rows.length + 1);
+      prefix[0] = 0;
+      let total = 0;
       for (let index = 0; index < rows.length; index += 1) {
-        starts[index] = offset;
-        offset += rows[index].length + 1;
+        const count = rows[index] > 0 ? rows[index] : 1;
+        total += count;
+        prefix[index + 1] = total;
       }
-      return starts;
-    }
-
-    /**
-     * Top of row `rowIndex` inside a single-flow mirror element (same font /
-     * wrap / width as the textarea). Range rects sit at the glyph box, whose
-     * half-leading differs from the line box; subtracting it restores the
-     * exact line-box top even when soft wrap pushed the physical line down.
-     * Returns null for a trailing empty row the browser did not lay out.
-     */
-    function measureMirrorRowTop(mirror, textNode, starts, rowIndex, textLength, lineHeight) {
-      if (mirror === null || mirror === undefined || textNode === null || textNode === undefined) return null;
-      const start = starts[rowIndex];
-      if (typeof start !== "number" || start >= textLength) return null;
-      try {
-        const range = document.createRange();
-        range.setStart(textNode, start);
-        range.setEnd(textNode, Math.min(textLength, start + 1));
-        const rect = range.getBoundingClientRect();
-        if (rect === null || rect === undefined || !(rect.height > 0 || rect.width > 0)) return null;
-        const mirrorRect = mirror.getBoundingClientRect();
-        const halfLeading = Math.max(0, (lineHeight - rect.height) / 2);
-        return Math.max(0, rect.top - mirrorRect.top - halfLeading);
-      } catch (_unavailable) {
-        return null;
-      }
+      return prefix;
     }
 
     /** Raw character offset where 1-based physical `line` starts (clamped). */
@@ -7982,51 +8181,116 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // The cap keeps a one-letter query in a huge file from building an
-    // unbounded index; the UI only ever shows "n/N".
-    const FIND_TEXT_LIMIT = 500;
+    /**
+     * Incremental match scanner behind every in-file finder. Stores offsets
+     * compactly (`offsets` + only `lengths` for regex; literal matches share
+     * one length) and can advance in bounded chunks so an arbitrary file size
+     * never forces one unbounded pause while preserving the complete match
+     * list / count. `finish()` completes synchronously when navigation needs
+     * the exact final set.
+     */
+    function createTextMatchScanner(text, query, options) {
+      const opts = options !== null && typeof options === "object" ? options : {};
+      const subject = typeof text === "string" ? text : "";
+      const rawQuery = typeof query === "string" ? query : "";
+      const literal = opts.useRegex !== true;
+      const matchCase = opts.matchCase === true;
+      const offsets = [];
+      const lengths = literal ? null : [];
+      let literalLength = 0;
+      let haystack = null;
+      let needle = "";
+      let regex = null;
+      let cursor = 0;
+      let complete = rawQuery === "" || subject === "";
+      if (!complete && literal) {
+        haystack = matchCase ? subject : subject.toLowerCase();
+        needle = matchCase ? rawQuery : rawQuery.toLowerCase();
+        literalLength = needle.length;
+        complete = literalLength === 0;
+      } else if (!complete) {
+        try {
+          regex = new RegExp(rawQuery, "g" + (matchCase ? "" : "i"));
+        } catch (_invalid) {
+          complete = true;
+        }
+      }
+      const scanner = {
+        get length() {
+          return offsets.length;
+        },
+        get complete() {
+          return complete;
+        },
+        get(index) {
+          const at = Math.floor(Number(index));
+          if (!Number.isFinite(at) || at < 0 || at >= offsets.length) return undefined;
+          return { at: offsets[at], len: literal ? literalLength : lengths[at] };
+        },
+        /** Advance over at most `maxChars` source characters (Infinity = all). */
+        scanChunk(maxChars) {
+          if (complete) return true;
+          const limit = Number.isFinite(maxChars) && maxChars > 0 ? maxChars : Infinity;
+          if (literal) {
+            const chunkEnd = limit === Infinity ? subject.length : Math.min(subject.length, cursor + limit);
+            while (cursor < chunkEnd) {
+              const at = haystack.indexOf(needle, cursor);
+              if (at === -1) {
+                complete = true;
+                break;
+              }
+              offsets.push(at);
+              cursor = at + literalLength;
+            }
+            if (cursor >= subject.length) complete = true;
+            return complete;
+          }
+          const chunkEnd = limit === Infinity ? subject.length : Math.min(subject.length, cursor + limit);
+          while (cursor < chunkEnd) {
+            regex.lastIndex = cursor;
+            const match = regex.exec(subject);
+            if (match === null) {
+              complete = true;
+              break;
+            }
+            if (match[0].length === 0) {
+              cursor = match.index + 1;
+              continue;
+            }
+            offsets.push(match.index);
+            lengths.push(match[0].length);
+            cursor = regex.lastIndex;
+          }
+          if (cursor >= subject.length) complete = true;
+          return complete;
+        },
+        finish() {
+          let guard = 0;
+          while (!complete && guard < 100000) {
+            scanner.scanChunk(Infinity);
+            guard += 1;
+          }
+          return scanner;
+        },
+      };
+      return scanner;
+    }
 
     /**
-     * Matches of `query` in `text`, honoring VSCode-style toggles: literal
-     * substring (case-insensitive unless matchCase) or a global regex. The
-     * result carries each match's LENGTH so replace can splice it and reveal
-     * can select the exact range; a regex with zero-length matches would loop
-     * forever, so empty matches are skipped. An invalid regex yields [] — the
-     * UI surfaces `finderPatternError` instead of the count.
+     * Materialize every match of `query` in `text`, honoring VSCode-style
+     * toggles: literal substring (case-insensitive unless matchCase) or a
+     * global regex. The result carries each match's LENGTH so replace can
+     * splice it and reveal can select the exact range; a regex with
+     * zero-length matches would loop forever, so empty matches are skipped.
+     * An invalid regex yields [] — the UI surfaces `finderPatternError`.
+     * There is no result cap; interactive callers stream through
+     * `createTextMatchScanner` so a huge match set builds incrementally.
      */
     function findTextMatches(text, query, options) {
-      const opts = options !== null && typeof options === "object" ? options : {};
-      if (query === "" || text === "") return [];
-      const out = [];
-      if (opts.useRegex === true) {
-        let re;
-        try {
-          re = new RegExp(query, "g" + (opts.matchCase === true ? "" : "i"));
-        } catch (_invalid) {
-          return [];
-        }
-        for (;;) {
-          const match = re.exec(text);
-          if (match === null) break;
-          if (match[0].length === 0) {
-            re.lastIndex += 1;
-            continue;
-          }
-          out.push({ at: match.index, len: match[0].length });
-          if (out.length >= FIND_TEXT_LIMIT) break;
-        }
-        return out;
-      }
-      const hay = opts.matchCase === true ? text : text.toLowerCase();
-      const needle = opts.matchCase === true ? query : query.toLowerCase();
-      let from = 0;
-      for (;;) {
-        const at = hay.indexOf(needle, from);
-        if (at === -1) break;
-        out.push({ at: at, len: needle.length });
-        from = at + needle.length;
-        if (out.length >= FIND_TEXT_LIMIT) break;
-      }
+      const scanner = createTextMatchScanner(text, query, options);
+      scanner.finish();
+      const out = new Array(scanner.length);
+      for (let index = 0; index < scanner.length; index += 1) out[index] = scanner.get(index);
       return out;
     }
 
@@ -8071,8 +8335,7 @@ window.__ModuleLoader__.load({
     /**
      * Replace ALL matches in `text`. Literal mode treats `replacement` as plain
      * text (no `$1` expansion), honoring `matchCase`; regex mode expands
-     * `$1`-style group references like VSCode. Runs on the whole document so the
-     * 500-match display cap never truncates a "replace all".
+     * `$1`-style group references like VSCode.
      */
     function finderReplaceAll(text, query, replacement, matchCase, useRegex) {
       if (query === "") return text;
@@ -8090,15 +8353,11 @@ window.__ModuleLoader__.load({
     // ---- selection → find / workspace-search prefill ----------------------
     // The in-file find bar and the workspace search box are single-line
     // inputs, so a selection is collapsed onto one line (runs of whitespace,
-    // newlines included, become one space) and trimmed. A selection longer
-    // than the cap is almost certainly a "select all" accident and would make
-    // a workspace content search scan for an entire file, so it is ignored.
-    const SELECTION_QUERY_LIMIT = 1000;
+    // newlines included, become one space) and trimmed. No length cutoff:
+    // whatever the user selected is the query they asked to search for.
     function findQueryFromSelection(raw) {
       if (typeof raw !== "string") return "";
-      const collapsed = raw.replace(/\s+/g, " ").trim();
-      if (collapsed === "" || collapsed.length > SELECTION_QUERY_LIMIT) return "";
-      return collapsed;
+      return raw.replace(/\s+/g, " ").trim();
     }
 
     /**
@@ -8213,20 +8472,53 @@ window.__ModuleLoader__.load({
       const [focusTick, setFocusTick] = useState(0);
       const [matchCase, setMatchCase] = useState(false);
       const [useRegex, setUseRegex] = useState(false);
-      const matches = useMemo(
-        () => findTextMatches(options.subject, findQuery, { matchCase: matchCase, useRegex: useRegex }),
-        [options.subject, findQuery, matchCase, useRegex],
-      );
+      const [, setScanVersion] = useState(0);
+      const scannerRef = useRef(null);
+      // Scan the first bounded slice synchronously so opening a query has an
+      // immediate first match; large files continue in small chunks on the
+      // timer below instead of blocking a render for the whole document.
+      const scanner = useMemo(() => {
+        const next = createTextMatchScanner(options.subject, findQuery, { matchCase: matchCase, useRegex: useRegex });
+        if (findQuery !== "") next.scanChunk(256 * 1024);
+        scannerRef.current = next;
+        return next;
+      }, [options.subject, findQuery, matchCase, useRegex]);
       const patternError = useMemo(() => finderPatternError(findQuery, useRegex), [findQuery, useRegex]);
+      useEffect(() => {
+        const job = scanner;
+        if (job === null || job === undefined || job.complete || findQuery === "") return undefined;
+        let cancelled = false;
+        let timer = null;
+        const tick = () => {
+          if (cancelled || scannerRef.current !== job) return;
+          job.scanChunk(512 * 1024);
+          setScanVersion((value) => value + 1);
+          if (!job.complete) timer = window.setTimeout(tick, 0);
+        };
+        timer = window.setTimeout(tick, 0);
+        return () => {
+          cancelled = true;
+          if (timer !== null && typeof window.clearTimeout === "function") window.clearTimeout(timer);
+        };
+      }, [scanner, findQuery]);
       // The reveal step closes over the current document (draft / preview
       // text); keep the latest one so navigation never targets stale text.
       const revealRef = useRef(null);
       revealRef.current = typeof options.onReveal === "function" ? options.onReveal : null;
       const gotoMatch = (index) => {
-        if (matches.length === 0) return;
-        const next = ((index % matches.length) + matches.length) % matches.length;
+        const job = scannerRef.current;
+        if (job === null || job === undefined) return;
+        // Navigation must use the exact final match list: finish any pending
+        // background scan before wrapping to the requested index.
+        if (!job.complete) {
+          job.finish();
+          setScanVersion((value) => value + 1);
+        }
+        const total = job.length;
+        if (total === 0) return;
+        const next = ((index % total) + total) % total;
         setFindIndex(next);
-        if (revealRef.current !== null) revealRef.current(matches[next], findQuery);
+        if (revealRef.current !== null) revealRef.current(job.get(next), findQuery);
       };
       // The column's configurable shortcut is delivered as a pane-scoped
       // window event, so a split's other viewer stays closed.
@@ -8249,15 +8541,16 @@ window.__ModuleLoader__.load({
         window.addEventListener("wsr:find-in-file", onFind);
         return () => window.removeEventListener("wsr:find-in-file", onFind);
       }, [enabled, paneIndex]);
+      const matchTotal = scanner !== null && scanner !== undefined ? scanner.length : 0;
       return {
         open: findOpen,
         query: findQuery,
         focusTick: focusTick,
-        count: matches.length,
-        matches: matches,
+        count: matchTotal,
+        matchAt: (index) => (scannerRef.current !== null && scannerRef.current !== undefined ? scannerRef.current.get(index) : undefined),
         // Replaces can shrink the list between renders; clamp so the badge and
         // reveal never point past the end.
-        index: matches.length === 0 ? -1 : Math.min(findIndex, matches.length - 1),
+        index: matchTotal === 0 ? -1 : Math.min(findIndex, matchTotal - 1),
         matchCase: matchCase,
         useRegex: useRegex,
         patternError: patternError,
@@ -8303,45 +8596,35 @@ window.__ModuleLoader__.load({
       const gutterRef = useRef(null);
       const gutterPadRef = useRef(null);
       const gutterLayerRef = useRef(null);
-      const mirrorRef = useRef(null);
+      const probeRef = useRef(null);
       const areaRef = useRef(null);
       const draft = props.draft;
       const lineCount = lineCountOfText(draft);
       const wrapOn = props.wrap !== false;
-      const mirrorEnabled = wrapOn && lineCount > 0 && lineCount <= EDITOR_MIRROR_MAX_LINES;
       // The textarea normalizes CRLF / CR to LF in its displayed value; the
-      // mirror must see exactly that text to reproduce the same soft wraps.
-      const mirrorText = useMemo(
-        () => (mirrorEnabled ? textareaDisplayText(draft) : ""),
-        [draft, mirrorEnabled],
-      );
-      const mirrorRows = useMemo(() => {
-        if (!mirrorEnabled) return [];
-        return mirrorText === "" ? [""] : mirrorText.split("\n");
-      }, [mirrorText, mirrorEnabled]);
-      const mirrorStarts = useMemo(() => lineStartsOfRows(mirrorRows), [mirrorRows]);
-      // Physical line numbers: the source owns one number per physical line,
-      // not per wrapped visual row. A CRLF / CR artifact the textarea turned
-      // into a trailing newline is not a source line; keep the host count too
-      // (a canonical trailing "\n" can encode a real trailing empty line).
+      // gutter numbers must follow that exact displayed text, and a trailing
+      // CR-only artifact the textarea turned into a newline is not a source
+      // line. Keep the raw count too so a canonical trailing "\n" (a real
+      // trailing empty physical line) is not dropped.
+      const displayText = useMemo(() => (draft === "" ? "" : textareaDisplayText(draft)), [draft]);
+      const displayRows = useMemo(() => (displayText === "" ? [] : displayText.split("\n")), [displayText]);
       const numberCount = useMemo(() => {
         if (draft === "") return 0;
-        if (!mirrorEnabled) return lineCount;
-        let count = mirrorRows.length;
-        if (count > 1 && mirrorRows[count - 1] === "" && mirrorText.endsWith("\n") && !draft.endsWith("\n")) {
+        let count = displayRows.length;
+        if (count > 1 && displayRows[count - 1] === "" && displayText.endsWith("\n") && !draft.endsWith("\n")) {
           count -= 1;
         }
         return Math.max(lineCount, count);
-      }, [draft, lineCount, mirrorEnabled, mirrorRows, mirrorText]);
+      }, [draft, lineCount, displayRows, displayText]);
       const gutterDigits = String(numberCount === 0 ? 0 : String(numberCount).length);
-      const gutterLayoutRef = useRef({
-        version: -1,
-        width: -1,
-        tops: new Map(),
-        rangeKey: "",
-      });
-      const gutterVersionRef = useRef(0);
+      const gutterLayoutRef = useRef({ rangeKey: "" });
+      // Per-physical-line wrap layout: rows[i] is how many 18px visual rows
+      // line i occupies under the current editor width, and prefix[i] is the
+      // number of visual rows before it. Only edited lines are re-measured, so
+      // typing in any size file never lays out the whole document.
+      const wrapLayoutRef = useRef(null);
       const paintRef = useRef(null);
+      const syncLayoutRef = useRef(null);
       const readAreaPadding = () => {
         const result = { top: 8, left: 0, right: 0 };
         try {
@@ -8362,32 +8645,335 @@ window.__ModuleLoader__.load({
         }
         return result;
       };
-      // Content top of a physical line, measured from the off-screen mirror
-      // (Range rect → line-box top via half-leading). Falls back to the
-      // single-row estimate when DOM measurement is unavailable.
+      const readAreaComputedStyle = () => {
+        try {
+          if (typeof window !== "undefined" && window !== null && typeof window.getComputedStyle === "function") {
+            const area = areaRef.current;
+            if (area !== null && area !== undefined) return window.getComputedStyle(area);
+          }
+        } catch (_unavailable) {
+          /* no computed styles available */
+        }
+        return null;
+      };
+      const ensureProbe = () => {
+        const area = areaRef.current;
+        if (area === null || area === undefined || area.parentNode === null || area.parentNode === undefined) return null;
+        if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return null;
+        const existing = probeRef.current;
+        if (existing !== null && existing !== undefined && existing.parentNode === area.parentNode) return existing;
+        let probe;
+        try {
+          probe = document.createElement("div");
+          probe.className = "wsr-editorMirror";
+          probe.setAttribute("aria-hidden", "true");
+          area.parentNode.appendChild(probe);
+        } catch (_unavailable) {
+          return null;
+        }
+        probeRef.current = probe;
+        return probe;
+      };
+      const syncProbeStyle = (probe, width, lineHeight) => {
+        if (probe === null || probe === undefined || probe.style === null || probe.style === undefined) return;
+        const cs = readAreaComputedStyle();
+        const style = probe.style;
+        if (cs !== null) {
+          if (cs.fontFamily) style.fontFamily = cs.fontFamily;
+          if (cs.fontSize) style.fontSize = cs.fontSize;
+          if (cs.fontWeight) style.fontWeight = cs.fontWeight;
+          if (cs.fontStyle) style.fontStyle = cs.fontStyle;
+          if (cs.letterSpacing) style.letterSpacing = cs.letterSpacing;
+          if (cs.wordSpacing) style.wordSpacing = cs.wordSpacing;
+          if (cs.tabSize) style.tabSize = cs.tabSize;
+        }
+        style.lineHeight = `${lineHeight}px`;
+        style.whiteSpace = "pre-wrap";
+        style.overflowWrap = "anywhere";
+        style.wordBreak = "normal";
+        style.padding = "0";
+        style.margin = "0";
+        style.border = "0";
+        style.boxSizing = "content-box";
+        style.minHeight = "";
+        style.width = `${Math.max(0, width)}px`;
+      };
+      // Measure wrapped row counts for a batch of physical lines through a
+      // hidden probe styled exactly like the textarea's content box. A batch
+      // uses one block child per line so a single layout pass yields every
+      // height; a single changed line (typing) uses a one-line probe so the
+      // browser only lays out that line.
+      const measureRowCounts = (lines, width, lineHeight) => {
+        const length = lines.length;
+        const fallback = () => {
+          const rows = new Array(length);
+          for (let index = 0; index < length; index += 1) rows[index] = 1;
+          return rows;
+        };
+        if (length === 0) return [];
+        const area = areaRef.current;
+        if (area === null || area === undefined || !Number.isFinite(width) || width <= 0 || !(lineHeight > 0)) {
+          return fallback();
+        }
+        const probe = ensureProbe();
+        if (probe === null || probe === undefined) return fallback();
+        if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") {
+          return fallback();
+        }
+        syncProbeStyle(probe, width, lineHeight);
+        const measureHeight = (element) => {
+          try {
+            if (typeof element.getBoundingClientRect === "function") {
+              const rect = element.getBoundingClientRect();
+              if (rect !== null && rect !== undefined && Number.isFinite(rect.height) && rect.height > 0) return rect.height;
+            }
+            if (Number.isFinite(element.offsetHeight) && element.offsetHeight > 0) return element.offsetHeight;
+          } catch (_unavailable) {
+            /* fall through to one row */
+          }
+          return 0;
+        };
+        const rowsFromHeight = (height) => (height > 0 ? Math.max(1, Math.round(height / lineHeight)) : 1);
+        if (length === 1) {
+          const line = lines[0];
+          if (line === "") return [1];
+          try {
+            probe.style.minHeight = `${lineHeight}px`;
+            probe.textContent = line;
+            const rows = rowsFromHeight(measureHeight(probe));
+            probe.textContent = "";
+            probe.style.minHeight = "";
+            return [rows];
+          } catch (_unavailable) {
+            try {
+              probe.textContent = "";
+              probe.style.minHeight = "";
+            } catch (_ignored) {
+              /* ignore */
+            }
+            return [1];
+          }
+        }
+        const children = new Array(length);
+        try {
+          probe.textContent = "";
+          const fragment = document.createDocumentFragment();
+          for (let index = 0; index < length; index += 1) {
+            const child = document.createElement("div");
+            child.className = "wsr-editorMirrorLine";
+            if (child.style) child.style.minHeight = `${lineHeight}px`;
+            child.textContent = lines[index];
+            children[index] = child;
+            fragment.appendChild(child);
+          }
+          probe.appendChild(fragment);
+          const rows = new Array(length);
+          for (let index = 0; index < length; index += 1) {
+            rows[index] = rowsFromHeight(measureHeight(children[index]));
+          }
+          probe.textContent = "";
+          return rows;
+        } catch (_unavailable) {
+          try {
+            probe.textContent = "";
+          } catch (_ignored) {
+            /* ignore */
+          }
+          return fallback();
+        }
+      };
+      // Lazily extend the measured prefix: rows before `amount` lines are
+      // measured through the probe and their prefix sums appended.
+      const measureRowsIntoCache = (layout, amount) => {
+        const start = layout.measuredPrefix;
+        const lines = layout.lines;
+        const maxPrefix = Math.min(layout.maxPrefix, lines.length);
+        const end = Math.min(maxPrefix, start + Math.max(1, Math.floor(Number(amount) || 0)));
+        if (end <= start) return;
+        const measured = measureRowCounts(lines.slice(start, end), layout.width, layout.lineHeight);
+        let total = layout.prefix[start] > 0 ? layout.prefix[start] : 0;
+        layout.prefix.length = start + 1;
+        for (let index = start; index < end; index += 1) {
+          const count = measured[index - start] > 0 ? measured[index - start] : 1;
+          layout.rows[index] = count;
+          total += count;
+          layout.prefix[index + 1] = total;
+        }
+        layout.measuredPrefix = end;
+      };
+      const ensureWrapPrefix = (throughIndex) => {
+        const layout = wrapLayoutRef.current;
+        if (layout === null || layout === undefined) return null;
+        if (!layout.wrapOn) return layout;
+        const maxPrefix = Math.min(layout.maxPrefix, layout.lines.length);
+        const goal = Math.max(0, Math.min(Math.floor(Number(throughIndex) || 0), maxPrefix));
+        let guard = 0;
+        while (layout.measuredPrefix < goal && guard < 1000) {
+          measureRowsIntoCache(layout, Math.min(2500, goal - layout.measuredPrefix));
+          guard += 1;
+        }
+        return layout;
+      };
+      // Grow the measured prefix until it reaches the viewport bottom (or all
+      // line tops are known). Starts with the lines a viewport needs so the
+      // first edit paint measures a screenful, not the whole document.
+      const ensureWrapViewport = (layout, padding, scrollTop, viewport, overscan) => {
+        if (layout === null || layout === undefined || !layout.wrapOn) return layout;
+        const lines = layout.lines;
+        const maxPrefix = Math.min(layout.maxPrefix, lines.length);
+        const lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+        const bottom = scrollTop + viewport + overscan;
+        const baseLines = Math.max(80, Math.ceil((viewport + overscan) / lineHeight) + 2);
+        let guard = 0;
+        while (
+          layout.measuredPrefix < maxPrefix &&
+          padding.top + layout.prefix[layout.measuredPrefix] * lineHeight <= bottom &&
+          guard < 1000
+        ) {
+          const start = layout.measuredPrefix;
+          let chunk = baseLines;
+          if (start > 0) {
+            const rowsBefore = layout.prefix[start] > 0 ? layout.prefix[start] : start;
+            const averageRows = Math.max(1, rowsBefore / start);
+            const currentBottom = padding.top + rowsBefore * lineHeight;
+            const deficit = Math.max(0, bottom - currentBottom);
+            chunk = Math.max(baseLines, Math.ceil(deficit / Math.max(1, lineHeight * averageRows)) + baseLines);
+          }
+          chunk = Math.min(2500, Math.max(1, Math.ceil(chunk)), Math.max(1, maxPrefix - start));
+          measureRowsIntoCache(layout, chunk);
+          guard += 1;
+        }
+        return layout;
+      };
+      const syncWrapLayout = () => {
+        const area = areaRef.current;
+        const padding = readAreaPadding();
+        const width =
+          area !== null && area !== undefined && typeof area.clientWidth === "number"
+            ? Math.max(0, area.clientWidth - padding.left - padding.right)
+            : 0;
+        const lineHeight = area !== null && area !== undefined ? lineHeightOfElement(area) : 18;
+        const cs = readAreaComputedStyle();
+        const styleKey =
+          cs === null
+            ? ""
+            : [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.fontStyle, cs.letterSpacing, cs.wordSpacing, cs.tabSize, cs.lineHeight].join("|");
+        const previous = wrapLayoutRef.current;
+        const structural =
+          previous === null ||
+          previous === undefined ||
+          previous.width !== width ||
+          previous.wrapOn !== wrapOn ||
+          previous.lineHeight !== lineHeight ||
+          previous.styleKey !== styleKey ||
+          !Array.isArray(previous.lines);
+        if (structural) {
+          const rows = wrapOn ? new Array(displayRows.length) : new Array(displayRows.length).fill(1);
+          wrapLayoutRef.current = {
+            width,
+            wrapOn,
+            lineHeight,
+            styleKey,
+            lines: displayRows,
+            rows,
+            prefix: wrapOn ? [0] : buildRowPrefix(rows),
+            measuredPrefix: wrapOn ? 0 : displayRows.length,
+            maxPrefix: Math.max(0, numberCount - 1),
+          };
+          return wrapLayoutRef.current;
+        }
+        if (previous.lines !== displayRows) {
+          if (!wrapOn) {
+            const rows = new Array(displayRows.length).fill(1);
+            previous.lines = displayRows;
+            previous.rows = rows;
+            previous.prefix = buildRowPrefix(rows);
+            previous.measuredPrefix = displayRows.length;
+          } else {
+            const oldLines = previous.lines;
+            const newLines = displayRows;
+            let start = 0;
+            const minLength = Math.min(oldLines.length, newLines.length);
+            while (start < minLength && oldLines[start] === newLines[start]) start += 1;
+            let oldEnd = oldLines.length;
+            let newEnd = newLines.length;
+            while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+              oldEnd -= 1;
+              newEnd -= 1;
+            }
+            if (start !== oldEnd || start !== newEnd) {
+              const changedCount = newEnd - start;
+              const oldMeasured = previous.measuredPrefix;
+              if (start >= oldMeasured) {
+                // The edit is past the measured prefix: known rows and their
+                // prefix sums stay valid; only the line list/array length moves.
+                const rows = new Array(newLines.length);
+                const keep = Math.min(oldMeasured, oldLines.length);
+                for (let index = 0; index < keep; index += 1) rows[index] = previous.rows[index];
+                previous.rows = rows;
+                previous.lines = newLines;
+                if (previous.measuredPrefix > newLines.length) {
+                  previous.measuredPrefix = newLines.length;
+                  previous.prefix.length = previous.measuredPrefix + 1;
+                }
+              } else if (changedCount > 600) {
+                // A huge paste/replace: keep the exact prefix before it and
+                // let the next paint measure only the newly visible lines.
+                const keep = Math.min(start, oldMeasured);
+                const rows = new Array(newLines.length);
+                for (let index = 0; index < keep; index += 1) rows[index] = previous.rows[index];
+                previous.rows = rows;
+                previous.prefix = previous.prefix.slice(0, keep + 1);
+                previous.measuredPrefix = keep;
+                previous.lines = newLines;
+              } else {
+                const afterOld = oldEnd < oldMeasured ? oldMeasured - oldEnd : 0;
+                const replacement = measureRowCounts(newLines.slice(start, newEnd), previous.width, previous.lineHeight);
+                const rows = new Array(newLines.length);
+                for (let index = 0; index < start; index += 1) rows[index] = previous.rows[index];
+                for (let index = 0; index < replacement.length; index += 1) rows[start + index] = replacement[index];
+                for (let index = 0; index < afterOld; index += 1) rows[newEnd + index] = previous.rows[oldEnd + index];
+                const newMeasured = newEnd + afterOld;
+                const prefix = new Array(newMeasured + 1);
+                prefix[0] = 0;
+                let total = 0;
+                for (let index = 0; index < newMeasured; index += 1) {
+                  const count = rows[index] > 0 ? rows[index] : 1;
+                  rows[index] = count;
+                  total += count;
+                  prefix[index + 1] = total;
+                }
+                previous.rows = rows;
+                previous.prefix = prefix;
+                previous.measuredPrefix = newMeasured;
+                previous.lines = newLines;
+              }
+            } else {
+              previous.lines = newLines;
+            }
+          }
+        }
+        previous.maxPrefix = Math.max(0, numberCount - 1);
+        return previous;
+      };
+      syncLayoutRef.current = syncWrapLayout;
       const editorLineTop = (lineNumber) => {
         const area = areaRef.current;
         if (area === null || area === undefined) return null;
-        const padding = readAreaPadding();
+        if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
         const index = Math.max(0, Math.floor(Number(lineNumber) || 1) - 1);
-        if (!mirrorEnabled) return padding.top + index * 18;
-        const mirror = mirrorRef.current;
-        if (mirror === null || mirror === undefined) return padding.top + index * 18;
-        const textNode =
-          mirror.firstChild !== null && mirror.firstChild !== undefined && mirror.firstChild.nodeType === 3
-            ? mirror.firstChild
-            : null;
-        const rowTop = measureMirrorRowTop(mirror, textNode, mirrorStarts, index, mirrorText.length, 18);
-        if (rowTop !== null) return padding.top + rowTop;
-        try {
-          return padding.top + mirror.getBoundingClientRect().height;
-        } catch (_unavailable) {
-          return padding.top + index * 18;
-        }
+        const layout = ensureWrapPrefix(index);
+        if (layout === null || layout === undefined) return null;
+        const padding = readAreaPadding();
+        const prefix = layout.prefix;
+        const lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+        const boundedIndex = Math.min(index, prefix.length - 1);
+        return padding.top + (prefix[boundedIndex] || 0) * lineHeight;
       };
       // Virtualized gutter: only the line numbers intersecting the visible
       // range (plus two lines of overscan) exist in the DOM, positioned at
-      // each physical line's measured top inside the synced scroll content.
+      // each physical line's exact wrap-adjusted top inside the synced scroll
+      // content. Tops come from the prefix sums — no fixed line-height stride.
       const paintEditorNumbers = (force) => {
         const area = areaRef.current;
         const gutter = gutterRef.current;
@@ -8396,22 +8982,10 @@ window.__ModuleLoader__.load({
         if (layer === null || layer === undefined) return;
         if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return;
         if (typeof area.getBoundingClientRect !== "function") return;
+        const layout = wrapLayoutRef.current;
+        if (layout === null || layout === undefined) return;
         const padding = readAreaPadding();
-        const layout = gutterLayoutRef.current;
-        const width = typeof area.clientWidth === "number" ? area.clientWidth : 0;
-        const mirror = mirrorRef.current;
-        let reset = false;
-        if (layout.version !== gutterVersionRef.current) reset = true;
-        if (layout.width !== width) reset = true;
-        if (reset) {
-          layout.version = gutterVersionRef.current;
-          layout.width = width;
-          layout.tops.clear();
-          layout.rangeKey = "";
-          if (mirrorEnabled && mirror !== null && mirror !== undefined && mirror.style) {
-            mirror.style.width = `${Math.max(0, width - padding.left - padding.right)}px`;
-          }
-        }
+        const gutterLayout = gutterLayoutRef.current;
         if (gutterPadRef.current !== null && gutterPadRef.current !== undefined) {
           const height = typeof area.scrollHeight === "number" ? area.scrollHeight : 0;
           gutterPadRef.current.style.height = `${Math.max(0, height)}px`;
@@ -8419,48 +8993,25 @@ window.__ModuleLoader__.load({
         gutter.scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
         const count = numberCount;
         if (count <= 0) {
-          if (layout.rangeKey !== "") {
+          if (gutterLayout.rangeKey !== "") {
             while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
-            layout.rangeKey = "";
+            gutterLayout.rangeKey = "";
           }
           return;
         }
-        const topOfRow = (index) => {
-          const cached = layout.tops.get(index);
-          if (cached !== undefined) return cached;
-          let top;
-          if (!mirrorEnabled) {
-            top = padding.top + index * 18;
-          } else {
-            const mirrorEl = mirrorRef.current;
-            let rowTop = null;
-            if (mirrorEl !== null && mirrorEl !== undefined) {
-              const textNode =
-                mirrorEl.firstChild !== null && mirrorEl.firstChild !== undefined && mirrorEl.firstChild.nodeType === 3
-                  ? mirrorEl.firstChild
-                  : null;
-              rowTop = measureMirrorRowTop(mirrorEl, textNode, mirrorStarts, index, mirrorText.length, 18);
-              if (rowTop === null) {
-                try {
-                  rowTop = mirrorEl.getBoundingClientRect().height;
-                } catch (_unavailable) {
-                  rowTop = index * 18;
-                }
-              }
-            } else {
-              rowTop = index * 18;
-            }
-            top = padding.top + rowTop;
-          }
-          layout.tops.set(index, top);
-          return top;
-        };
+        const lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
         const scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
         const viewport = typeof area.clientHeight === "number" ? area.clientHeight : 0;
         const overscan = 36;
+        ensureWrapViewport(layout, padding, scrollTop, viewport, overscan);
+        const prefix = layout.prefix;
+        const topOfRow = (index) => padding.top + prefix[index] * lineHeight;
+        const maxPrefix = Math.min(layout.maxPrefix, layout.lines.length);
+        const searchHi =
+          layout.measuredPrefix < maxPrefix ? Math.min(count, layout.measuredPrefix + 1) : count;
         const upperBound = (targetY) => {
           let lo = 0;
-          let hi = count;
+          let hi = searchHi;
           while (lo < hi) {
             const mid = (lo + hi) >> 1;
             if (topOfRow(mid) <= targetY) lo = mid + 1;
@@ -8471,8 +9022,8 @@ window.__ModuleLoader__.load({
         const start = Math.max(0, upperBound(scrollTop - overscan) - 1);
         const end = Math.min(count, upperBound(scrollTop + viewport + overscan));
         const rangeKey = `${start}:${end}`;
-        if (!force && layout.rangeKey === rangeKey) return;
-        layout.rangeKey = rangeKey;
+        if (!force && gutterLayout.rangeKey === rangeKey) return;
+        gutterLayout.rangeKey = rangeKey;
         const fragment = document.createDocumentFragment();
         for (let index = start; index < end; index += 1) {
           const span = document.createElement("span");
@@ -8493,16 +9044,15 @@ window.__ModuleLoader__.load({
         if (typeof paintRef.current === "function") paintRef.current();
       };
       useLayoutEffect(() => {
-        gutterVersionRef.current += 1;
+        if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
         if (typeof paintRef.current === "function") paintRef.current(true);
       }, [draft, wrapOn, numberCount]);
       useEffect(() => {
-        if (!mirrorEnabled) return undefined;
         const area = areaRef.current;
         if (area === null || area === undefined) return undefined;
         const refresh = () => {
-          gutterLayoutRef.current.width = -1;
-          if (typeof paintRef.current === "function") paintRef.current();
+          if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+          if (typeof paintRef.current === "function") paintRef.current(true);
         };
         if (typeof ResizeObserver === "function") {
           const observer = new ResizeObserver(refresh);
@@ -8519,7 +9069,20 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener("resize", refresh);
         }
         return undefined;
-      }, [mirrorEnabled]);
+      }, []);
+      useEffect(() => {
+        return () => {
+          const probe = probeRef.current;
+          if (probe !== null && probe !== undefined && probe.parentNode !== null && probe.parentNode !== undefined) {
+            try {
+              probe.parentNode.removeChild(probe);
+            } catch (_unavailable) {
+              /* already removed with the React subtree */
+            }
+          }
+          probeRef.current = null;
+        };
+      }, []);
       // Same string finder as the read-only code preview; only the reveal step
       // differs: an editor moves the caret/selection, a preview only scrolls.
       // The open state is CONTROLLED when the viewer passes findOpen /
@@ -8543,7 +9106,7 @@ window.__ModuleLoader__.load({
           );
           const line = lineOfTextOffset(draft, match.at);
           const top = editorLineTop(line);
-          area.scrollTop = Math.max(0, (top !== null ? top : (line - 1) * 18) - area.clientHeight / 2);
+          if (top !== null) area.scrollTop = Math.max(0, top - area.clientHeight / 2);
           syncScroll();
         },
       });
@@ -8554,11 +9117,23 @@ window.__ModuleLoader__.load({
         paneIndex: props.paneIndex,
         lineCount: Math.max(1, lineCount),
         onJump: (line) => {
-          jumpTextareaToLine(areaRef.current, draft, line);
-          if (gutterRef.current !== null && areaRef.current !== null) {
-            gutterRef.current.scrollTop = areaRef.current.scrollTop;
+          const area = areaRef.current;
+          if (area === null || area === undefined) return;
+          const total = lineCountOfText(draft);
+          const target = Math.max(1, Math.min(Math.floor(Number(line)) || 1, Math.max(1, total)));
+          const rawStart = rawLineStartOffset(draft, target);
+          const normalized = typeof area.value === "string" ? area.value : draft.replace(/\r\n/g, "\n");
+          const start = Math.max(0, Math.min(textareaOffsetOf(draft, rawStart), normalized.length));
+          if (typeof area.focus === "function") area.focus();
+          if (typeof area.setSelectionRange === "function") area.setSelectionRange(start, start);
+          // Use the same measured prefix as the gutter instead of a one-off
+          // mirror layout: exact under soft wrap and no fallback stride.
+          const top = editorLineTop(target);
+          if (top !== null) {
+            const lineHeight = lineHeightOfElement(area);
+            area.scrollTop = Math.max(0, top - Math.max(0, (area.clientHeight - lineHeight) / 2));
           }
-          if (typeof paintRef.current === "function") paintRef.current();
+          syncScroll();
         },
       });
       const goToLineBar = goToLine.open
@@ -8587,7 +9162,7 @@ window.__ModuleLoader__.load({
       const [replaceValue, setReplaceValue] = useState("");
       const replaceOne = () => {
         if (find.query === "" || find.patternError !== null) return;
-        const match = find.matches[find.index];
+        const match = typeof find.matchAt === "function" ? find.matchAt(find.index) : undefined;
         if (match === undefined) return;
         const hit = draft.slice(match.at, match.at + match.len);
         const replacement =
@@ -8598,7 +9173,6 @@ window.__ModuleLoader__.load({
       };
       const replaceAll = () => {
         if (find.query === "" || find.patternError !== null) return;
-        // The WHOLE document, not just the 500 matches the badge displays.
         props.onDraftChange(finderReplaceAll(draft, find.query, replaceValue, find.matchCase, find.useRegex));
       };
       return h(
@@ -8687,9 +9261,6 @@ window.__ModuleLoader__.load({
               }
             },
           }),
-          mirrorEnabled
-            ? h("div", { className: "wsr-editorMirror", ref: mirrorRef, "aria-hidden": "true" }, mirrorText)
-            : null,
         ),
         props.saveError ? h("div", { className: "wsr-notice wsr-noticeError" }, props.saveError) : null,
       );
@@ -9056,11 +9627,10 @@ window.__ModuleLoader__.load({
       });
 
       // ---- In-document find (markdown) -----------------------------------
-      // Rendered markdown has no text nodes to highlight in place without
-      // touching the generated HTML, so the finder walks the LIVE DOM of the
-      // rendered body and wraps each hit in a <mark>. Wrappers are tagged and
-      // removed before every new query, so the highlight never accumulates or
-      // corrupts the document structure.
+      // Rendered markdown text nodes are searched without a hit cap. Modern
+      // Chromium highlights every hit through the CSS Custom Highlight API
+      // (ranges only — the rendered HTML is never mutated); environments
+      // without it fall back to wrapping every hit in a tagged <mark>.
       const [findOpen, setFindOpen] = useState(false);
       const [findFocusTick, setFindFocusTick] = useState(0);
       const [findQuery, setFindQuery] = useState("");
@@ -9070,82 +9640,168 @@ window.__ModuleLoader__.load({
       const [findUseRegex, setFindUseRegex] = useState(false);
       const [editFindOpen, setEditFindOpen] = useState(false);
       const findPatternError = useMemo(() => finderPatternError(findQuery, findUseRegex), [findQuery, findUseRegex]);
-      const markSeq = useRef(0);
-
-      const clearMarks = (root) => {
-        if (root === null) return;
-        const marks = root.querySelectorAll("mark[data-wsr-find]");
-        for (const mark of marks) {
-          const parent = mark.parentNode;
-          if (parent === null) continue;
-          parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
-          parent.normalize();
+      const markdownMatchesRef = useRef([]);
+      const supportsMarkdownHighlights = () => {
+        try {
+          return (
+            typeof CSS !== "undefined" &&
+            CSS !== null &&
+            CSS.highlights !== undefined &&
+            typeof Highlight === "function"
+          );
+        } catch (_unavailable) {
+          return false;
         }
       };
-      const collectMatches = () => {
-        const root = bodyRef.current;
-        if (root === null) return [];
-        return Array.from(root.querySelectorAll("mark[data-wsr-find]"));
+      const clearMarkdownFind = (root) => {
+        if (root !== null) {
+          const marks = root.querySelectorAll("mark[data-wsr-find]");
+          for (const mark of marks) {
+            const parent = mark.parentNode;
+            if (parent === null) continue;
+            parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+            parent.normalize();
+          }
+        }
+        try {
+          if (
+            typeof CSS !== "undefined" &&
+            CSS !== null &&
+            CSS.highlights !== undefined &&
+            typeof CSS.highlights.delete === "function"
+          ) {
+            CSS.highlights.delete("wsr-md-find");
+            CSS.highlights.delete("wsr-md-find-active");
+          }
+        } catch (_unavailable) {
+          /* highlight registry unavailable */
+        }
       };
 
       useEffect(() => {
         const root = bodyRef.current;
-        if (root === null || html === "") return;
-        clearMarks(root);
-        if (findQuery === "" || findPatternError !== null) {
+        clearMarkdownFind(root);
+        markdownMatchesRef.current = [];
+        if (root === null || html === "" || findQuery === "" || findPatternError !== null) {
           setFindCount(0);
-          return;
+          setFindIndex(0);
+          return undefined;
         }
-        // Snapshot the text nodes first: mutating while walking live NodeLists
-        // would skip nodes. Matches run per text node (cross-element regexes do
-        // not span tags — documented limitation of rendered-DOM search).
+        // Snapshot the text nodes first: mutating fallback marks while walking
+        // live NodeLists would skip nodes. Matches run per text node
+        // (cross-element regexes do not span tags — documented limitation).
         const texts = [];
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
         for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
           if (node.parentElement && node.parentElement.closest("[data-toc],mark[data-wsr-find]")) continue;
           texts.push(node);
         }
-        let hits = 0;
         const opts = { matchCase: findMatchCase, useRegex: findUseRegex };
+        if (supportsMarkdownHighlights()) {
+          const matches = [];
+          const allHighlight = new Highlight();
+          for (const node of texts) {
+            const value = node.nodeValue || "";
+            if (value === "") continue;
+            const scanner = createTextMatchScanner(value, findQuery, opts);
+            scanner.finish();
+            for (let index = 0; index < scanner.length; index += 1) {
+              const match = scanner.get(index);
+              const range = document.createRange();
+              range.setStart(node, match.at);
+              range.setEnd(node, match.at + match.len);
+              allHighlight.add(range);
+              matches.push({ node, at: match.at, len: match.len });
+            }
+          }
+          CSS.highlights.set("wsr-md-find", allHighlight);
+          markdownMatchesRef.current = matches.map((entry) => ({ ...entry, api: true }));
+          setFindCount(matches.length);
+          setFindIndex(0);
+          return () => clearMarkdownFind(root);
+        }
+        const marks = [];
         for (const node of texts) {
-          // Cap the marks created in the live DOM: a single letter in a large
-          // markdown document matches tens of thousands of nodes, and wrapping
-          // every one of them froze typing in the find box.
-          if (hits >= FIND_TEXT_LIMIT) break;
           const value = node.nodeValue || "";
           const found = findTextMatches(value, findQuery, opts);
           if (found.length === 0) continue;
           const frag = document.createDocumentFragment();
           let from = 0;
           for (const match of found) {
-            if (hits >= FIND_TEXT_LIMIT) break;
             if (match.at > from) frag.appendChild(document.createTextNode(value.slice(from, match.at)));
             const mark = document.createElement("mark");
-            mark.setAttribute("data-wsr-find", String(hits));
+            mark.setAttribute("data-wsr-find", String(marks.length));
             mark.className = "wsr-mdHit";
             mark.textContent = value.slice(match.at, match.at + match.len);
             frag.appendChild(mark);
-            hits += 1;
+            marks.push(mark);
             from = match.at + match.len;
           }
           if (from < value.length) frag.appendChild(document.createTextNode(value.slice(from)));
           node.parentNode.replaceChild(frag, node);
         }
-        markSeq.current += 1;
-        setFindCount(hits);
+        markdownMatchesRef.current = marks.map((mark) => ({ mark, api: false }));
+        setFindCount(marks.length);
         setFindIndex(0);
+        return () => clearMarkdownFind(root);
       }, [html, findQuery, findMatchCase, findUseRegex, findPatternError, editor.editing]);
 
       // Highlight the current hit and scroll it into view.
       useEffect(() => {
-        const hits = collectMatches();
-        hits.forEach((mark, at) => {
-          if (at === findIndex) mark.classList.add("wsr-mdHitActive");
-          else mark.classList.remove("wsr-mdHitActive");
-        });
-        const active = hits[findIndex];
-        if (active !== undefined && typeof active.scrollIntoView === "function") {
-          active.scrollIntoView({ block: "center", inline: "nearest" });
+        const matches = markdownMatchesRef.current;
+        const active = matches[findIndex];
+        if (active === undefined) {
+          try {
+            if (
+              typeof CSS !== "undefined" &&
+              CSS !== null &&
+              CSS.highlights !== undefined &&
+              typeof CSS.highlights.delete === "function"
+            ) {
+              CSS.highlights.delete("wsr-md-find-active");
+            }
+          } catch (_unavailable) {
+            /* ignore */
+          }
+          return;
+        }
+        if (active.api !== true) {
+          matches.forEach((entry, at) => {
+            if (entry.mark === undefined) return;
+            if (at === findIndex) entry.mark.classList.add("wsr-mdHitActive");
+            else entry.mark.classList.remove("wsr-mdHitActive");
+          });
+          if (active.mark !== undefined && typeof active.mark.scrollIntoView === "function") {
+            active.mark.scrollIntoView({ block: "center", inline: "nearest" });
+          }
+          return;
+        }
+        try {
+          if (
+            typeof CSS === "undefined" ||
+            CSS === null ||
+            CSS.highlights === undefined ||
+            typeof Highlight !== "function"
+          ) {
+            return;
+          }
+          const range = document.createRange();
+          range.setStart(active.node, active.at);
+          range.setEnd(active.node, active.at + active.len);
+          const activeHighlight = new Highlight();
+          activeHighlight.add(range);
+          CSS.highlights.set("wsr-md-find-active", activeHighlight);
+          const box = bodyRef.current;
+          if (box !== null && typeof box.getBoundingClientRect === "function" && typeof range.getBoundingClientRect === "function") {
+            const rect = range.getBoundingClientRect();
+            if (rect !== null && rect !== undefined && (rect.height > 0 || rect.width > 0)) {
+              const boxRect = box.getBoundingClientRect();
+              const target = box.scrollTop + (rect.top - boxRect.top) + rect.height / 2 - box.clientHeight / 2;
+              box.scrollTop = Math.max(0, target);
+            }
+          }
+        } catch (_unavailable) {
+          /* range may be detached by a render */
         }
       }, [findIndex, findCount]);
 
@@ -10115,6 +10771,7 @@ window.__ModuleLoader__.load({
       const [replaceBusy, setReplaceBusy] = useState(false);
       const [replaceConfirm, setReplaceConfirm] = useState(null); // { files, count, sample }
       const [replaceProgress, setReplaceProgress] = useState(null); // string | null
+      const [replaceReport, setReplaceReport] = useState(null); // { files, count, skipped, failed, skips, errors }
       const replaceProgressAtRef = useRef(0);
       const replaceAbortRef = useRef(null);
       const askForName = (title, placeholder, initial) =>
@@ -10165,6 +10822,9 @@ window.__ModuleLoader__.load({
             // otherwise a code snippet would be looked up as a file name.
             const prefsNow = prefsSource.getSnapshot();
             if (prefsNow.search.mode !== "content") props.updateSearchPrefs({ mode: "content" });
+            // Keep the live search state's mode in sync with the pref: the
+            // renderer/count read `search.mode`, not the pref.
+            patchTabsSearch({ mode: "content", matches: null, groups: [], totalHits: 0 });
             // Treat it like a hand-typed query: arm the tree auto-open and
             // re-run even when the selection equals the current query.
             searchArmedRef.current = true;
@@ -10245,6 +10905,7 @@ window.__ModuleLoader__.load({
         }
         setReplaceBusy(true);
         setReplaceProgress(localized(t, "file.search.replaceRunning", "正在替换…", "Replacing…"));
+        setReplaceReport(null);
         const controller = new AbortController();
         replaceAbortRef.current = controller;
         let files = 0;
@@ -10253,6 +10914,8 @@ window.__ModuleLoader__.load({
         let skipped = 0;
         let failure = null;
         const replacedPaths = new Set();
+        const skippedDetails = [];
+        const failedDetails = [];
         try {
           const dirtyMapBefore = editorDirtySource.getSnapshot();
           const skipPaths = tabsSource
@@ -10319,9 +10982,18 @@ window.__ModuleLoader__.load({
                 replacedPaths.add(typeof frame.path === "string" ? frame.path : "");
               } else if (frame.type === "skip") {
                 skipped += 1;
+                skippedDetails.push({
+                  path: typeof frame.path === "string" ? frame.path : "",
+                  reason: typeof frame.reason === "string" ? frame.reason : "",
+                });
               } else if (frame.type === "error") {
                 failed += 1;
-                if (failure === null) failure = typeof frame.message === "string" ? frame.message : null;
+                const message = typeof frame.message === "string" ? frame.message : null;
+                if (failure === null) failure = message;
+                failedDetails.push({
+                  path: typeof frame.path === "string" ? frame.path : "",
+                  message: message || "",
+                });
               }
               // Progress repaints at most every 120ms — a big replace can emit
               // hundreds of frames per second.
@@ -10368,6 +11040,16 @@ window.__ModuleLoader__.load({
           ) {
             doReload();
           }
+        }
+        if (skippedDetails.length > 0 || failedDetails.length > 0) {
+          setReplaceReport({
+            files: files,
+            count: count,
+            skipped: skipped,
+            failed: failed,
+            skips: skippedDetails,
+            errors: failedDetails,
+          });
         }
         if (failure !== null && files === 0) {
           flash(
@@ -11863,6 +12545,82 @@ window.__ModuleLoader__.load({
       const noticeRow = notice
         ? h("div", { className: notice.kind === "error" ? "wsr-notice wsr-noticeError" : "wsr-notice" }, notice.text)
         : null;
+      const replaceSkipReason = (reason) => {
+        if (reason === "dirty") return localized(t, "file.search.skip.dirty", "页签有未保存修改", "tab has unsaved edits");
+        if (reason === "binary") return localized(t, "file.search.skip.binary", "二进制文件", "binary file");
+        if (reason === "unmatched") return localized(t, "file.search.skip.unmatched", "匹配结果与搜索不一致", "ripgrep and matcher disagree");
+        return reason === "" ? localized(t, "file.search.skip.unknown", "未知原因", "unknown reason") : reason;
+      };
+      const replaceReportRow =
+        replaceReport === null
+          ? null
+          : h(
+              "div",
+              { className: "wsr-replaceReport", role: "status" },
+              h(
+                "div",
+                { className: "wsr-replaceReportHead" },
+                h(
+                  "span",
+                  { className: "wsr-replaceReportTitle" },
+                  formatTemplate(
+                    localized(
+                      t,
+                      "file.search.replaceReportSummary",
+                      "上次替换结果：已改 {files} 个文件、{count} 处；跳过 {skipped} 个，失败 {failed} 个",
+                      "Last replace: {count} matches in {files} files; {skipped} skipped, {failed} failed",
+                    ),
+                    {
+                      files: String(replaceReport.files),
+                      count: String(replaceReport.count),
+                      skipped: String(replaceReport.skipped),
+                      failed: String(replaceReport.failed),
+                    },
+                  ),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-rowAction",
+                    title: localized(t, "file.search.replaceReportClose", "关闭替换结果", "Close replace report"),
+                    "aria-label": localized(t, "file.search.replaceReportClose", "关闭替换结果", "Close replace report"),
+                    onClick: () => setReplaceReport(null),
+                  },
+                  h(WsrCloseIcon, { size: 11 }),
+                ),
+              ),
+              replaceReport.skips.length > 0
+                ? h(
+                    "div",
+                    { className: "wsr-replaceReportList" },
+                    h("div", { className: "wsr-replaceReportReason" }, localized(t, "file.search.replaceSkippedLabel", "跳过：", "Skipped:")),
+                    replaceReport.skips.map((item, index) =>
+                      h(
+                        "div",
+                        { key: `skip-${index}`, className: "wsr-replaceReportRow" },
+                        h("span", { className: "wsr-replaceReportPath", title: item.path }, item.path),
+                        h("span", { className: "wsr-replaceReportReason" }, replaceSkipReason(item.reason)),
+                      ),
+                    ),
+                  )
+                : null,
+              replaceReport.errors.length > 0
+                ? h(
+                    "div",
+                    { className: "wsr-replaceReportList" },
+                    h("div", { className: "wsr-replaceReportReason" }, localized(t, "file.search.replaceFailedLabel", "失败：", "Failed:")),
+                    replaceReport.errors.map((item, index) =>
+                      h(
+                        "div",
+                        { key: `error-${index}`, className: "wsr-replaceReportRow" },
+                        h("span", { className: "wsr-replaceReportPath", title: item.path }, item.path || "—"),
+                        h("span", { className: "wsr-replaceReportReason", title: item.message }, item.message),
+                      ),
+                    ),
+                  )
+                : null,
+            );
       const searchMeta =
         // The live query and results live on `tabs.search` (the tree source
         // only owns expansion/listings); reading the tree here was a leftover
@@ -11885,6 +12643,18 @@ window.__ModuleLoader__.load({
                     "span",
                     { className: "wsr-searchWarn" },
                     localized(t, "file.search.truncated", "结果过多，仅显示部分。", "Too many results; showing a part."),
+                  )
+                : null,
+              search.partial === true && search.truncated !== true
+                ? h(
+                    "span",
+                    { className: "wsr-searchWarn" },
+                    localized(
+                      t,
+                      "file.search.partial",
+                      "搜索可能不完整：部分文件或目录无法读取。",
+                      "Search may be incomplete: some files or folders could not be read.",
+                    ),
                   )
                 : null,
             )
@@ -12014,6 +12784,12 @@ window.__ModuleLoader__.load({
             if (collapsed.has(path)) collapsed.delete(path);
             else collapsed.add(path);
             patchTabsSearch({ collapsedFiles: collapsed });
+          },
+          onToggleExpandFile: (path) => {
+            const expandedFiles = new Set(search.expandedFiles || []);
+            if (expandedFiles.has(path)) expandedFiles.delete(path);
+            else expandedFiles.add(path);
+            patchTabsSearch({ expandedFiles: expandedFiles });
           },
           onRename: (path, name) => startRename(path, name),
           onRemove: (path, name, isDir) => confirmRemove(path, name, isDir),
@@ -12459,6 +13235,7 @@ window.__ModuleLoader__.load({
         fileBarCollapsed ? collapsedBar : h(React.Fragment, null, toolbar, filterPanel, replaceRow, searchMeta, inline),
         sideWarnBar,
         noticeRow,
+        replaceReportRow,
         h(
           "div",
           {
@@ -12862,27 +13639,92 @@ window.__ModuleLoader__.load({
         gitFeed.status !== undefined &&
         (gitFeed.status.isSvn === true || gitFeed.status.vcs === "svn");
       const [view, setView] = useState("changes");
-      const [log, setLog] = useState({ loading: false, entries: [], error: undefined });
-      const [graph, setGraph] = useState({ loading: false, text: "", error: undefined });
+      const [log, setLog] = useState({ loading: false, loadingMore: false, entries: [], error: undefined, hasMore: false });
+      const [graph, setGraph] = useState({ loading: false, loadingMore: false, text: "", error: undefined, hasMore: false, offset: 0, total: 0 });
       const [detail, setDetail] = useState({ loading: false, text: "", error: undefined, hash: undefined });
+      const logSeqRef = useRef(0);
+      const graphSeqRef = useRef(0);
       // History and the commit graph are Git-only. An SVN working copy keeps
       // the Changes view (which its diff route supports) and drops the other
       // two instead of offering commands that can only fail.
       const effectiveView = isSvn ? "changes" : view;
 
+      const loadLogPage = (offset, append) => {
+        if (props.sessionId === null || props.sessionId === undefined) return;
+        const seq = ++logSeqRef.current;
+        const sessionId = props.sessionId;
+        if (append) setLog((previous) => ({ ...previous, loadingMore: true, error: undefined }));
+        else setLog({ loading: true, loadingMore: false, entries: [], error: undefined, hasMore: false });
+        gitApi("log", { sessionId, offset, limit: 50 })
+          .then((result) => {
+            if (logSeqRef.current !== seq) return;
+            const page = Array.isArray(result.entries) ? result.entries : [];
+            const hasMore = result.hasMore === true;
+            setLog((previous) => {
+              if (!append) return { loading: false, loadingMore: false, entries: page, error: undefined, hasMore };
+              const seen = new Set(previous.entries.map((entry) => entry.hashFull));
+              const added = page.filter((entry) => !seen.has(entry.hashFull));
+              return {
+                loading: false,
+                loadingMore: false,
+                entries: previous.entries.concat(added),
+                error: undefined,
+                hasMore,
+              };
+            });
+          })
+          .catch((error) => {
+            if (logSeqRef.current !== seq) return;
+            setLog((previous) =>
+              append
+                ? { ...previous, loadingMore: false, error: errorMessage(error) }
+                : { loading: false, loadingMore: false, entries: [], error: errorMessage(error), hasMore: false },
+            );
+          });
+      };
+
+      const loadGraphPage = (offset, append) => {
+        if (props.sessionId === null || props.sessionId === undefined) return;
+        const seq = ++graphSeqRef.current;
+        const sessionId = props.sessionId;
+        if (append) setGraph((previous) => ({ ...previous, loadingMore: true, error: undefined }));
+        else setGraph({ loading: true, loadingMore: false, text: "", error: undefined, hasMore: false, offset: 0, total: 0 });
+        gitApi("graph", { sessionId, offset, limit: 60 })
+          .then((result) => {
+            if (graphSeqRef.current !== seq) return;
+            const chunk = typeof result.text === "string" ? result.text : "";
+            const nextOffset = typeof result.nextOffset === "number" ? result.nextOffset : offset + 60;
+            const total = typeof result.total === "number" ? result.total : nextOffset;
+            const hasMore = result.hasMore === true;
+            setGraph((previous) => {
+              if (!append) {
+                return { loading: false, loadingMore: false, text: chunk, error: undefined, hasMore, offset: nextOffset, total };
+              }
+              const combined =
+                previous.text === "" || chunk === ""
+                  ? previous.text + chunk
+                  : previous.text + (previous.text.endsWith("\n") ? "" : "\n") + chunk;
+              return { loading: false, loadingMore: false, text: combined, error: undefined, hasMore, offset: nextOffset, total };
+            });
+          })
+          .catch((error) => {
+            if (graphSeqRef.current !== seq) return;
+            setGraph((previous) =>
+              append
+                ? { ...previous, loadingMore: false, error: errorMessage(error) }
+                : { loading: false, loadingMore: false, text: "", error: errorMessage(error), hasMore: false, offset: 0, total: 0 },
+            );
+          });
+      };
+
       useEffect(() => {
-        if (props.sessionId === null || props.sessionId === undefined || isSvn) return;
-        if (effectiveView === "history") {
-          setLog({ loading: true, entries: [], error: undefined });
-          gitApi("log", { sessionId: props.sessionId, limit: 50 })
-            .then((result) => setLog({ loading: false, entries: Array.isArray(result.entries) ? result.entries : [], error: undefined }))
-            .catch((error) => setLog({ loading: false, entries: [], error: errorMessage(error) }));
-        } else if (effectiveView === "graph") {
-          setGraph({ loading: true, text: "", error: undefined });
-          gitApi("graph", { sessionId: props.sessionId, limit: 60 })
-            .then((result) => setGraph({ loading: false, text: typeof result.text === "string" ? result.text : "", error: undefined }))
-            .catch((error) => setGraph({ loading: false, text: "", error: errorMessage(error) }));
-        }
+        if (props.sessionId === null || props.sessionId === undefined || isSvn) return undefined;
+        if (effectiveView === "history") loadLogPage(0, false);
+        else if (effectiveView === "graph") loadGraphPage(0, false);
+        return () => {
+          logSeqRef.current += 1;
+          graphSeqRef.current += 1;
+        };
       }, [effectiveView, props.sessionId, isSvn]);
 
       const showCommit = (hash) => {
@@ -12910,7 +13752,7 @@ window.__ModuleLoader__.load({
                 h("div", { className: "wsr-gitPaneTitle" }, localized(t, "git.history.title", "提交历史", "Commit history")),
                 log.loading
                   ? h("div", { className: "wsr-empty" }, localized(t, "file.preview.loading", "正在读取文件…", "Reading file…"))
-                  : log.error
+                  : log.error && log.entries.length === 0
                     ? h("div", { className: "wsr-empty" }, log.error)
                     : h(
                         "div",
@@ -12923,6 +13765,39 @@ window.__ModuleLoader__.load({
                             h("span", { className: "wsr-logSubject" }, entry.subject),
                             h("span", { className: "wsr-logMeta" }, `${entry.author} · ${entry.date}`),
                           ),
+                        ),
+                        h(
+                          "div",
+                          { className: "wsr-loadFooter" },
+                          log.error
+                            ? h("div", { className: "wsr-notice wsr-noticeError" }, log.error)
+                            : null,
+                          log.hasMore
+                            ? h(
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "wsr-loadMore",
+                                  disabled: log.loadingMore,
+                                  onClick: () => loadLogPage(log.entries.length, true),
+                                },
+                                localized(
+                                  t,
+                                  log.loadingMore ? "git.loadingMore" : "git.loadMore",
+                                  log.loadingMore ? "正在加载更多…" : "加载更多",
+                                  log.loadingMore ? "Loading more…" : "Load more",
+                                ),
+                              )
+                            : log.entries.length > 0
+                              ? h(
+                                  "div",
+                                  { className: "wsr-loadEnd" },
+                                  formatTemplate(
+                                    localized(t, "git.loadedAll", "已加载全部 {count} 条", "All {count} loaded"),
+                                    { count: String(log.entries.length) },
+                                  ),
+                                )
+                              : null,
                         ),
                       ),
                 detail.hash !== undefined
@@ -12942,9 +13817,46 @@ window.__ModuleLoader__.load({
                 h("div", { className: "wsr-gitPaneTitle" }, localized(t, "git.graph.title", "提交图", "Commit graph")),
                 graph.loading
                   ? h("div", { className: "wsr-empty" }, localized(t, "file.preview.loading", "正在读取文件…", "Reading file…"))
-                  : graph.error
+                  : graph.error && graph.text === ""
                     ? h("div", { className: "wsr-empty" }, graph.error)
-                    : h("pre", { className: "wsr-diffText" }, graph.text || ""),
+                    : h(
+                        React.Fragment,
+                        null,
+                        h("pre", { className: "wsr-diffText" }, graph.text || ""),
+                        h(
+                          "div",
+                          { className: "wsr-loadFooter" },
+                          graph.error
+                            ? h("div", { className: "wsr-notice wsr-noticeError" }, graph.error)
+                            : null,
+                          graph.hasMore
+                            ? h(
+                                "button",
+                                {
+                                  type: "button",
+                                  className: "wsr-loadMore",
+                                  disabled: graph.loadingMore,
+                                  onClick: () => loadGraphPage(graph.offset, true),
+                                },
+                                localized(
+                                  t,
+                                  graph.loadingMore ? "git.loadingMore" : "git.loadMore",
+                                  graph.loadingMore ? "正在加载更多…" : "加载更多",
+                                  graph.loadingMore ? "Loading more…" : "Load more",
+                                ),
+                              )
+                            : graph.total > 0
+                              ? h(
+                                  "div",
+                                  { className: "wsr-loadEnd" },
+                                  formatTemplate(
+                                    localized(t, "git.loadedAll", "已加载全部 {count} 条", "All {count} loaded"),
+                                    { count: String(graph.total) },
+                                  ),
+                                )
+                              : null,
+                        ),
+                      ),
               );
 
       return h(

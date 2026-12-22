@@ -15,7 +15,7 @@
  * Everything runs against temporary directories and a fake plugin context;
  * the real DSH installation is never touched.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,7 +26,7 @@ const repoRoot = path.resolve(here, "..");
 const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
 const { parseSvnStatus } = await import(pathToFileURL(path.join(pluginDir, "vcs.js")).href);
 const { parseStatus } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
-const { searchGlobArgs, searchPathFilter } = await import(
+const { searchGlobArgs, searchGlobRules, searchPathFilter } = await import(
   pathToFileURL(path.join(pluginDir, "host", "search-globs.js")).href
 );
 
@@ -111,6 +111,16 @@ check("search path filter honours the VCS / node_modules switches", () => {
   const noNode = searchPathFilter("", "", { excludeVcs: true, excludeNodeModules: false });
   if (noNode.allows(".git/config", false)) throw new Error("VCS skip dropped independently");
   if (!noNode.allows("node_modules/pkg/a.js", false)) throw new Error("node_modules still excluded with the switch off");
+});
+
+check("search globs keep every supplied rule (no 24-rule cap)", () => {
+  const include = Array.from({ length: 30 }, (_, index) => `*.f${index}`).join("\n");
+  const rules = searchGlobRules(include, "");
+  if (rules.length !== 30) throw new Error(`expected 30 rules, got ${rules.length}`);
+  const args = searchGlobArgs(include, "");
+  if (args.filter((arg) => arg.startsWith("--glob=*.f")).length !== 30) {
+    throw new Error("glob args dropped rules");
+  }
 });
 
 check("search path filter matches directories as ripgrep matches files", () => {
@@ -330,6 +340,67 @@ if (hasGit) {
       const payload = JSON.parse(diff.text);
       if (payload.vcs !== "git" || !payload.unstaged.includes("needle again")) throw new Error(diff.text);
     });
+    const historyRepo = tempDir("wsr-git-history-");
+    execFileSync("git", ["init", "-q", historyRepo], { windowsHide: true });
+    execFileSync("git", ["-C", historyRepo, "config", "user.email", "test"], { windowsHide: true });
+    execFileSync("git", ["-C", historyRepo, "config", "user.name", "test"], { windowsHide: true });
+    for (let index = 1; index <= 7; index += 1) {
+      execFileSync("git", ["-C", historyRepo, "commit", "--allow-empty", "-q", "-m", `c${index}`], { windowsHide: true });
+    }
+    workspaceRoot = historyRepo;
+    const logPage = async (offset) =>
+      JSON.parse(
+        (
+          await call("/workspace-region/git", "POST", "/workspace-region/git/log", {
+            sessionId: "s1",
+            limit: 3,
+            offset,
+          })
+        ).text,
+      );
+    const log1 = await logPage(0);
+    const log2 = await logPage(3);
+    const log3 = await logPage(6);
+    check("git log pages with offset/limit until all commits are loaded", () => {
+      if (log1.entries.length !== 3 || log1.hasMore !== true || log1.nextOffset !== 3) {
+        throw new Error(JSON.stringify(log1));
+      }
+      if (log2.entries.length !== 3 || log2.hasMore !== true || log2.nextOffset !== 6) {
+        throw new Error(JSON.stringify(log2));
+      }
+      if (log3.entries.length !== 1 || log3.hasMore !== false) throw new Error(JSON.stringify(log3));
+      const subjects = [...log1.entries, ...log2.entries, ...log3.entries].map((entry) => entry.subject);
+      if (subjects.join(",") !== "c7,c6,c5,c4,c3,c2,c1") throw new Error(JSON.stringify(subjects));
+    });
+    const graph1 = JSON.parse(
+      (
+        await call("/workspace-region/git", "POST", "/workspace-region/git/graph", {
+          sessionId: "s1",
+          limit: 4,
+          offset: 0,
+        })
+      ).text,
+    );
+    const graph2 = JSON.parse(
+      (
+        await call("/workspace-region/git", "POST", "/workspace-region/git/graph", {
+          sessionId: "s1",
+          limit: 4,
+          offset: 4,
+        })
+      ).text,
+    );
+    check("git graph reports total/hasMore and pages at offset", () => {
+      if (graph1.total !== 7 || graph1.hasMore !== true || graph1.nextOffset !== 4) {
+        throw new Error(JSON.stringify(graph1));
+      }
+      if (graph2.total !== 7 || graph2.hasMore !== false) throw new Error(JSON.stringify(graph2));
+      const combined = graph1.text + "\n" + graph2.text;
+      for (let index = 1; index <= 7; index += 1) {
+        if (!combined.includes(`c${index}`)) throw new Error(`graph pages lost c${index}`);
+      }
+    });
+    workspaceRoot = repo;
   })();
 } else {
   console.log("SKIP  git status/diff (git is not installed)");
@@ -690,6 +761,35 @@ if (existsSync(rgPath)) {
     if (matches.length !== bulkLines) throw new Error(`expected ${bulkLines} matches, got ${matches.length}`);
   });
 
+  // Long selections / filters use POST so the query never overflows a URL.
+  const longQuery = "x".repeat(7000);
+  writeFileSync(path.join(plain, "longquery.txt"), longQuery + "\n");
+  const longContent = await call("/workspace-region/res", "POST", "/workspace-region/res/content", {
+    sessionId: "s1",
+    q: longQuery,
+    gitignore: "1",
+  });
+  check("content search accepts a long POST query (no URL cap)", () => {
+    const frames = longContent.text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+    const failure = frames.find((frame) => frame.type === "error");
+    if (failure) throw new Error(JSON.stringify(failure));
+    if (!frames.some((frame) => frame.type === "done")) throw new Error(`no done frame: ${longContent.text.slice(0, 300)}`);
+    const matches = frames.filter((frame) => frame.type === "match");
+    if (matches.length !== 1 || matches[0].path !== "longquery.txt") {
+      throw new Error(`expected longquery.txt hit, got ${JSON.stringify(matches.map((m) => m.path))}`);
+    }
+  });
+
   /* ---- streamed NAME search: batches, no 512 cap, empty directories ---- */
 
   const nameRoot = tempDir("wsr-name-");
@@ -760,6 +860,19 @@ if (existsSync(rgPath)) {
     if (!matches.some((match) => match.path === "only-empty/leaf" && match.type === "directory")) {
       throw new Error(`leaf directory missing: ${JSON.stringify(matches)}`);
     }
+  });
+
+  const longName = await call("/workspace-region/res", "POST", "/workspace-region/res/names", {
+    sessionId: "s1",
+    q: "n".repeat(2500),
+    gitignore: "1",
+  });
+  check("name search accepts a long POST query above the old 2048 cap", () => {
+    const frames = nameFrames(longName.text);
+    const failure = frames.find((frame) => frame.type === "error");
+    if (failure) throw new Error(JSON.stringify(failure));
+    const done = frames.find((frame) => frame.type === "done");
+    if (done === undefined || done.total !== 0) throw new Error(`unexpected result: ${longName.text.slice(0, 300)}`);
   });
 
   const ignoredOn = await nameSearch("ignored-hit");
@@ -1002,6 +1115,28 @@ if (existsSync(rgPath)) {
     if (dirtyAfter !== "foo keep-me\n") throw new Error("dirty path was overwritten");
   });
 
+  const dirtyProbeRoot = tempDir("wsr-replace-skip-");
+  writeFileSync(path.join(dirtyProbeRoot, "dirty2.txt"), "foo skip-me\n");
+  workspaceRoot = dirtyProbeRoot;
+  const dirtySkipProbe = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "foo",
+    replacement: "bar",
+    skipPaths: ["dirty2.txt"],
+  });
+  check("workspace replace reports skip path/reason details and reason tallies", () => {
+    const frames = nameFrames(dirtySkipProbe.text);
+    const skip = frames.find((frame) => frame.type === "skip");
+    if (!skip || skip.path !== "dirty2.txt" || skip.reason !== "dirty") {
+      throw new Error(`skip frame missing detail: ${dirtySkipProbe.text}`);
+    }
+    const done = frames.find((frame) => frame.type === "done");
+    if (!done || !done.skippedReasons || done.skippedReasons.dirty !== 1) {
+      throw new Error(`done.skippedReasons missing: ${dirtySkipProbe.text}`);
+    }
+  });
+  workspaceRoot = replaceRoot;
+
   const repRx = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
     sessionId: "s1",
     q: "item-(\\d+)",
@@ -1026,8 +1161,153 @@ if (existsSync(rgPath)) {
   check("workspace replace rejects invalid regex with 400", () => {
     if (repBad.code !== 400) throw new Error(`expected 400, got ${repBad.code}`);
   });
+
+  // Files over the old 5 MiB skip cap must be rewritten, not skipped.
+  const bigReplaceRoot = tempDir("wsr-replace-big-");
+  const bigBody = "foo line\n".repeat(700000);
+  writeFileSync(path.join(bigReplaceRoot, "big.txt"), bigBody);
+  workspaceRoot = bigReplaceRoot;
+  const repBig = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "foo",
+    replacement: "bar",
+    caseSensitive: false,
+    regex: false,
+  });
+  check("workspace replace handles files above 5 MiB (no size skip)", () => {
+    const frames = nameFrames(repBig.text);
+    const done = frames.find((frame) => frame.type === "done");
+    if (!done || done.files !== 1 || done.count !== 700000 || done.skipped !== 0) {
+      throw new Error(`unexpected done frame: ${repBig.text}`);
+    }
+    const after = readFileSync(path.join(bigReplaceRoot, "big.txt"), "utf8");
+    if (!after.startsWith("bar line\n") || after.includes("foo line")) {
+      throw new Error("large file was not fully replaced");
+    }
+  });
+  workspaceRoot = replaceRoot;
 } else {
   console.log(`SKIP  content search (vendored ripgrep missing: ${rgPath})`);
+}
+
+/* ------------------------------------------------------------------ *
+ * Chunked save (large files without exceeding the JSON body cap)       *
+ * ------------------------------------------------------------------ */
+
+{
+  const chunkRoot = tempDir("wsr-chunk-save-");
+  workspaceRoot = chunkRoot;
+  const target = "big.txt";
+  writeFileSync(path.join(chunkRoot, target), "old\r\n");
+  const before = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/stat", {
+        sessionId: "s1",
+        path: target,
+      })
+    ).text,
+  );
+  const content = ("line " + "x".repeat(50) + "\n").repeat(25000);
+  const beginResponse = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveBegin", {
+        sessionId: "s1",
+        path: target,
+        expectedMtimeMs: before.mtimeMs,
+      })
+    ).text,
+  );
+  check("chunked save begins a save session", () => {
+    if (!beginResponse.ok || typeof beginResponse.saveId !== "string") {
+      throw new Error(JSON.stringify(beginResponse));
+    }
+  });
+  const chunkChars = 400000;
+  let chunkIndex = 0;
+  for (let offset = 0; offset < content.length; offset += chunkChars) {
+    const chunkResponse = JSON.parse(
+      (
+        await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveChunk", {
+          saveId: beginResponse.saveId,
+          index: chunkIndex,
+          content: content.slice(offset, offset + chunkChars),
+        })
+      ).text,
+    );
+    if (!chunkResponse.ok) throw new Error(JSON.stringify(chunkResponse));
+    chunkIndex += 1;
+  }
+  const commitResponse = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveCommit", {
+        saveId: beginResponse.saveId,
+      })
+    ).text,
+  );
+  check("chunked save commits atomically and preserves CRLF", () => {
+    if (!commitResponse.ok || commitResponse.path !== target || typeof commitResponse.mtimeMs !== "number") {
+      throw new Error(JSON.stringify(commitResponse));
+    }
+    const after = readFileSync(path.join(chunkRoot, target), "utf8");
+    if (after !== content.replace(/\n/g, "\r\n")) throw new Error("chunked save content/CRLF mismatch");
+  });
+  const stale = await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveBegin", {
+    sessionId: "s1",
+    path: target,
+    expectedMtimeMs: before.mtimeMs,
+  });
+  check("chunked save begin rejects a stale mtime with fs-conflict", () => {
+    if (stale.code !== 409 || JSON.parse(stale.text).error.code !== "fs-conflict") {
+      throw new Error(stale.text);
+    }
+  });
+  const afterStat = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/stat", {
+        sessionId: "s1",
+        path: target,
+      })
+    ).text,
+  );
+  const abortBegin = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveBegin", {
+        sessionId: "s1",
+        path: target,
+        expectedMtimeMs: afterStat.mtimeMs,
+      })
+    ).text,
+  );
+  await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveChunk", {
+    saveId: abortBegin.saveId,
+    index: 0,
+    content: "partial\n",
+  });
+  const abortResponse = JSON.parse(
+    (
+      await call("/workspace-region/fs", "POST", "/workspace-region/fs/saveAbort", {
+        saveId: abortBegin.saveId,
+      })
+    ).text,
+  );
+  check("chunked save abort leaves the target untouched and removes temp files", () => {
+    if (!abortResponse.ok) throw new Error(JSON.stringify(abortResponse));
+    if (readFileSync(path.join(chunkRoot, target), "utf8") !== content.replace(/\n/g, "\r\n")) {
+      throw new Error("aborted save modified the target file");
+    }
+    const leftovers = readdirSync(chunkRoot).filter((name) => name.includes(".wsr-tmp-"));
+    if (leftovers.length > 0) throw new Error(`temp files leaked: ${JSON.stringify(leftovers)}`);
+  });
+  const huge = "z".repeat(9 * 1024 * 1024);
+  const rejected = await call("/workspace-region/fs", "POST", "/workspace-region/fs/save", {
+    sessionId: "s1",
+    path: target,
+    content: huge,
+    expectedMtimeMs: afterStat.mtimeMs,
+  });
+  check("single JSON fs/save stays bounded by the 8 MiB body cap", () => {
+    if (rejected.code !== 400 || !/too large/i.test(rejected.text)) throw new Error(rejected.text.slice(0, 200));
+  });
 }
 
 /* ------------------------------------------------------------------ *

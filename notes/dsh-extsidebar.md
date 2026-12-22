@@ -2203,3 +2203,134 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - ≤357px 时行内 Aa / `.*` 隐藏（过滤面板与 ⋯ 菜单保留）；≥520px 内容模式文字标签恢复；英文内容模式 480–600px 同样无溢出。
   - ⋯ 菜单在 300px 下 6 个动作齐全、菜单矩形 right=1596（视口 1600）不越界；切换区分大小写写入偏好、收起工具栏后细条可重新展开；`diag.errors=[]`、运行时异常为空。
   - 证据 `tmp/evidence/filebar-narrow/`（11 截图 + `evidence.json` + `run.log` + `run-all.log`）；隔离实例已停（端口 64021 释放、headless Edge 9361 已关闭），AItmp 临时探针 / Edge profile 已清理。
+
+## 2026-12-22 编辑态大文件折行行号精确化（去 2000 行降级与 18px 兜底）
+
+- 背景：编辑态行号槽的离屏整篇镜像测量带 `EDITOR_MIRROR_MAX_LINES = 2000` 阈值，
+  超过 2000 行的文件（例如编辑 client.js 自身）走 `index * 18` 兜底，完全忽略软换行：
+  折行后行号累计上漂、虚拟化二分查找取错行、查找 reveal 的 `editorLineTop` 同样按固定
+  18px 滚动。用户要求去掉降级/兜底并用相同性能质量实现功能不变；同时盘点其他类似处理。
+- 改动（`client.js`）：
+  - 删除 `EDITOR_MIRROR_MAX_LINES`、逐行 Range 折行镜像 `measureMirrorRowTop`/`lineStartsOfRows`
+    与 `index * 18` 分支；`.wsr-editorMirror` 改作按需测量探针（`measureRowCounts`：单行
+    改动用单行探针，批量用 `.wsr-editorMirrorLine` 子块一次布局），新增
+    `.wsr-editorMirrorLine` CSS。
+  - 行号布局改为「每物理行折行行数 `rows[i]` + 前缀和 `prefix[i]`」精确模型（`buildRowPrefix`）：
+    初始只为视口所需行（约 80 行 + overscan）建立前缀，滚动/查找/Ctrl+G 按需补齐；
+    打字只重测改动行并保留其余已测行前缀（行 diff 处理 suffix 行偏移；>600 行的巨型
+    粘贴只保留改动前前缀，下一帧按需补齐）；宽度/字体/换行开关变化由 `ResizeObserver` 结构性
+    重建。无 DOM 布局环境才使用每行 1 行的安全值，正常浏览器任意大小文件均走实测。
+  - 编辑态查找 `onReveal` 与 `Ctrl+G` `onJump` 共用同一 `editorLineTop` 精确缓存；
+    `Ctrl+G` 不再调用 `jumpTextareaToLine` 的整文临时镜像，只设选区并复用行顶滚动居中。
+  - `verify/render-smoke.mjs` 的 `large-file` 规则守卫把已删除的 `EDITOR_MIRROR_MAX_LINES`
+    换成 `.wsr-editorMirrorLine{`（对应新探针规则）；其余断言未动。
+- 文档同步：CHANGELOG `[Unreleased]`（新小节 + 旧性能/物理行条目更新）、
+  `docs/DEVELOPMENT.md` §3.4、`tests/ACCEPTANCE.md` §3.14（X1–X3）。
+- 门禁：`node --check client.js`、`run-all.ps1` 5 步全过（静态 / PII / 渲染 34 场景 +
+  全部附加项 / host-smoke 全部 / 组合校验 6 项 rc.4）。
+- 真机 C 层（隔离 AItmp Web 实例：独立 home + verify profile + `install.ps1 -Dev` junction +
+  夹具工作区；headless Edge/CDP）：全部 `maxDiff = 0`、`exceptions = 0`。
+  - `wrap-big.txt`（14000 行 / 1.49MB，含大量折行与空行）：编辑挂载 273ms / 行号就绪 297ms；
+    顶部 21 个编号、scrollTop=220000 中部 22 个编号、查找 `FINDME_12340`、Ctrl+G 12345
+    全部与独立逐行镜像期望行顶一致（`targetSpanDiff=0`）。
+  - 初始在顶部直接 Ctrl+F 深部词 / Ctrl+G 12345：按需补齐前缀分别耗时 209ms / 241ms，
+    选区偏移、滚动居中、行号槽同步与 `maxDiff=0` 全过；随后滚到 100k/250k/400k/底部
+    再回顶部全部 `maxDiff=0`。
+  - 小文件编辑：长行内插入换行（5→6 行）、追加长文本（折行行高 18→162px）、删除换行
+    （6→5 行）、缩窄内容区 445→275px 重新折行，四组 `maxDiff=0`。
+  - `wide5mb.txt`（14000 行 / 5.2MB）：编辑挂载 740ms / 行号就绪 786ms，10 键同步输入
+    15–25ms/键，无异常。
+  - `crlf.txt`（CRLF，3 物理行）：编辑器行号 1–3 对齐（不含 textarea 归一伪尾行），
+    `maxDiff=0`；`small-wrap.txt` 预览行高与编辑行号对齐。
+  - 证据 `tmp/evidence/editor-wrap/`（01–13 截图 + result-editor/extra/ops/wide/deep.json +
+    run-*-final.log + run-all.log）。
+- 收尾：隔离 Web 实例（端口 64177）、headless Edge 与 AItmp 临时 home/夹具/探针已清理，
+  主 DSH 与真实 profile 未触碰。
+
+## 2026-12-22 去掉功能性上限与静默降级（opt-batch）
+
+- 背景：编辑态行号 2000 行降级修复后，盘点全仓类似「为了性能而截断 / 静默降级」的功能路径；
+  用户确认全部推进优化：功能完整优先，用同等性能质量实现，不保留静默上限。
+- 客户端改动（`packages/dsh-workspace-extsidebar/client.js`）：
+  - 文件内查找：删除 `FIND_TEXT_LIMIT = 500`，新增增量匹配扫描器 `createTextMatchScanner`
+    （紧凑 offsets/lengths 数组，初始 256K 同步扫描、之后定时 512K 分片，导航/单替换
+    `finish()` 同步补齐）；`useTextFinder` 只按索引 `matchAt(i)` 取命中，不再物化全部对象。
+  - Markdown 文档内查找：删除 500 个 `<mark>` 上限；遍历全部文本节点 + 增量扫描，优先 CSS
+    Custom Highlight API（`wsr-md-find` / `wsr-md-find-active`），不支持时回退全量 `<mark>`；
+    当前命中按 Range 矩形滚动定位。
+  - 编辑/保存：删除 `MAX_EDIT_LINES = 50000`；`readFullText` 工作区文件遇宿主错误含
+    `byte cap` 时回退插件 `POST /workspace-region/res/read`（按行分页，无单页字节上限）；
+    `saveTextContent` 对 > `SAVE_CHUNK_CHARS = 1000000` 字符的草稿走
+    `fs/saveBegin → saveChunk* → fs/saveCommit`（失败 `saveAbort`），保持 CRLF、mtime 冲突、
+    原子 rename，单请求体远低于 8 MiB JSON 上限；`saveExternal` 共用同一协议。
+  - 实例：删除 `INSTANCES_PER_TYPE_MAX = 20` 及 openFile/openExternal/openTerminal 三处丢弃；
+    全部打开实例保留（脏编辑与终端仍由关闭确认保护）。
+  - 内容搜索：`addContentHit` 保留全部命中到 `groups[].hunks`；`contentRows` 默认预览
+    `CONTENT_HUNKS_PER_FILE = 50` 行并生成 `contentMore` 行（「显示其余 N 行」/「收起命中行」），
+    由 `search.expandedFiles` 切换；`visibleRows` 为目录截断层生成 `truncatedNotice` 提示行；
+    `searchVisible` 仅随查询/模式重置；Ctrl+A 用 `selectAllRef` 选中完整流式结果集。
+  - 搜索状态同步：内容/名称搜索启动时把实际模式写回 `tabs.search.mode`；Ctrl+Shift+F 选区预填
+    切内容模式时同时同步 `tabs.search.mode`（修真机发现的计数/渲染按旧名称模式显示的缺陷）。
+  - 长参数搜索：内容/名称搜索参数编码 > 6000 字符不再报 `filters-too-long`，改为 POST JSON
+    到同一路由；删除 `SELECTION_QUERY_LIMIT = 1000`。
+  - 工作区替换结果：收集 skip/error 帧明细；新增 `replaceReport` 状态与 `.wsr-replaceReport`
+    报告（汇总 + 可关闭 + 跳过原因/失败消息列表）。
+  - Git：`GitTabBody` 历史/提交图改分页状态（`loadLogPage` / `loadGraphPage`、请求序号防竞态、
+    `hasMore`/`offset`/`total`），底部 `.wsr-loadMore` 加载更多 / `.wsr-loadEnd`；去掉旧
+    50/60 固定单次读取与 200 条上限。
+  - 目录截断 / partial：搜索完成态 `search.partial` 显示「搜索可能不完整…」；目录列表
+    `truncated` 显示截断提示；`searchMeta` 模式判断与实际搜索模式一致。
+- Host 改动：
+  - `host/routes/res.js`：`content`/`names` 路由支持 POST JSON body（同参数集，8 MiB 上限
+    复用 `readJsonBody`）；外部 token 访问刷新 12h TTL 并移到 Map 尾部（真 LRU，上限 512）。
+  - `host/routes/fs.js`：新增 `saveBegin/saveChunk/saveCommit/saveAbort` 分块原子保存会话
+    （10 分钟 TTL 清理、CRLF 探测、冲突校验、同目录 temp rename）；`saveTextAt` 共用内核。
+  - `host/routes/git.js`：`log` 支持 offset/limit，多取 1 条返回 `hasMore/offset/nextOffset`；
+    `graph` 支持 offset/limit 并用 `rev-list --count --all` 返回 `total`。
+  - `host/routes/replace.js`：删除 5 MiB 跳过；`recordSkip` 输出带 path/reason 的 skip 帧与
+    `done.skippedReasons`。
+  - `host/routes/name-search.js`：删除 `NAME_QUERY_MAX = 2048`（仅要求非空）；
+    `host/search-globs.js` 删除 `SEARCH_MAX_GLOBS = 24`（保留全部规则）。
+  - `res` content/names 同时支持 GET/POST；路由仍保留 Connection 围栏、工作区包含检查与流式响应。
+- 测试与文档：
+  - `tests/host-smoke.mjs` 新增 30 glob 规则保留、replace skip 明细与 `skippedReasons`、>5 MiB
+    替换、分块 saveBegin/Chunk/Commit 保留 CRLF / 过期 mtime 409 / Abort 清理、单次 9MB save 仍
+    400 too-large、Git log/graph 分页、POST 长内容/名称查询。
+  - `verify/render-smoke.mjs` 扩展回归：750 命中不截断、replaceAll、增量/全量扫描等价；选区预填
+    >1000 保留并同步 live search mode；内容 60 命中保留 50 预览+展开、partial 帧透传；
+    25 文件 + 25 外部实例保留、目录 truncated notice；规则守卫由 `EDITOR_MIRROR_MAX_LINES`
+    改为 `.wsr-editorMirrorLine{`（expected 仍 34 场景 + 48 项）。
+  - 文档同步：`CHANGELOG.md`、`MEMORY.md`、`docs/USAGE.md`、`docs/DEVELOPMENT.md`、
+    `docs/DESIGN-files-interaction.md`（v19）、`docs/ROADMAP-workspace-workbench.md`、
+    `tests/ACCEPTANCE.md` §3.15（Y1–Y12）。
+- 门禁：`run-all.ps1` 5 步全过；`run-all.ps1 -WithInstallTempProfile` 6 步全过（静态 67 /
+  PII 12 / 渲染 34 场景 + 48 附加项 / host-smoke 全部 / 组合校验 6 项 rc.4 / 隔离安装 20 项）。
+- 真机 C 层（AItmp 隔离 home + verify profile + dev junction + 独立 Web 实例 + headless Edge/CDP
+  1600×1000；证据 `tmp/evidence/opt-batch/` 截图 00–18 + result.json + live-probe.log +
+  fixture-summary.json + huge-save-final.log + run-all*.log）：
+  - 目录 2,500 项 → 前 2,000 项 + 提示「目录条目过多，仅显示前 2000 项。」（rows 2037）。
+  - 编辑 find-many：`750/750`、可跳到末尾；Markdown `1/620`，CSS highlights 620 / active 1。
+  - 52,000 行 / 2.65MB 编辑保存：草稿 2,652,010 → 2,652,016 字节，磁盘更新为
+    `FINAL DBG EDITED...`，走 `stat → saveBegin → saveChunk×3 (body 1,019,679 / 1,019,680 /
+    664,872) → saveCommit` 全 200，单请求体均低于 8 MiB；UI 显示「已自动保存」、无冲突/错误。
+  - 3,000,028 字节单行文件经 `/workspace-region/res/read` 兜底完整显示
+    （`LONGLINE_START_x` / `x_LONGLINE_END`），无错误。
+  - 内容搜索 65 命中：初始 50 hunk +「显示其余 15 行」→ 展开 65 +「收起命中行」，计数
+    `65 个匹配` 不变。
+  - Git 65 提交：历史 50 → 65 +「已加载全部 65 条」；提交图首屏 61 行（60 条 + 换行）→ 66 行 +
+    「已加载全部 65 条」+ 加载更多按钮消失。
+  - 实例：起始 5 → 打开 25 文件 = 30 → 再开 25 外部 = 55，全部保留，无 20 上限静默丢弃。
+  - 替换：6,014,027 字节大文件替换成功（`CLEANED TOP` / `CLEANED BOTTOM`，无旧词）；脏页签
+    未覆盖（磁盘 `replaceme DIRTY`，编辑框保留 `replaceme DIRTY UNSAVED`）；报告
+    「已改 1 个文件、2 处；跳过 1 个，失败 0 个」+ 跳过明细「dirty-skip.txt / 页签有未保存修改」。
+  - 选区 7,799 字符（>6000）Ctrl+Shift+F：预填 7,799、内容模式（含实时 `tabs.search.mode`）、
+    `POST /workspace-region/res/content`（bodyLen 8068）、命中 1；名称 7000 字符 →
+    `POST /workspace-region/res/names`（bodyLen 7244）返回 0 命中，无 2048 限制报错。
+  - partial：ACL 拒绝一个文件后内容搜索 needle 返回 750 命中并显示「搜索可能不完整：部分文件或
+    目录无法读取。」；hunk 预览 50 +「显示其余 700 行」。
+  - 探针插曲：首轮 final-probe 等待保存时每 150ms 并发 `fs.readFileSync` 读被测 2.65MB 文件，
+    Windows 上 rename 偶发 EPERM；去掉并发读重跑 `final-huge.mjs` 后全 200 且磁盘更新（早前
+    big-replace 首试也遇一次瞬时 EPERM，重试即成功），应用侧无稳定复现，不改变代码。
+  - 运行时异常 / 诊断错误无新增。
+- 收尾：隔离 Web 实例、headless Edge、AItmp 临时 home / 夹具 / 探针 / Edge profile 清理；未触碰
+  主 DSH 与真实 `~/.dsh`；`git status` 仅本任务源码 / 测试 / 文档改动。

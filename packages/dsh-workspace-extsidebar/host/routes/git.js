@@ -171,16 +171,25 @@ function gitHandlers(ctx) {
     },
     async log(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
-      const limit = Math.min(200, Math.max(1, Number(body.limit) || 50))
-      const raw = await gitRun(root, ['log', '--pretty=format:%H%x1f%h%x1f%an%x1f%ai%x1f%s', '-n', String(limit)])
-      const entries = raw
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          const [hashFull, hash, author, date, subject] = line.split('\x1f')
-          return { hashFull, hash, author, date, subject }
-        })
-      return { entries }
+      const limit = Math.max(1, Math.floor(Number(body.limit)) || 50)
+      const offset = Math.max(0, Math.floor(Number(body.offset)) || 0)
+      // Ask for one extra commit to detect whether older history exists; the
+      // caller pages through everything with offset/limit instead of a total
+      // cap (history stays reachable no matter how many commits exist).
+      const raw = await gitRun(root, [
+        'log',
+        '--pretty=format:%H%x1f%h%x1f%an%x1f%ai%x1f%s',
+        `--skip=${offset}`,
+        '-n',
+        String(limit + 1),
+      ])
+      const lines = raw.split('\n').filter(Boolean)
+      const hasMore = lines.length > limit
+      const entries = lines.slice(0, limit).map((line) => {
+        const [hashFull, hash, author, date, subject] = line.split('\x1f')
+        return { hashFull, hash, author, date, subject }
+      })
+      return { entries, hasMore, offset, nextOffset: offset + entries.length }
     },
     async show(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
@@ -190,9 +199,25 @@ function gitHandlers(ctx) {
     },
     async graph(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)
-      const limit = Math.min(200, Math.max(1, Number(body.limit) || 60))
-      const text = await gitRun(root, ['log', '--graph', '--oneline', '--decorate', '--all', '-n', String(limit)])
-      return { text }
+      const limit = Math.max(1, Math.floor(Number(body.limit)) || 60)
+      const offset = Math.max(0, Math.floor(Number(body.offset)) || 0)
+      const countRaw = await gitRun(root, ['rev-list', '--count', '--all'])
+      const total = Math.max(0, Number.parseInt(countRaw.trim(), 10) || 0)
+      if (total === 0 || offset >= total) {
+        return { text: '', hasMore: false, offset, nextOffset: Math.min(total, offset), total }
+      }
+      const text = await gitRun(root, [
+        'log',
+        '--graph',
+        '--oneline',
+        '--decorate',
+        '--all',
+        `--skip=${offset}`,
+        '-n',
+        String(limit),
+      ])
+      const nextOffset = Math.min(total, offset + limit)
+      return { text, hasMore: nextOffset < total, offset, nextOffset, total }
     },
     async blame(body) {
       const root = await workspaceRootOf(ctx, body.sessionId)

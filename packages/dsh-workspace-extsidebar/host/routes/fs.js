@@ -6,7 +6,8 @@
  * lands via `atomicWrite`. `save` also accepts an `externalFiles` token (see
  * res.js) for files opened from outside the workspace by absolute path.
  */
-import { lstat, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { appendFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { handleReplace } from './replace.js'
 import { externalTargetOf } from './res.js'
@@ -102,17 +103,119 @@ function fsHandlers(ctx) {
       // minted for, with the exact same CRLF/mtime-conflict contract as a
       // workspace save. The client (saveExternal) sends only
       // {token, content, expectedMtimeMs}.
-      if (typeof body.token === 'string' && body.token !== '') {
-        const abs = externalTargetOf(body.token)
-        return saveTextAt(abs, abs, body)
+      const target = await resolveSaveTarget(ctx, body)
+      return saveTextAt(target.abs, target.displayPath, body, target.responsePath)
+    },
+    // Chunked save keeps every JSON body below the shared 8 MiB limit while
+    // allowing arbitrarily large files: begin reserves a temp sibling +
+    // conflict baseline, chunks append under that temp file, commit re-checks
+    // the baseline and renames atomically. Small saves keep using `save`.
+    async saveBegin(body) {
+      pruneChunkedSaves()
+      const target = await resolveSaveTarget(ctx, body)
+      let crlf = false
+      try {
+        const existing = await readFile(target.abs)
+        crlf = crlfOf(existing.toString('utf8'))
+      } catch {
+        crlf = false
       }
-      const root = await workspaceRootOf(ctx, body.sessionId)
-      const target = containedPath(root, body.path)
-      if (target.rel === '') throw new FsError('fs-error', 'cannot save the workspace root', 400)
-      const result = await saveTextAt(target.abs, body.path, body)
-      return { ...result, path: target.rel.split(sep).join('/') }
+      await checkSaveConflict(target.abs, target.displayPath, body.expectedMtimeMs)
+      const tmp = join(dirname(target.abs), `.${basename(target.abs)}.wsr-tmp-${randomUUID()}.tmp`)
+      try {
+        await mkdir(dirname(target.abs), { recursive: true })
+        await writeFile(tmp, Buffer.alloc(0), { flag: 'wx' })
+      } catch (error) {
+        throw new FsError('fs-error', `cannot prepare save for "${target.displayPath}": ${error instanceof Error ? error.message : String(error)}`)
+      }
+      const saveId = randomUUID()
+      chunkedSaves.set(saveId, {
+        ...target,
+        tmp,
+        crlf,
+        expectedMtimeMs: typeof body.expectedMtimeMs === 'number' ? body.expectedMtimeMs : undefined,
+        nextIndex: 0,
+        createdAt: Date.now(),
+      })
+      return { saveId }
+    },
+    async saveChunk(body) {
+      pruneChunkedSaves()
+      const saveId = typeof body.saveId === 'string' ? body.saveId : ''
+      const session = chunkedSaves.get(saveId)
+      if (session === undefined) throw new FsError('unknown-save', 'this save session expired; retry the save', 404)
+      if (typeof body.content !== 'string') throw new FsError('bad-request', 'content must be a string')
+      if (typeof body.index === 'number' && body.index !== session.nextIndex) {
+        throw new FsError('bad-request', 'save chunk out of order')
+      }
+      try {
+        await appendFile(session.tmp, Buffer.from(restoreCrlf(body.content, session.crlf), 'utf8'))
+      } catch (error) {
+        chunkedSaves.delete(saveId)
+        await rm(session.tmp, { force: true }).catch(() => {})
+        throw new FsError('fs-error', `cannot write "${session.displayPath}": ${error instanceof Error ? error.message : String(error)}`)
+      }
+      session.nextIndex += 1
+      return { index: session.nextIndex }
+    },
+    async saveCommit(body) {
+      pruneChunkedSaves()
+      const saveId = typeof body.saveId === 'string' ? body.saveId : ''
+      const session = chunkedSaves.get(saveId)
+      if (session === undefined) throw new FsError('unknown-save', 'this save session expired; retry the save', 404)
+      chunkedSaves.delete(saveId)
+      try {
+        await checkSaveConflict(session.abs, session.displayPath, session.expectedMtimeMs)
+        await rename(session.tmp, session.abs)
+      } catch (error) {
+        await rm(session.tmp, { force: true }).catch(() => {})
+        throw error
+      }
+      const mtimeMs = await stat(session.abs).then((info) => info.mtimeMs)
+      return { path: session.responsePath, mtimeMs }
+    },
+    async saveAbort(body) {
+      const saveId = typeof body.saveId === 'string' ? body.saveId : ''
+      const session = chunkedSaves.get(saveId)
+      if (session === undefined) return { aborted: false }
+      chunkedSaves.delete(saveId)
+      await rm(session.tmp, { force: true }).catch(() => {})
+      return { aborted: true }
     },
   }
+}
+
+const CHUNKED_SAVE_TTL_MS = 10 * 60 * 1000
+const chunkedSaves = new Map()
+
+function pruneChunkedSaves() {
+  const cutoff = Date.now() - CHUNKED_SAVE_TTL_MS
+  for (const [saveId, session] of chunkedSaves) {
+    if (session.createdAt >= cutoff) continue
+    chunkedSaves.delete(saveId)
+    rm(session.tmp, { force: true }).catch(() => {})
+  }
+}
+
+async function resolveSaveTarget(ctx, body) {
+  if (typeof body.token === 'string' && body.token !== '') {
+    const abs = externalTargetOf(body.token)
+    return { abs, displayPath: abs, responsePath: abs }
+  }
+  const root = await workspaceRootOf(ctx, body.sessionId)
+  const target = containedPath(root, body.path)
+  if (target.rel === '') throw new FsError('fs-error', 'cannot save the workspace root', 400)
+  return { abs: target.abs, displayPath: body.path, responsePath: target.rel.split(sep).join('/') }
+}
+
+async function checkSaveConflict(abs, displayPath, expectedMtimeMs) {
+  if (typeof expectedMtimeMs !== 'number') return
+  const current = await stat(abs).then((info) => info.mtimeMs).catch(() => undefined)
+  if (current === expectedMtimeMs) return
+  const why = current === undefined
+    ? `no longer exists on disk (expected mtime ${String(expectedMtimeMs)})`
+    : `changed on disk since it was loaded (expected mtime ${String(expectedMtimeMs)}, found ${String(current)})`
+  throw new FsError('fs-conflict', `"${displayPath}" ${why}`, 409)
 }
 
 /**
@@ -120,7 +223,7 @@ function fsHandlers(ctx) {
  * preserve, `expectedMtimeMs` conflict detection (409), atomic write, and
  * the resulting mtime. `displayPath` is what conflict messages quote.
  */
-async function saveTextAt(abs, displayPath, body) {
+async function saveTextAt(abs, displayPath, body, responsePath) {
   if (typeof body.content !== 'string') throw new FsError('bad-request', 'content must be a string')
   // Keep the file's own line ending: detect CRLF from the current bytes.
   let crlf = false
@@ -130,19 +233,11 @@ async function saveTextAt(abs, displayPath, body) {
   } catch {
     crlf = false
   }
-  if (typeof body.expectedMtimeMs === 'number') {
-    const current = await stat(abs).then((info) => info.mtimeMs).catch(() => undefined)
-    if (current !== body.expectedMtimeMs) {
-      const why = current === undefined
-        ? `no longer exists on disk (expected mtime ${String(body.expectedMtimeMs)})`
-        : `changed on disk since it was loaded (expected mtime ${String(body.expectedMtimeMs)}, found ${String(current)})`
-      throw new FsError('fs-conflict', `"${displayPath}" ${why}`, 409)
-    }
-  }
+  await checkSaveConflict(abs, displayPath, body.expectedMtimeMs)
   const text = restoreCrlf(body.content, crlf)
   await atomicWrite(abs, Buffer.from(text, 'utf8'))
   const mtimeMs = await stat(abs).then((info) => info.mtimeMs)
-  return { path: displayPath, mtimeMs }
+  return { path: responsePath !== undefined ? responsePath : displayPath, mtimeMs }
 }
 
 export async function handleFs(req, res, ctx, fence) {

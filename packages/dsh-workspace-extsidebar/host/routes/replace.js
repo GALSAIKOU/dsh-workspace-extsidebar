@@ -14,7 +14,7 @@
  *
  * Known limitation (mirrors the in-file finder): literal multi-line queries
  * and CRLF-dependent anchors may match fewer spans in JS than in ripgrep —
- * such files report no matches and are skipped, never corrupted.
+ * such files are reported as `skip` (`reason: "unmatched"`), never corrupted.
  */
 import { spawn } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
@@ -22,13 +22,6 @@ import { containedPath, atomicWrite, crlfOf, restoreCrlf, workspaceRootOf } from
 import { resolveRipgrep } from '../ripgrep.js'
 import { searchGlobArgs } from '../search-globs.js'
 import { FsError, ndjsonStream, readJsonBody, writeJson } from '../wire.js'
-
-/**
- * Files above this size are skipped (`skip` frame): a whole-file replace of a
- * multi-megabyte blob is where a mistake hurts the most, and ripgrep's own
- * --max-filesize guard was deliberately removed for search.
- */
-const REPLACE_MAX_FILE_BYTES = 5 * 1024 * 1024
 
 /** Escape regex metacharacters so a literal query can run with the `i` flag. */
 function escapeRegExpLiteral(text) {
@@ -177,15 +170,21 @@ export async function handleReplace(req, res, ctx, fence) {
     let total = 0
     let failed = 0
     let skipped = 0
+    const skippedReasons = {}
     let inflight = 0
     let streamEnded = false
     let settled = false
     const finish = () => {
       if (settled) return
       settled = true
-      write({ type: 'done', files, count: total, failed, skipped })
+      write({ type: 'done', files, count: total, failed, skipped, skippedReasons })
       if (!res.writableEnded) res.end()
       resolveDone()
+    }
+    const recordSkip = (path, reason) => {
+      skipped += 1
+      skippedReasons[reason] = (skippedReasons[reason] || 0) + 1
+      write({ type: 'skip', path, reason })
     }
     const maybeFinish = () => {
       if (streamEnded && inflight === 0) finish()
@@ -210,8 +209,7 @@ export async function handleReplace(req, res, ctx, fence) {
       const rel = rawRel.replace(/\\/g, '/').replace(/^\.\//, '').trim()
       if (rel === '') return
       if (skipSet.has(rel)) {
-        skipped += 1
-        write({ type: 'skip', path: rel, reason: 'dirty' })
+        recordSkip(rel, 'dirty')
         return
       }
       inflight += 1
@@ -221,15 +219,9 @@ export async function handleReplace(req, res, ctx, fence) {
           const abs = target.abs
           const info = await stat(abs)
           if (!info.isFile()) throw new FsError('fs-error', `"${rel}" is not a regular file`, 400)
-          if (info.size > REPLACE_MAX_FILE_BYTES) {
-            skipped += 1
-            write({ type: 'skip', path: rel, reason: 'too-large' })
-            return
-          }
           const buf = await readFile(abs)
           if (buf.includes(0)) {
-            skipped += 1
-            write({ type: 'skip', path: rel, reason: 'binary' })
+            recordSkip(rel, 'binary')
             return
           }
           // Normalize CRLF -> LF before replacing and restore CRLF afterward
@@ -244,7 +236,10 @@ export async function handleReplace(req, res, ctx, fence) {
             wholeWord,
             useRegex,
           })
-          if (outcome === null) return
+          if (outcome === null) {
+            recordSkip(rel, 'unmatched')
+            return
+          }
           const outText = restoreCrlf(outcome.text, crlf)
           await atomicWrite(abs, Buffer.from(outText, 'utf8'))
           files += 1

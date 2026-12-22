@@ -64,6 +64,8 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   终端实例字段：`{key,type:"terminal",sessionId,contentId,terminalId?,name}`，
   其中 `contentId` 是宿主 `webTerminals` 的恢复绑定键（`dsh.terminal.binding.v1.*`，
   宿主自有键域，本插件只经 `view(sessionId,key,contentId,terminalId?)` 间接使用）。
+  文件 / 外部 / 终端实例都不设每类型数量上限（旧的 `INSTANCES_PER_TYPE_MAX = 20` 已移除）：
+  打开的新实例全部保留，不再静默丢弃；脏编辑态与终端进程由关闭确认保护。
 - 切换工作区：`rebind` 用新工作区的 `tabs` 覆盖 `tabsSource`，并清空树缓存。
 
 ### 2.3 只读文件面（宿主 `remote.workspaceFiles`）
@@ -150,12 +152,26 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   客户端 `TextViewer` 编辑模式：stat 取基线 → textarea 编辑（Ctrl/Cmd+S）→ save；
   脏标记在全局 `editorDirtySource`（按实例 key），实例关闭前弹居中确认弹窗
   （保存并关闭 / 丢弃并关闭 / 取消）。自绘 textarea 编辑器，未引入 CodeMirror。
+  **不再有编辑行数上限**（旧 `MAX_EDIT_LINES = 50000` 已删除）：任意行数文件都能进入
+  编辑态；读取时若宿主 `workspaceFiles.read` 报 `byte cap`（单页 2 MiB 限制，例如
+  3 MB 单行文件），`readFullText` 自动改用插件自己的 `POST /workspace-region/res/read`
+  分页读取（同样带包含性检查，按行切片、无单页字节上限，仍最多 2000 行/页）。
+- **大文件分块保存（8 MiB JSON 上限内原子写）**：草稿 ≤ `SAVE_CHUNK_CHARS`（1,000,000
+  字符）仍走单次 `fs/save`；超过时 `saveTextContent` 走会话协议：
+  `fs/saveBegin {sessionId?,path?|token, expectedMtimeMs}` → 返回 `{saveId}` →
+  `fs/saveChunk {saveId,index,content}`（每段 1M 字符，body 远低于 8 MiB 上限）→
+  `fs/saveCommit {saveId}`。Host 把分块写入同目录临时文件，提交时校验冲突并原子
+  rename 到目标（保持原 CRLF/LF，响应 `{path,mtimeMs}`）；失败/取消走
+  `fs/saveAbort {saveId}` 清理临时文件。会话 10 分钟 TTL，超时/新会话按需清理；
+  单次 JSON `fs/save` 仍受 8 MiB body 上限约束（host-smoke 有回归）。
 - **外部页签保存（token 形式）**：`fs/save` 除 `{sessionId, path, content,
   expectedMtimeMs}` 外接受 `{token, content, expectedMtimeMs}`（客户端
   `saveExternal`，完整路径/`~` 打开的外部页签自动保存走这条）。token 是
   `res/open` 为一个已解析绝对路径铸造的句柄；写入严格限定该路径（不新增任何
   越界能力），CRLF 保持与 409 `fs-conflict` 语义与工作区保存完全一致；未知/
-  过期 token → 404 `unknown-token`（客户端重新打开文件）。
+  过期 token → 404 `unknown-token`（客户端重新打开文件）。token 每次使用会刷新
+  12 小时 TTL 并移到 Map 尾部（真 LRU，上限 512 项），避免长会话文档不再访问却被
+  旧 token 占满表而淘汰活跃 token。
 
 ### 2.7 Git 读（B4a）
 
@@ -172,6 +188,12 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
   --decorate --all`）、`git/blame`（`--line-porcelain` 解析 author/line/text）。
   客户端「Git」页单实例三视图：变更（内嵌 `ChangesTabBody`）/ 历史（log 列表 + show）/
   提交图（ASCII）。blame 的 UI 接入（文件页）待续。
+- **历史 / 提交图分页**：`git/log {offset?,limit?}`（默认 50）请求 `limit+1` 条判断
+  `hasMore`，返回 `{entries, hasMore, offset, nextOffset}`，不再有旧 200 条硬顶；
+  `git/graph {offset?,limit?}`（默认 60）先跑 `git rev-list --count --all` 得 `total`，
+  返回 `{text, hasMore, offset, nextOffset, total}`。客户端历史/提交图各自维护
+  `loading/loadingMore/entries|text/hasMore/offset/total` 与请求序号防竞态，底部
+  「加载更多」按钮按当前 `offset` 追加；全部载入后显示「已加载全部 N 条」。
 - **B4c**：`git/stage` / `git/unstage` / `git/discard` / `git/commit` / `git/pull`
   （`--ff-only`）/ `git/push`（无 force）。客户端确认策略：stage/unstage 无确认；
   discard/commit/pull/push 全部二次确认（居中确认弹窗，标题与动作随操作）。
@@ -275,7 +297,11 @@ AbortController，卸载时取消。
   - 「文件内查找」= `FindBar`，查找状态由查看器自己持有：编辑器与代码预览共用
     `useTextFinder`（字符串匹配 + 计数/导航，差异只在 reveal：编辑器选中文本、
     预览滚动代码区）；Markdown 用独立的 DOM 查找器（§3.2）。三处渲染的是同一个
-    `FindBar` 组件。
+    `FindBar` 组件。匹配由 `createTextMatchScanner`（紧凑 `offsets` / `lengths` 数组，
+    无命中总数上限，旧 `FIND_TEXT_LIMIT = 500` 已删除）完成：`useTextFinder` 初始同步
+    扫描 256K 字符，之后由计时器每次追加 512K 字符，界面保持可交互；点击下一个/上一个、
+    单条替换或需要定位当前命中时用 `finish()` 同步补齐全部匹配，`matchAt(index)` 按需
+    取偏移/长度（不保留巨大的 match 对象数组）；停止扫描/查询变化会取消计时器。
   两者**不共享按钮、不互相驱动**。`viewerExtras` 恒为 `{}`，查看器不再接收任何
   工具条折叠相关 prop。历史坑：曾让查看器头行复用工具条折叠开关（`toggleFileBar`），
   造成"收起搜索栏"和"文件内查找"互斥，已彻底移除。
@@ -283,11 +309,13 @@ AbortController，卸载时取消。
   `selectedTextInPane(paneElement, target)` 读取焦点窗格内的选区——编辑框取
   `selectionStart/End`（仅 `TEXTAREA`，查找条/替换框的选区不算内容选区）；预览取
   `window.getSelection()` 且要求 `commonAncestorContainer` 在 `[data-pane-index]` 窗格内。
-  文本经 `findQueryFromSelection` 归一（连续空白含换行折叠为单空格、trim、上限 1000 字符），
-  随事件 detail 的 `selection` 字段发出：`useTextFinder` 与 Markdown 预览的
-  `wsr:find-in-file` 监听把 `detail.selection` 写入查询；`FileTabBody` 的
-  `wsr:focus-file-search` 监听写入查询、必要时把全局 `search.mode` 切到 `content`（同一
-  pref，模式按钮同步）并 arm 自动开树 / 重跑。`selection === ""` 时各监听方保持原行为
+  文本经 `findQueryFromSelection` 归一（连续空白含换行折叠为单空格、trim；**不设长度上限**，
+  旧 1000 字符截断已移除），随事件 detail 的 `selection` 字段发出：`useTextFinder` 与
+  Markdown 预览的 `wsr:find-in-file` 监听把 `detail.selection` 写入查询；`FileTabBody` 的
+  `wsr:focus-file-search` 监听写入查询、必要时把全局 `search.mode` 切到 `content`（同时
+  同步 `tabs.search.mode`，避免结果渲染/计数仍按旧名称模式）并 arm 自动开树 / 重跑。
+  超长选区/过滤参数（编码后 > 6000 字符）会让内容搜索与名称搜索改走 POST JSON 到同一
+  路由，不再因 URL 长度报 `filters-too-long`。`selection === ""` 时各监听方保持原行为
   （沿用上次查询）。`Ctrl+F` 会把焦点移进窗格内的 `.wsr-findInput`（浏览器此时已清掉
   文档选区），所以 `Ctrl+Shift+F` 在 `selection === ""` 时再用 `findInputTextInPane`
   读查找框（仅 `wsr-findInput` 或 `type="search"`；有选中取选中部分，否则取整段值），
@@ -354,12 +382,18 @@ AbortController，卸载时取消。
 
 - 复用 `FindBar`（与文本查看器同一个组件），但它坐在 `wsr-mdShell` 里、
   **在滚动区之上**，不随文档滚动。
-- 高亮策略：渲染后的 HTML 没有可用的源偏移，所以在**已渲染 DOM** 上
-  用 `TreeWalker` 遍历文本节点，把命中包进 `<mark data-wsr-find>`；
-  每次新查询先 `clearMarks`（还原文本节点 + `normalize()`），因此
-  **不会累积标记，也不会破坏结构**。已验证：清空后 DOM 与原始 HTML 完全一致。
-- `mark.wsr-mdHit` 是普通命中，`mark.wsr-mdHitActive` 是当前命中（自动
-  `scrollIntoView`）；计数与上/下一个走 `findIndex`。
+- 高亮策略：渲染后的 HTML 没有可用的源偏移，所以在**已渲染 DOM** 上用
+  `TreeWalker` 收集文本节点，并用与文件内查找共用的增量匹配器
+  `createTextMatchScanner` 扫描（无命中数上限，旧 `FIND_TEXT_LIMIT = 500` 已删除）。
+  支持 CSS Custom Highlight API（`CSS.highlights` + `Highlight`）时，所有命中创建为
+  `Range` 注册到 `wsr-md-find` / `wsr-md-find-active`（样式在
+  `.wsr-markdownBody::highlight(...)`），不改动 DOM；不支持时回退为把全部命中包进
+  `<mark/>` 并在下一次查询前还原文本节点（`clearMarks` + `normalize()`）。当前命中
+  通过 Range 矩形滚动到视口（回退路径同样支持），计数与上/下一个走完整命中数组。
+- `mark.wsr-mdHit` / `wsr-md-find` 是普通命中，活动项由 `wsr-mdHitActive` /
+  `wsr-md-find-active` 单独标出。生命周期：`dangerouslySetInnerHTML` 只在 `html` 变化时
+  重写 DOM，搜索期间 `html` 不变，因此 React 不会冲掉标记；Highlight API 路径也随查询/
+  文本节点变化重建。
 - 生命周期：`dangerouslySetInnerHTML` 只在 `html` 变化时重写 DOM，搜索高亮
   期间 `html` 不变，因此 React 不会把标记冲掉。
 - 快捷键 Ctrl/Cmd+F 在预览挂载时打开；**收起/展开与文件工具条无关**。
@@ -488,14 +522,18 @@ AbortController，卸载时取消。
   漏斗按钮高亮。10 个复选框（搜索选项 5 个 + 默认规则 5 个）渲染在同一个
   `.wsr-filterFlags` 自动换行区域里（`flex-wrap`，栏宽决定列数），不再分「默认过滤规则」
   小节，也不再用每项一个 wrapper 导致逐行堆叠。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
-  `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，最多 24 条；末尾的
+  `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，**不设规则条数上限**，
+  用户给多少条就按序传多少条——旧 `SEARCH_MAX_GLOBS = 24` 已删除；末尾的
   `!VCS` 与 `!node_modules` 现在由 `excludeVcs` / `excludeNodeModules` 两个开关控制，
   默认仍追加以保证「硬跳过」优先级，取消后不再追加，且 include glob 才允许点名 VCS 目录）。
   名称搜索中 ripgrep 只列文件，
   目录命中与 BFS 遍历由同文件的 `searchPathFilter`（同一批规则的路径级实现，支持
   `*` / `?` / `**` / `[...]` / `{a,b}`、无斜杠按 basename 匹配、正斜杠分隔）过滤：
   排除规则命中的目录不再下探，白名单规则用「探针子路径」判断目录是否可能包含
-  命中文件。过滤文本使请求参数超过 6000 字符时两端都回 `filters-too-long`。
+  命中文件。搜索参数编码后 ≤6000 字符走 GET；超过时客户端改为
+  `POST /workspace-region/res/content` / `POST /workspace-region/res/names`，JSON body
+  带同一组字段（Host 复用同一套流式处理，body 仍受 8 MiB `readJsonBody` 上限约束），
+  因此长选区或大量过滤规则不再报 `filters-too-long`。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`（全局偏好，
   随 `prefs.v2` 持久化），保存全部 13 个搜索配置字段（`mode` / `include` / `exclude` /
   `caseSensitive` / `wholeWord` / `regex` / `includeHidden` / `respectGitignore` /
@@ -508,7 +546,9 @@ AbortController，卸载时取消。
   `searchEpoch` 以立即重跑；切换后若树隐藏且产生结果按既有逻辑自动展开树侧栏。
   搜索配置保存/切换回归见 `render-smoke` 的 `search-presets`。
 - **名称搜索（无总量上限 + 空目录 + 大小写/正则 + 包含/排除 glob）**：客户端请求
-  `GET /workspace-region/res/names?sessionId&q&case&regex&hidden&gitignore&include&exclude`，Host 用
+  `GET`（长参数时 `POST`）`/workspace-region/res/names`（字段 `sessionId` / `q` / `case` /
+  `regex` / `hidden` / `gitignore` / `include` / `exclude` / 过滤开关），`q` 不再有旧
+  2048 字符截断（仅空查询返回错误），Host 用
   `rg --files` 列出可见文件（`respectGitignore` / `includeHidden` 语义与宿主搜索
   一致，可见列表带 `searchGlobArgs(include, exclude)`，硬跳过目录与 `node_modules`），
   再按广度优先遍历目录补上目录命中与空目录（`searchPathFilter` 过滤目录命中并阻止
@@ -521,20 +561,32 @@ AbortController，卸载时取消。
   `--follow`、BFS 目录遍历用 realpath 访问集做环路保护；VCS 元数据默认排除，
   `excludeVcs=0` 时允许进入（注意 `.git` 同时是隐藏目录，要看到它还需 `hidden=1`）。
   这两个开关通过 `searchPathFilter` 的 `hardSkip` 集合同样作用于目录命中与剪枝。
-  `done` 帧的 `partial` 表示 rg 退出码 2 或扫描被截断，`truncated`
-  恒为 false。持久化时只有「已完成且 ≤2000 条」的名称结果写入 `matches`；更大的
-  结果集只保留查询，重载后由挂载 effect 重新搜索（且延后到树根层就绪后启动，避免
-  工作区切换瞬间与首屏 `files.list` 争抢资源）。
+  `done` 帧的 `partial` 表示 rg 退出码 2（有文件/目录读不了）或扫描被截断，`truncated`
+  恒为 false；客户端把它保留到 `tabs.search.partial`，`searchMeta` 在完成态显示
+  「搜索可能不完整：部分文件或目录无法读取。」。目录列举被宿主截断时
+  `visibleRows` 在对应层末尾插入 `truncatedNotice` 提示行（`wsr-truncatedRow`，显示
+  「目录条目过多，仅显示前 N 项。」），不再静默少一截。持久化时只有「已完成且 ≤2000 条」
+  的名称结果写入 `matches`；更大的结果集只保留查询，重载后由挂载 effect 重新搜索（且
+  延后到树根层就绪后启动，避免工作区切换瞬间与首屏 `files.list` 争抢资源）。
 - **工作区替换（内容模式）**：`POST /workspace-region/fs/replace` 复用内容搜索参数与
   `searchGlobArgs`、硬跳过目录、Connection 围栏与 `containedPath` 包含检查；通过
-  `rg --files-with-matches` 定位候选文件，逐文件检查大小（>5 MiB 跳过）、二进制
-  （含 NUL 跳过）、`skipPaths`（客户端传入有脏编辑的页签路径跳过），保留原 CRLF 换
-  行并用 `atomicWrite` 落盘，NDJSON 流式返回 `replaced` / `skip` / `error` / `done`。
-  客户端仅在内容搜索模式展示替换行，触发前经居中危险 `ConfirmDialog` 确认。
+  `rg --files-with-matches` 定位候选文件，**不再按文件大小跳过**（旧 `REPLACE_MAX_FILE_BYTES
+  = 5 MiB` 已删除），逐文件检查二进制（含 NUL 跳过）与 `skipPaths`（客户端传入有脏编辑的
+  页签路径），保留原 CRLF 换行并用 `atomicWrite` 落盘，NDJSON 流式返回 `replaced` /
+  `skip` / `error` / `done`。每个 `skip` 帧都带 `path` 与 `reason`（`dirty` / `binary` /
+  `unmatched`），`done` 带 `skippedReasons` 计数；客户端累计 `skips` / `errors` 明细并显示
+  替换结果报告（文件/处数/跳过/失败汇总，可展开查看每个跳过路径的原因与失败消息，可关闭），
+  触发前经居中危险 `ConfirmDialog` 确认。
 - **内容搜索**：仍由宿主用打包的 ripgrep 流式输出 NDJSON
-  （`GET /workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`（120ms）
-  分批提交，结果是「逐渐列出」而不是一次大绘制；每个文件最多保留
-  `CONTENT_HUNKS_PER_FILE`（50）条命中用于展示，但计数是真实总数。
+  （`GET`，长参数 `POST` `/workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`
+  （120ms）分批提交，结果是「逐渐列出」而不是一次大绘制。每个文件的命中行**全部保留**
+  在 `groups[].hunks`（无 50 截断）；`contentRows` 默认只预览前
+  `CONTENT_HUNKS_PER_FILE`（50）行并在末尾生成 `contentMore` 行（「显示其余 N 行」），
+  点击/回车切换 `search.expandedFiles` 展开全部或收起；`totalHits` 始终是真实总数。
+  结果渐进渲染的 `searchVisible` 仅在查询/模式变化时重置，流式追加不会把已显示列表
+  拉回 200；`Ctrl+A` 用 `selectAllRef` 选中完整结果集（含尚未挂载的前缀之外的行，
+  但不含提示/展开行）。内容/名称搜索启动时都会把实际模式写回 `tabs.search.mode`，
+  与 `prefs.search.mode` 保持一致。
 - **宿主保护**：内容搜索的 `--max-count` / 总记录预算 / `deadlineMs` 已按用户
   要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死。原先写死的
   `.git` / `node_modules` 跳过、二进制跳过、符号链接不跟随、`.ignore` 强制尊重，
@@ -589,18 +641,22 @@ AbortController，卸载时取消。
     另起一行；宿主 `lines` 为权威计数，补齐 DSH 以尾部 `\n` 表示的末尾空物理行）。
     Host `/workspace-region/res/read` 的 `pageText` 与宿主工作区读取对齐：末尾换行
     不额外计入 `lines`，页文本不带最后一行后的终止符。
-  - 编辑态行号槽虚拟化：`.wsr-editorGutterLayer` 只渲染可见范围 ±2 行，编号的
-    `top` 由离屏 `.wsr-editorMirror`（与 textarea 同字体/宽度/`pre-wrap`）的 DOM
-    `Range` 行首矩形扣半行距测得折行后的物理行顶；`.wsr-editorGutterPad` 高度对齐
-    `textarea.scrollHeight`，滚动仍靠 `gutter.scrollTop = area.scrollTop`。CRLF/CR
-    被 textarea 归一后的尾部空行使 `.wsr-editorMirror` 渲染行数可能多一行，但物理行号
-    只到源文件物理行为止；`ResizeObserver` 在宽度/滚动条变化时清缓存重测。
-    镜像测量只在 `wrapOn && numberCount <= EDITOR_MIRROR_MAX_LINES`（2000 行）时启用；
-    更大的文件回退固定 18px 步进（不因每次按键强制重排整篇镜像，输入延迟从 ~95ms/键
-    降到 ~15–25ms/键），>2000 行且折行时行号槽不再逐行实测。
-    `scrollCodeToPhysicalLine` 优先用 `.wsr-codeRow[data-line]` 的真实矩形定位（分块
-    预览先强制目标块 `content-visibility: visible` 再逐帧修正）；编辑态查找、
-    `Ctrl+G` 跳转后同步行号槽。
+  - 编辑态行号槽虚拟化（2026-12-22 去阈值）：`.wsr-editorGutterLayer` 只渲染可见范围
+    ±2 行，编号的 `top` 来自「每物理行折行行数」的缓存与前缀和（`buildRowPrefix`）：
+    `rows[i]` 是该物理行占用的 18px 视觉行数，`prefix[i]` 是它之前的累计视觉行数，行顶
+    = `paddingTop + prefix[i] * lineHeight`。折行行数不由整篇镜像测得，而是由离屏探针
+    `.wsr-editorMirror` / `.wsr-editorMirrorLine`（复制 textarea 的字体 / 宽度 / `pre-wrap` /
+    `overflow-wrap:anywhere` / `tab-size`）按需测量：首次进入与滚动只为视口所需行
+    （至少一屏 + overscan）建立前缀，越滚越补；打字只重测改动行并保留其余已测行的
+    前缀（新行/删行的 diff 处理 suffix 行偏移，>600 行的巨型粘贴只保留改动前的精确
+    前缀，下一帧按需测视口）；查找 / `Ctrl+G` 只补齐目标行之前的行顶。任意行数文件都
+    有精确折行行号，不再有 `EDITOR_MIRROR_MAX_LINES`（2000 行）或 `index * 18` 兜底；
+    仅当无 DOM / 宽度为 0（渲染冒烟、隐藏列）时探针返回 1 行安全值，宽度恢复后由
+    `ResizeObserver` 结构性重建。`.wsr-editorGutterPad` 高度对齐 `textarea.scrollHeight`，
+    滚动靠 `gutter.scrollTop = area.scrollTop`；CRLF/CR 被 textarea 归一后的尾部空行
+    不编号。`scrollCodeToPhysicalLine` 优先用 `.wsr-codeRow[data-line]` 的真实矩形定位
+    （分块预览先强制目标块 `content-visibility: visible` 再逐帧修正）；编辑态查找、
+    `Ctrl+G` 跳转复用同一行高缓存并同步行号槽（`Ctrl+G` 不再另建整文镜像）。
   - `render-smoke` 的 `physical-lines` 回归覆盖 `physicalTextLines`（空文件/末尾换行/
     CRLF/CR/尾部空物理行）、`buildCodeRowChunks`、预览物理行 `.wsr-codeRow` 编号以及
     物理行 CSS/镜像/虚拟槽规则（expected `scenarios + 46`）。
@@ -619,9 +675,11 @@ AbortController，卸载时取消。
     `.wsr-codeRow`）；JSONL >1000 行按 `JSONL_ROW_HEIGHT=26.5px` 固定行高窗口化（上下
     `.wsr-jsonlSpacer`，只解析/渲染视口 ±8 行，`scrollJsonlToPhysicalLine` 直接算
     `scrollTop`）；Markdown `html`/`toc`/`markdownLineCount` 按 `state.text` useMemo，
-    文档内查找最多创建 `FIND_TEXT_LIMIT`（500）个 `<mark>`；`readFullText` 拼接 2000
-    行分页时补回页边界 `\n`（此前 `parts.join("")` 会把每页末行与下页首行合并）。
-    no-wrap 分块额外给 `.wsr-codeChunk{width:max-content;min-width:100%}`，否则
+    文档内查找无命中上限：优先 CSS Custom Highlight API（`wsr-md-find`），不支持时回退
+    `<mark>` 标记全部命中（见 §3.2）；`readFullText` 拼接 2000 行分页时补回页边界 `\n`
+    （此前 `parts.join("")` 会把每页末行与下页首行合并），工作区文件读取遇到宿主
+    `byte cap`（单页 2 MiB）时改由插件 `/workspace-region/res/read` 分页兜底，单行
+    超大文件也能打开。no-wrap 分块额外给 `.wsr-codeChunk{width:max-content;min-width:100%}`，否则
     `content-visibility` 块会吞掉横向滚动溢出。
 
 ## 4. 扩展点（给后续批次）

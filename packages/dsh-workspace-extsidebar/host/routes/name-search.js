@@ -22,7 +22,6 @@ import { FsError, ndjsonStream, writeJson } from '../wire.js'
 
 const NAME_BATCH_SIZE = 256
 const NAME_FLUSH_MS = 120
-const NAME_QUERY_MAX = 2048
 
 /**
  * Match a NAME query against basenames (whole relative paths when the query
@@ -155,8 +154,8 @@ export async function handleNameSearch(req, res, ctx, url) {
     writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'sessionId is required' } })
     return
   }
-  if (query === '' || query.length > NAME_QUERY_MAX) {
-    writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'q is required (and bounded)' } })
+  if (query === '') {
+    writeJson(res, 400, { ok: false, error: { code: 'bad-request', message: 'q is required' } })
     return
   }
   const includeHidden = url.searchParams.get('hidden') === '1'

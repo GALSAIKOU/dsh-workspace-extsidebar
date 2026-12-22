@@ -61,10 +61,24 @@ function mintExternalToken(abs) {
  * the only gate in front of writing a path outside the workspace: the token
  * exists solely because `open` already resolved and stat'ed that exact file.
  */
-export function externalTargetOf(token) {
+function touchExternalToken(token) {
   const entry = externalFiles.get(token)
+  if (entry === undefined) return undefined
+  const now = Date.now()
+  if (now - entry.at > EXTERNAL_TOKEN_TTL_MS) {
+    externalFiles.delete(token)
+    return undefined
+  }
+  entry.at = now
+  // Re-insert so Map iteration order is least-recently-used, matching eviction.
+  externalFiles.delete(token)
+  externalFiles.set(token, entry)
+  return entry
+}
+
+export function externalTargetOf(token) {
+  const entry = touchExternalToken(token)
   if (entry === undefined) throw new FsError('unknown-token', 'this path handle expired; open the file again', 404)
-  entry.at = Date.now()
   return entry.abs
 }
 
@@ -216,9 +230,8 @@ async function resourceHandlers(ctx) {
         : READ_PAGE_LINES
       let abs
       if (typeof body.token === 'string' && body.token !== '') {
-        const entry = externalFiles.get(body.token)
+        const entry = touchExternalToken(body.token)
         if (entry === undefined) throw new FsError('unknown-token', 'this path handle expired; open the file again', 404)
-        entry.at = Date.now()
         abs = entry.abs
       } else {
         abs = await resolveTarget(ctx, body)
@@ -314,24 +327,34 @@ export async function handleResource(req, res, ctx, fence) {
   }
 
   // Content search: a one-way NDJSON stream of rg's own JSON records.
-  if (method === 'content') {
-    if (req.method !== 'GET') {
+  // POST carries the same fields as JSON for long selections / filters that
+  // would overflow a URL; both methods share the same stream implementation.
+  if (method === 'content' || method === 'names') {
+    let searchUrl = url
+    if (req.method === 'POST') {
+      let body
+      try {
+        body = await readJsonBody(req)
+      } catch (error) {
+        respondError(res, error, 'bad-request')
+        return
+      }
+      const params = new URLSearchParams()
+      if (body !== null && typeof body === 'object') {
+        for (const [key, value] of Object.entries(body)) {
+          if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+            params.set(key, String(value))
+          }
+        }
+      }
+      searchUrl = new URL(`http://dsh.internal/?${params.toString()}`)
+    } else if (req.method !== 'GET') {
       res.writeHead(405)
       res.end()
       return
     }
-    await handleContentSearch(req, res, ctx, url)
-    return
-  }
-
-  // Name search: streamed batches, no total cap, empty directories included.
-  if (method === 'names') {
-    if (req.method !== 'GET') {
-      res.writeHead(405)
-      res.end()
-      return
-    }
-    await handleNameSearch(req, res, ctx, url)
+    if (method === 'content') await handleContentSearch(req, res, ctx, searchUrl)
+    else await handleNameSearch(req, res, ctx, searchUrl)
     return
   }
 

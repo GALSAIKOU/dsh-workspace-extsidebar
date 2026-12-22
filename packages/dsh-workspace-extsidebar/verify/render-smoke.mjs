@@ -140,7 +140,7 @@ let source = fs.readFileSync(target, "utf8");
 const returnAt = source.lastIndexOf("return {");
 source =
   source.slice(0, returnAt) +
-      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, revealInScrollBox, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, finderReplaceAll, findQueryFromSelection, selectedTextInPane, findInputTextInPane, textareaOffsetOf, FindBar, WsrGearIcon, normalizeSearchPrefs, normalizePresets, sameSearchPrefs, DEFAULT_SEARCH_PREFS, DEFAULT_SHORTCUTS, lineCountOfText, rawLineStartOffset, parseLineNumberInput, markdownBlockForPhysicalLine, GoToLineBar, scrollCodeToPhysicalLine, jumpTextareaToLine, scrollJsonlToPhysicalLine, lineOfTextOffset, physicalTextLines, buildCodeRowChunks }," +
+      "return {\n      __test: { regionSource, tabsSource, treeSource, prefsSource, gitSource, vcsToolsSource, vcsRepoCache, editorDirtySource, checkIntegrity, dropIntoPane, withPanes, paneCountOf, openExternalInstance, openFileInstance, highlightSegments, literalRanges, parentPathOf, shortcutFromEvent, shortcutMatches, normalizeShortcut, revealInScrollBox, autoEditApplies, AutoSaveBar, RegionBoundary, contentRows, addContentHit, CONTENT_HUNKS_PER_FILE, runContentSearch, runNameSearch, commitSearch, persistableSearch, closeInstance, clearPanes, normalizeTabs, showInPanes, focusPaneWithKey, findTextMatches, createTextMatchScanner, finderReplaceAll, findQueryFromSelection, selectedTextInPane, findInputTextInPane, textareaOffsetOf, FindBar, WsrGearIcon, normalizeSearchPrefs, normalizePresets, sameSearchPrefs, DEFAULT_SEARCH_PREFS, DEFAULT_SHORTCUTS, lineCountOfText, rawLineStartOffset, parseLineNumberInput, markdownBlockForPhysicalLine, GoToLineBar, scrollCodeToPhysicalLine, jumpTextareaToLine, scrollJsonlToPhysicalLine, lineOfTextOffset, physicalTextLines, visibleRows, buildCodeRowChunks }," +
   source.slice(returnAt + "return {".length);
 
 const NOOP = () => {};
@@ -1043,7 +1043,7 @@ await (async () => {
     norm("  const a = 1;\n  const b = 2;  ", "const a = 1; const b = 2;");
     norm("   \n\t ", "");
     norm(123, "");
-    norm("x".repeat(1001), "");
+    norm("x".repeat(1001), "x".repeat(1001));
 
     globalThis.window.addEventListener = (name, fn) => {
       if (!listeners.has(name)) listeners.set(name, []);
@@ -1164,6 +1164,10 @@ await (async () => {
     const afterPrefs = internals.prefsSource.getSnapshot();
     if (afterPrefs.search.mode !== "content") {
       throw new Error(`Ctrl+Shift+F selection search left the mode at ${JSON.stringify(afterPrefs.search.mode)}`);
+    }
+    const liveSearchAfter = internals.tabsSource.getSnapshot().search;
+    if (liveSearchAfter.mode !== "content") {
+      throw new Error(`Ctrl+Shift+F selection search left the live search state mode at ${JSON.stringify(liveSearchAfter.mode)}`);
     }
 
     // The textarea field path (edit mode) reads selectionStart/End, not the
@@ -1323,8 +1327,17 @@ try {
   }
   if (groups.length !== 1) throw new Error("hits were not grouped by file");
   if (groups[0].hits !== 60) throw new Error(`count is not truthful: ${groups[0].hits}`);
-  if (groups[0].hunks.length !== internals.CONTENT_HUNKS_PER_FILE) {
-    throw new Error(`preview hunks were not capped: ${groups[0].hunks.length}`);
+  if (groups[0].hunks.length !== 60) {
+    throw new Error(`all hunks must be kept for expansion: ${groups[0].hunks.length}`);
+  }
+  const previewRows = internals.contentRows({ groups, mode: "content" });
+  const moreRow = previewRows.find((row) => row.contentMore === true);
+  if (!moreRow || moreRow.remaining !== 60 - internals.CONTENT_HUNKS_PER_FILE) {
+    throw new Error(`preview/more split is wrong: ${JSON.stringify(moreRow)}`);
+  }
+  const expandedRows = internals.contentRows({ groups, mode: "content", expandedFiles: new Set(["a.py"]) });
+  if (expandedRows.filter((row) => row.contentHunk === true).length !== 60) {
+    throw new Error("expanded content rows did not show every hit");
   }
   contentStreamOk = true;
   console.log("PASS  content hits group/count without a display flood");
@@ -1340,7 +1353,7 @@ await (async () => {
       [
         JSON.stringify({ type: "match", path: "a.py", line: 1, text: "needle here", ranges: [[0, 6]] }),
         JSON.stringify({ type: "match", path: "a.py", line: 2, text: "needle again", ranges: [[0, 6]] }),
-        JSON.stringify({ type: "done", code: 0, partial: false, stderr: "" }),
+        JSON.stringify({ type: "done", code: 2, partial: true, stderr: "permission denied" }),
       ].join("\n") + "\n";
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () =>
@@ -1372,6 +1385,7 @@ await (async () => {
     if (!done || done.state !== "done" || done.running !== false) throw new Error("the run never completed");
     if (done.totalHits !== 2) throw new Error(`totalHits=${done.totalHits}`);
     if (!Array.isArray(done.groups) || done.groups[0].hunks.length !== 2) throw new Error("hits were not grouped");
+    if (done.partial !== true) throw new Error("done.partial was not propagated");
     contentRunOk = true;
     console.log("PASS  content search streams a response to completion");
   } catch (error) {
@@ -1393,7 +1407,7 @@ await (async () => {
           ],
         }),
         JSON.stringify({ type: "batch", matches: [{ path: "nested/empty-dir", type: "directory" }] }),
-        JSON.stringify({ type: "done", total: 3, partial: false, truncated: false }),
+        JSON.stringify({ type: "done", total: 3, partial: true, truncated: false }),
       ].join("\n") + "\n";
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () =>
@@ -1421,6 +1435,7 @@ await (async () => {
       throw new Error("directory batches were not appended in order");
     }
     if (done.truncated !== false) throw new Error("the streamed name search reported truncation");
+    if (done.partial !== true) throw new Error("name search done.partial was not propagated");
     nameRunOk = true;
     console.log("PASS  name search appends directory batches to completion");
   } catch (error) {
@@ -1538,6 +1553,38 @@ try {
   const second = internals.openExternalInstance(first, { absolutePath: path, token: "t2", name: "prep_img.py" });
   if (second.instances.length !== 1 || second.instances[0].token !== "t2") {
     throw new Error("re-opening a full path did not refresh the handle in place");
+  }
+  // No silent 20-instance eviction: opening 25 files/external tabs keeps all.
+  let many = baseTabs;
+  for (let index = 0; index < 25; index += 1) {
+    many = internals.openFileInstance(many, `src/file-${index}.txt`);
+  }
+  if (many.instances.filter((item) => item.type === "file").length !== 25) {
+    throw new Error(`file instances were evicted: ${many.instances.length}`);
+  }
+  let manyExternal = baseTabs;
+  for (let index = 0; index < 25; index += 1) {
+    manyExternal = internals.openExternalInstance(manyExternal, {
+      absolutePath: `C:\\tmp\\ext-${index}.txt`,
+      token: `tok-${index}`,
+      name: `ext-${index}.txt`,
+    });
+  }
+  if (manyExternal.instances.filter((item) => item.type === "file").length !== 25) {
+    throw new Error(`external instances were evicted: ${manyExternal.instances.length}`);
+  }
+  // Directory truncation becomes a visible notice row (no silent partial tree).
+  const truncatedRows = internals.visibleRows(
+    {
+      levels: {
+        "": { entries: [{ name: "a.txt", type: "file" }], truncated: true },
+      },
+      expanded: [],
+    },
+    { key: "name", dirsFirst: true },
+  );
+  if (!truncatedRows.some((row) => row.truncatedNotice === true && row.count === 1)) {
+    throw new Error("truncated directory produced no notice row");
   }
   externalOpenOk = true;
   console.log("PASS  full-path tabs open and deduplicate");
@@ -3321,6 +3368,30 @@ try {
   if (rx.length !== 4) throw new Error(`regex expected 4, got ${rx.length}`);
   const badRx = internals.findTextMatches(text, "[unclosed", { matchCase: false, useRegex: true });
   if (badRx.length !== 0) throw new Error("invalid regex did not return []");
+  // No 500-match cap: every hit is indexed/reported (the UI streams its scan).
+  const many = "a ".repeat(750);
+  const manyMatches = internals.findTextMatches(many, "a", { matchCase: false, useRegex: false });
+  if (manyMatches.length !== 750) throw new Error(`expected 750 matches, got ${manyMatches.length}`);
+  if (manyMatches[749].at !== 749 * 2) throw new Error("last match offset is wrong");
+  const manyReplaced = internals.finderReplaceAll(many, "a", "b", false, false);
+  if (manyReplaced !== "b ".repeat(750)) throw new Error("replace all did not cover every match");
+  // Incremental scanner returns the same set when advanced in small chunks.
+  const scannerLit = internals.createTextMatchScanner(many, "a", { matchCase: false, useRegex: false });
+  let scanSteps = 0;
+  while (!scannerLit.complete && scanSteps < 10000) {
+    scannerLit.scanChunk(7);
+    scanSteps += 1;
+  }
+  if (!scannerLit.complete || scannerLit.length !== 750 || scannerLit.get(749).at !== 749 * 2) {
+    throw new Error(`chunked scanner mismatch: complete=${scannerLit.complete} len=${scannerLit.length}`);
+  }
+  const scannerRx = internals.createTextMatchScanner("ab12 cd34 ef56", "([a-z]+)(\\d+)", { matchCase: false, useRegex: true });
+  scannerRx.scanChunk(4);
+  scannerRx.scanChunk(4);
+  scannerRx.finish();
+  if (scannerRx.length !== 3 || scannerRx.get(1).at !== 5 || scannerRx.get(1).len !== 4) {
+    throw new Error(`chunked regex scanner mismatch: ${JSON.stringify([scannerRx.length, scannerRx.get(1)])}`);
+  }
   // Literal replace (case-insensitive) must NOT expand $&/$1; regex replace MUST expand $1.
   const litOut = internals.finderReplaceAll("Foo and foo", "foo", "$1", false, false);
   if (litOut !== "$1 and $1") throw new Error(`literal replace wrong: ${litOut}`);
@@ -3760,7 +3831,7 @@ try {
     "content-visibility:auto",
     "contain-intrinsic-size:auto var(--wsr-chunk-h",
     ".wsr-jsonl[data-virtual='true']",
-    "EDITOR_MIRROR_MAX_LINES",
+    ".wsr-editorMirrorLine{",
   ]) {
     if (!clientSource.includes(needle)) throw new Error(`client.css lost the large-file rule: ${needle}`);
   }

@@ -9,7 +9,6 @@ export const SEARCH_SKIP_DIRS = ['.git', '.svn', '.hg', '.bzr', '.jj', '.sl']
 export const SEARCH_SKIP_DIR_SET = new Set(SEARCH_SKIP_DIRS)
 /** Dependency trees that are skipped unconditionally, like the VCS dirs. */
 export const SEARCH_HARD_SKIP_NAMES = [...SEARCH_SKIP_DIRS, 'node_modules']
-export const SEARCH_MAX_GLOBS = 24
 
 /**
  * A bare word is a name fragment (`util` -> `*util*`); anything with a
@@ -24,7 +23,7 @@ function shapeGlob(text) {
  * Each non-empty line is a glob (`*.ts`, `src/**`, `!test`). Include lines
  * become positive rules (a leading `!` flips them to negative); every
  * exclude line becomes negative. Lines naming a VCS directory are refused
- * as include globs. At most SEARCH_MAX_GLOBS rules are kept.
+ * as include globs. Every supplied rule is kept (no fixed rule cap).
  */
 export function searchGlobRules(include, exclude, options) {
   const opts = options !== null && typeof options === 'object' ? options : {}
@@ -32,7 +31,7 @@ export function searchGlobRules(include, exclude, options) {
   const rules = []
   const push = (glob, negate) => {
     const text = glob.trim()
-    if (text === '' || rules.length >= SEARCH_MAX_GLOBS) return
+    if (text === '') return
     rules.push({ glob: shapeGlob(text), negate })
   }
   for (const line of String(include ?? '').split('\n')) {
