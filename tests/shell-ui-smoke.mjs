@@ -360,7 +360,7 @@ async function run() {
     maxRows: 200,
     scrollback: 1000
   };
-  var state = { readyCount: 0, initCount: 0, messages: [], src: "", term: term, persist: { prefs: [], workspace: [] } };
+  var state = { readyCount: 0, initCount: 0, messages: [], src: "", term: term, persist: { prefs: [], workspace: [] }, openExternal: [], openExternalMode: "ok", listApplications: [] };
   window.__shellErrors = [];
   window.addEventListener("error", function(e){ window.__shellErrors.push(String(e.message || e.error)); });
   function send(type, payload) {
@@ -395,6 +395,25 @@ async function run() {
     }
     if (data.type === "wsr:persist-prefs") {
       state.persist.prefs.push(data.prefs);
+      return;
+    }
+    if (data.type === "wsr:open-external") {
+      state.openExternal.push({ requestId: data.requestId, path: data.path, action: data.action, application: data.application });
+      send("wsr:open-external-result", state.openExternalMode === "ok"
+        ? { requestId: data.requestId, ok: true }
+        : { requestId: data.requestId, ok: false, error: "failed" });
+      return;
+    }
+    if (data.type === "wsr:list-applications") {
+      state.listApplications.push({ requestId: data.requestId, path: data.path });
+      send("wsr:list-applications-result", {
+        requestId: data.requestId,
+        ok: true,
+        applications: [
+          { id: "code", name: "VS Code" },
+          { id: "notepad", name: "Notepad" }
+        ]
+      });
       return;
     }
     if (data.type === "wsr:persist-workspace") {
@@ -462,6 +481,7 @@ async function run() {
       send("wsr:init", { protocol: 1, token: currentToken, context: context });
     },
     openFile: function(path){ send("wsr:open-file", { path: path }); },
+    setOpenExternalMode: function(mode){ state.openExternalMode = mode === "fail" ? "fail" : "ok"; },
     errors: function(){ return window.__shellErrors.slice(); }
   };
 })();
@@ -697,6 +717,102 @@ async function run() {
       const parentState = await evalIn(parentSession, `({ initCount: window.__shell.state.initCount, errors: window.__shell.errors() })`);
       if (parentState.initCount < 2) throw new Error("second init was not delivered");
       if (parentState.errors.length > 0) throw new Error(`parent shell errors: ${JSON.stringify(parentState.errors)}`);
+    });
+
+    await check("external open bridge posts requestId, lists applications and reports shell result", async () => {
+      const openTreeMenuOnSecond = async () => {
+        await evalIn(
+          childSession,
+          `(function(){
+            var row = Array.from(document.querySelectorAll(".treeRow")).find(function(r){ return r.textContent.includes("second.txt"); });
+            if (!row) return false;
+            row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 }));
+            return true;
+          })()`,
+        );
+        await waitForIn(childSession, `document.querySelector(".wsr-menu") !== null`, "tree menu for external open");
+      };
+      const clickMenuRow = async (label) => {
+        const clicked = await evalIn(
+          childSession,
+          `(function(){
+            var item = Array.from(document.querySelectorAll(".wsr-menu .wsr-menuRow")).find(function(b){ return b.textContent.includes(${JSON.stringify(label)}); });
+            if (!item) return false;
+            item.click();
+            return true;
+          })()`,
+        );
+        if (!clicked) throw new Error(`menu row missing: ${label}`);
+      };
+
+      await openTreeMenuOnSecond();
+      await waitForIn(parentSession, `window.__shell.state.listApplications.length >= 1`, "wsr:list-applications request");
+      const appRequest = await evalIn(parentSession, `window.__shell.state.listApplications[0]`);
+      if (!appRequest || typeof appRequest.requestId !== "string" || appRequest.requestId.indexOf("oa-") !== 0) {
+        throw new Error(`list-applications request mismatch: ${JSON.stringify(appRequest)}`);
+      }
+      if (path.resolve(String(appRequest.path)) !== path.resolve(workspaceB, "second.txt")) {
+        throw new Error(`list-applications path mismatch: ${JSON.stringify(appRequest)}`);
+      }
+      await waitForIn(
+        childSession,
+        `Array.from(document.querySelectorAll(".wsr-menu .wsr-menuRow")).some(function(b){ return b.textContent.includes("VS Code"); })`,
+        "applications in tree menu",
+      );
+      await clickMenuRow("VS Code");
+      await waitForIn(
+        parentSession,
+        `window.__shell.state.openExternal.some(function(o){ return o.action === "open" && o.application === "code"; })`,
+        "open-with application request",
+      );
+      const appOpen = await evalIn(
+        parentSession,
+        `window.__shell.state.openExternal.find(function(o){ return o.action === "open" && o.application === "code"; })`,
+      );
+      if (!appOpen || path.resolve(String(appOpen.path)) !== path.resolve(workspaceB, "second.txt")) {
+        throw new Error(`open-with application path mismatch: ${JSON.stringify(appOpen)}`);
+      }
+      await waitForIn(
+        childSession,
+        `document.querySelector(".wsr-status") !== null && document.querySelector(".wsr-status").textContent.includes("已请求系统程序打开")`,
+        "open-with application success status",
+      );
+
+      await openTreeMenuOnSecond();
+      await clickMenuRow("在文件管理器中显示");
+      await waitForIn(
+        parentSession,
+        `window.__shell.state.openExternal.some(function(o){ return o.action === "reveal"; })`,
+        "wsr:open-external reveal request",
+      );
+      const reveal = await evalIn(parentSession, `window.__shell.state.openExternal.find(function(o){ return o.action === "reveal"; })`);
+      if (!reveal || typeof reveal.requestId !== "string" || reveal.requestId.indexOf("oe-") !== 0) {
+        throw new Error(`open-external reveal request mismatch: ${JSON.stringify(reveal)}`);
+      }
+      if (path.resolve(String(reveal.path)) !== path.resolve(workspaceB, "second.txt")) {
+        throw new Error(`open-external reveal path mismatch: ${JSON.stringify(reveal)}`);
+      }
+      await waitForIn(
+        childSession,
+        `document.querySelector(".wsr-status") !== null && document.querySelector(".wsr-status").textContent.includes("已请求在文件管理器中显示")`,
+        "reveal success status",
+      );
+
+      await evalIn(parentSession, `window.__shell.setOpenExternalMode("fail")`);
+      await openTreeMenuOnSecond();
+      await clickMenuRow("在文件管理器中显示");
+      await waitForIn(
+        parentSession,
+        `window.__shell.state.openExternal.filter(function(o){ return o.action === "reveal"; }).length >= 2`,
+        "second open-external request",
+      );
+      await waitForIn(
+        childSession,
+        `document.querySelector(".wsr-status") !== null && document.querySelector(".wsr-status").textContent.includes("打开失败")`,
+        "external open failure status",
+      );
+      const errors = await evalIn(parentSession, `window.__shell.errors()`);
+      if (errors.length > 0) throw new Error(`parent shell errors during external open bridge: ${JSON.stringify(errors)}`);
     });
 
     await check("terminal page bridges recover/open/state/ack/input/close over postMessage", async () => {

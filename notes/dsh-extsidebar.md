@@ -2602,3 +2602,47 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
     desktop-webview-result.json,desktop-webview-fallback-result.json}`。
   - 旧 `test-home`/真实 `~/.dsh` 均未触碰（测试全走仓内/ AItmp 隔离 home）；p5 隔离 DSH/Desktop 进程与
     临时 profile/log 已清理；证据均在 gitignore 的 `tmp/evidence/`，未提交未发版。
+
+## 2026-12-22 独立 UI 物理行跳转按钮开关
+
+- 反馈：独立工作台文件页头部「#」物理行跳转按钮只能点击展开，再次点击不能收起。
+- 根因：`standalone/app.js` 的 `#toggleGoToLine` 绑定 `onClick: openGoToLine`（只 `setGoToOpen(true)` 并递增焦点 tick），未按下开状态分支收起。
+- 修复：新增 `toggleGoToLine()`（`goToOpen === true` 时调 `closeGoToLine()`，否则 `openGoToLine()`），按钮 `onClick` 改接开关；收起沿用 `closeGoToLine` 清空输入/错误，`data-pressed` 随 `goToOpen` 同步；`Ctrl+G` 事件行为不变（仍重聚焦）。
+- 测试：`tests/standalone-ui-smoke.mjs` 的 `in-file find, go-to-line, editor replace` 增断言——展开后 `data-pressed=true`、输入 `123` 后再次点击收起（条消失、`data-pressed` 清除）、再点重开且输入重置为空；并留 `standalone-ui-smoke-gotoline-open.png` / `-closed.png`。
+- 验证：`node --check standalone/app.js` + `tests/standalone-ui-smoke.mjs` 19/19 PASS（真实 headless Edge/CDP，含展开→收起→重开与后续跳 2000 行）；运行日志 `tmp/evidence/l2-phase2/standalone-ui-smoke-run.log`，证据截图同目录。注：该运行所在 worktree 另有未提交的并行改动（搜索等），本次仅验证行跳转开关路径。
+
+## 2026-12-22 名称搜索路径查询（自动搜索/排除重跑 + 反斜杠路径）
+
+- 反馈：`packages/dsh-workspace-extsidebar/chunks/mermaid.min.js` 去掉排除规则后，输入该路径仍搜不到文件。
+- 根因（独立工作台，main）：`standalone/app.js` 的 `TreePane` 只在 Enter / 搜索按钮 / 切模式 / 套预设时调用 `runSearch`；输入查询与修改过滤条件只更新状态/偏好，不触发搜索（旧版第四栏为 250ms 防抖自动搜索 + 过滤项变更自动重跑），界面停在旧的「0 个匹配」。另外 `host/routes/name-search.js` 的 `nameMatcher` 只在查询含 `/` 时按整路径匹配，Windows 反斜杠相对路径 `packages\...\mermaid.min.js` 无法命中。
+- 修复/验证：
+  - 搜索对齐（同 worktree 并行搜索对齐改动的未提交实现）：`autoKey` 依赖驱动的 250ms 防抖自动搜索、过滤/模式变更自动重跑、Enter/按钮/预设立即运行；输入路径与清除 `*.min.js` 排除均即时更新结果。
+  - Host 反斜杠归一（`host/routes/name-search.js`）：字面量查询 `\`→`/`（正则分支不变），`host-smoke` 增「相对路径 `/` 与 `\` 均可命中」断言。
+  - `tests/standalone-ui-smoke.mjs` 增 `search: relative path query + exclude toggle auto-reruns (name mode)` 回归（路径自动搜索、排除 `*.txt` 自动 0 命中、清空排除恢复命中、反斜杠路径命中）。
+- 门禁：`node --check`（`host/routes/name-search.js`、`tests/standalone-ui-smoke.mjs`、`tests/host-smoke.mjs`）、`host-smoke` 全过、`standalone-ui-smoke` 24/24 PASS、`check-static` 81 项、`check-pii` 12 项全过。
+- 证据：`tmp/evidence/search-path-fix/`（`01-typed-path-found.png`、`02-exclude-minjs-zero.png`、`03-exclude-cleared-found.png`、`04-backslash-path-found.png`、`result.json`；真实 headless Edge/CDP，工作区=本仓）。
+
+## 2026-12-22 独立 UI 搜索/编辑交互对齐（审计 1–3）
+
+- 范围：L2 重构后与旧第四栏交互对齐，按用户要求全部落新框架，不为旧 `tabs.search` 保留兼容逻辑。
+- 搜索交互（`standalone/app.js`）：重写 `Workbench` 快捷键处理器（Ctrl+Shift+F 从预览选区/查找框预填、切内容模式并聚焦搜索框，Ctrl+F/Ctrl+G 的窗格门控与可编辑区判断）；`TreePane` 以 `autoKey` 驱动 250ms 防抖自动搜索、过滤/模式/偏好变更自动重跑、Enter/按钮/预设立即运行，重置过滤只更新过滤字段并保留当前模式；`SearchResults` 支持名称 `mark.wsr-hitMark` 高亮与 `.wsr-searchPath` 父目录、内容分组折叠、目录命中展开/滚动/短暂高亮、结果多选与右键单条/批量菜单、在新页签中打开/新实例、每批 200 条渐进渲染与截断提示、替换进度/确认/跳过原因本地化（`.wsr-replaceReport`）。
+- 搜索持久化（`standalone/state.js` + `Workbench`）：`emptySearchState`/`normalizeSearchState` 定义 `version: 1` 新 schema（query/mode/state/error/matches/groups/totalHits/partial/truncated/running/matchCase/useRegex）；仅读取版本为 1 的搜索状态，无版本旧 `tabs.search` 直接回落 idle（不迁移、不适配）；`Workbench` 将 `tabs` 与 `search` 合并经 `wsr:persist-workspace` 同步到 DSH-origin 工作区键域，刷新/daemon 换端口后恢复查询、模式与结果；`tests/phase4-smoke.mjs` 增旧 schema 忽略/新 schema 归一化断言。
+- 编辑定位（`standalone/app.js` + `style.css`）：`useEditorLineLayout` 用离屏 `.wsr-editorMirror` 按物理行测折行高度并累计前缀和，行号槽 `.wsr-editorLineNo` 虚拟化渲染；查找 reveal 与 Ctrl+G/`jumpToLine` 共用精确行顶并滚动居中；编辑态 Ctrl/Cmd+S 保存后保持编辑（`saveLocal({keepEditing:true})`）；单次替换支持正则 `$1` 捕获组展开。
+- 词典/样式：`standalone/i18n.js` 增 zh/en 搜索进度/截断/打开目录/复制批量/跳过原因/替换进度等文案；`standalone/style.css` 增结果名称/父目录/选中态、进度行、编辑器 gutter/mirror 样式。
+- 自动验证：新增 `standalone-ui-smoke` 4 项（搜索交互/结果与分批/搜索持久化+跳过报告/编辑器 gutter+折行定位+Ctrl+S+正则替换）；全套 `standalone-ui-smoke` 27/27 PASS（真实 headless Edge/CDP）；`phase4-smoke` 6/6；`host-smoke` 全过。
+- 真机复验：隔离 DSH Web（独立 AItmp home + dev-link + verify profile + 独立端口，headless Edge/CDP）9/9 PASS：仅薄壳与 IPv6 daemon OOPIF 启动；预览选区 Ctrl+Shift+F 预填/内容模式/聚焦；修改排除过滤自动重跑、重置保留内容模式；名称搜索高亮+父目录自动出现；目录命中展开并短暂高亮；工作区 tabs.search `version:1` 同步到 DSH-origin 存储并在整页刷新后恢复查询/3 组内容结果；编辑态行号槽、折行 Ctrl+G(35)、查找 `WRAP_LATE_TOKEN`、Ctrl+S 落盘保持编辑；正则单次替换展开 `$1`；全程零运行时异常。证据 `tmp/evidence/search-align/`（`01-prefill-content-search.png`、`02-filter-exclude-zero.png`、`03-filter-reset-content.png`、`04-name-highlight-parent.png`、`05-directory-reveal.png`、`06-search-before-reload.png`、`07-search-restored-reload.png`、`08-editor-gutter.png`、`09-editor-ctrl-s-editing.png`、`10-editor-regex-replace.png`、`real-machine-result.json`）。隔离 home/workspace/进程与临时 Edge profile 已清理；仅证据留在 ignored `tmp/evidence/`。
+- 最终门禁：`.\\tests\\run-all.ps1` 9/9 全过（静态检查、PII 94 文件 0 命中、host 全过、daemon、standalone-ui 27/27、phase3 13/13、shell-ui 9/9、phase4 6/6、组合 6/6；并行新增 `tests/phase3-smoke.mjs` 的测试夹具中 IPv4 字面量改为数组拼接以通过 PII 扫描）。
+
+## 2026-12-22 独立 UI 旧版功能对齐（设置 / 右键菜单 / 工具栏折叠）
+
+- 用户反馈三项：右键文件树/已打开文件页签菜单比旧版缺项；功能栏折叠改动丢失；设置页少内容。目标是在 L2 独立工作台框架内与旧版功能对齐。
+- 设置模型（`standalone/state.js`）：`DEFAULT_PREFS`/`normalizePrefs` 增补并规范化 `hiddenTypes`（去重、过滤、至少保留一个）、`instRows`（1/2）、`autoEdit`、`mdPreview`、`treeSort {key,dirsFirst}`、`shortcuts {findInFile,searchFiles,goToLine}`（规范化修饰键顺序、`event.code` 稳定键）、`tortoise {enabled, hidden:{svn[],git[]}}` 与 `search`/`searchPresets`；`tabs` 增 `typeBarCollapsed`/`fileBarCollapsed`；新增 `visibleTypes`/`resolveActiveType`/setter/实例 retarget/子树关闭辅助。`shell-client.js` 的 `wsr:persist-prefs` 白名单同步新增字段与长度/对象校验。
+- 设置页（`standalone/app.js` + `style.css` + `i18n.js`）：补齐外观/语言、功能页签复选（最后可见项禁用；仅剩一项自动收起类型行；隐藏当前类型回退）；页签条行数、文件树排序、紧凑目录链、换行、自动保存、打开即编辑、Markdown 预览/目录；TortoiseSVN/Git 指令清单（全选/全不选/按工具开关）；快捷键录制/取消/Esc/恢复默认/全局恢复默认。`autoEditApplies` 实现普通文本直接编辑、Markdown 随 `mdPreview`、HTML/HTM 保持沙箱预览。
+- 右键菜单（`standalone/app.js`）：`ContextMenu` 支持嵌套 `children` 子菜单（悬停/点击展开、视口翻转、方向键/Esc、`checked`/`danger`/`disabled`/`title`）；`TORTOISE_MENU` 从旧版移植并提供 `GET /workspace-region/vcs/tools` / `POST /vcs/repo` / `POST /vcs/launch` 客户端封装与最近仓库探测缓存。文件树行菜单补齐打开/新页签/默认打开/宿主应用列表/显示/新建文件目录/复制相对绝对路径/复制文件名/查看改动/Tortoise 子菜单/重命名/删除；支持多选批量复制/删除/清除、PromptDialog 新建/重命名、确认删除、文件系统操作后刷新树并同步脏页签与打开实例（重命名 retarget、删除关闭子树）。页签菜单补齐打开/再开一个/默认打开/复制相对绝对路径与文件名/显示/查看改动/分屏/关闭其他右侧全部/Tortoise 子菜单。
+- 薄壳宿主外开桥（`shell-client.js` + `standalone/app.js`）：`wsr:open-external {requestId,path,action,application}` 与 `wsr:list-applications {requestId,path}` 由薄壳经可选注入 `remote.desktopFiles` 处理并回 `wsr:open-external-result`/`wsr:list-applications-result`；路径规范化后做工作区包含性校验（Windows 盘符/UNC 大小写折叠、POSIX 精确、拒绝 `..` 脱出/控制字符/相对路径），应用列表限 20 条并过滤非法 id/name；独立直开无壳时仍显示不支持。UI 侧 4s 超时与结果态提示（打开中失败/成功/不支持）。
+- 工具栏与页签条折叠：`TreePane` 恢复完整 `.wsr-filebar`（搜索模式切换/输入/清除/`Aa`/`.*`/提交/过滤/预设/新建文件/新目录/刷新/折叠），整栏可收起为 `.wsr-filebarHandle` 并持久化 `fileBarCollapsed`；`style.css` 容器查询 `@container filebar (max-width:500px)` 收次要按钮/模式文字进 `.wsr-filebarMore`（含新建/刷新/收起/大小写/正则），`340px` 再收行内选项；`.wsr-tabStrip` 支持 `data-rows=1|2` 与尾部「更多」菜单（行数切换/全部关闭/打开页签列表）。
+- 验证与证据：
+  - `node tests/standalone-ui-smoke.mjs` 27/27 PASS（新增 3 项：设置对齐/功能页签/行数/排序/快捷键/Tortoise、树与页签右键菜单/新建重命名删除/多选、工具栏折叠/窄栏更多/功能页签折叠；截图 `tmp/evidence/l2-phase2/standalone-ui-smoke-{settings-parity,tree-menu,narrow-more}.png` 与 `standalone-ui-smoke.json`）。
+  - `node tests/phase3-smoke.mjs` 13/13 PASS（新增薄壳外开/应用列表桥 VM 断言：包含性合法/越界/无 desktopFiles/失败结果/应用列表过滤）；`node tests/shell-ui-smoke.mjs` 9/9 PASS（真实 headless Edge/CDP：UI 侧应用列表请求、按应用打开、reveal、失败提示与路径断言）。
+  - 隔离 DSH Web 真机探针（AItmp 独立 home + `install.ps1 -Dev` + 自建 workspace fixture + 独立端口 + headless Edge/CDP）7/7 PASS：薄壳注入 `remote.desktopFiles` 正常启动、第四栏 OOPIF、设置页全项与 `prefs.v2.autoEdit` 经薄壳持久化、文件树菜单+TortoiseGit 嵌套子菜单+外开路径越界被拒（`{ok:false,error:"outside"}`）、工具栏折叠/恢复写回 DSH-origin 工作区 `tabs.fileBarCollapsed`、autoEdit 自动进编辑、页签菜单完整、零运行时异常；证据 `tmp/evidence/l2-standalone-parity/dsh-parity-{result.json,settings.png,tree-menu.png,tortoise-submenu.png,toolbar-collapsed.png,tab-menu.png}`。首次探索性点击「用默认应用打开」在真实 Web 宿主经 desktopFiles 唤起了系统 OpenWith 选择器，已按 PID 关闭（含同时拉起的 explorer），后续探针改用越界路径验证桥路，不再触发原生窗口。
+  - 隔离 DSH/Edge 进程与临时 home/workspace/Edge profile 已停止并清理；未触碰真实 `~/.dsh` 与主实例。

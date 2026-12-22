@@ -33,19 +33,116 @@
     respectDotIgnore: true,
   };
 
+  var DEFAULT_SHORTCUTS = {
+    findInFile: "Ctrl+F",
+    searchFiles: "Ctrl+Shift+F",
+    goToLine: "Ctrl+G",
+  };
+  var MODIFIER_KEYS = { Control: true, Shift: true, Alt: true, Meta: true };
+  var CODE_KEY_NAMES = {
+    Slash: "/",
+    Backslash: "\\",
+    Comma: ",",
+    Period: ".",
+    Semicolon: ";",
+    Quote: "'",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Minus: "-",
+    Equal: "=",
+    Backquote: "`",
+    Space: "Space",
+    Enter: "Enter",
+    Escape: "Escape",
+    Tab: "Tab",
+    Backspace: "Backspace",
+    Delete: "Delete",
+    Insert: "Insert",
+    Home: "Home",
+    End: "End",
+    PageUp: "PageUp",
+    PageDown: "PageDown",
+    ArrowUp: "ArrowUp",
+    ArrowDown: "ArrowDown",
+    ArrowLeft: "ArrowLeft",
+    ArrowRight: "ArrowRight",
+  };
+
   var DEFAULT_PREFS = {
     theme: "system",
     lang: "zh",
+    hiddenTypes: [],
+    instRows: 1,
     wrapLines: true,
+    autoEdit: false,
     autoSave: true,
+    mdPreview: true,
     treeCompact: true,
     treeSort: { key: "name", dirsFirst: true },
     mdToc: false,
+    shortcuts: { findInFile: "Ctrl+F", searchFiles: "Ctrl+Shift+F", goToLine: "Ctrl+G" },
+    tortoise: { enabled: true, hidden: { svn: [], git: [] } },
     search: DEFAULT_SEARCH_PREFS,
     searchPresets: [],
   };
 
   var SEARCH_PREF_KEYS = Object.keys(DEFAULT_SEARCH_PREFS);
+
+  function shortcutKeyOf(event) {
+    if (event === null || event === undefined) return "";
+    if (CODE_KEY_NAMES[event.code] !== undefined) return CODE_KEY_NAMES[event.code];
+    if (typeof event.code === "string" && /^Key[A-Z]$/.test(event.code)) return event.code.slice(3);
+    if (typeof event.code === "string" && /^Digit[0-9]$/.test(event.code)) return event.code.slice(5);
+    if (typeof event.code === "string" && /^F[0-9]{1,2}$/.test(event.code)) return event.code;
+    if (typeof event.key === "string" && event.key !== "") {
+      return event.key.length === 1 ? event.key.toUpperCase() : event.key;
+    }
+    return "";
+  }
+
+  function shortcutFromEvent(event) {
+    if (event === null || event === undefined) return "";
+    var key = shortcutKeyOf(event);
+    if (key === "" || MODIFIER_KEYS[event.key] === true) return "";
+    var parts = [];
+    if (event.ctrlKey) parts.push("Ctrl");
+    if (event.altKey) parts.push("Alt");
+    if (event.shiftKey) parts.push("Shift");
+    if (event.metaKey) parts.push("Meta");
+    parts.push(key);
+    return parts.join("+");
+  }
+
+  function normalizeShortcut(raw, fallback) {
+    if (typeof raw !== "string") return fallback;
+    var parts = raw.split("+").map(function (part) { return part.trim(); }).filter(function (part) { return part !== ""; });
+    if (parts.length === 0) return fallback;
+    var key = parts[parts.length - 1];
+    var mods = {};
+    for (var index = 0; index < parts.length - 1; index += 1) {
+      var lower = parts[index].toLowerCase();
+      if (lower === "ctrl" || lower === "control" || lower === "cmdorctrl" || lower === "primary") mods.ctrl = true;
+      else if (lower === "alt" || lower === "option") mods.alt = true;
+      else if (lower === "shift") mods.shift = true;
+      else if (lower === "meta" || lower === "cmd" || lower === "command" || lower === "super") mods.meta = true;
+      else return fallback;
+    }
+    if (key === "") return fallback;
+    var ordered = [];
+    if (mods.ctrl) ordered.push("Ctrl");
+    if (mods.alt) ordered.push("Alt");
+    if (mods.shift) ordered.push("Shift");
+    if (mods.meta) ordered.push("Meta");
+    ordered.push(key.length === 1 ? key.toUpperCase() : key);
+    return ordered.join("+");
+  }
+
+  function shortcutMatches(event, binding) {
+    var expected = normalizeShortcut(binding, "");
+    if (expected === "") return false;
+    var actual = shortcutFromEvent(event);
+    return actual !== "" && actual === expected;
+  }
 
   function createSource(initial) {
     var snapshot = initial;
@@ -123,27 +220,179 @@
     return out;
   }
 
+  /**
+   * Workspace-search runtime state persisted with the workspace tabs. This is
+   * the new framework's own shape (query, effective mode, matches/groups and
+   * progress flags); it is not a compatibility layer for the legacy client's
+   * `tabs.search` state.
+   */
+  function emptySearchState(mode) {
+    return {
+      version: 1,
+      query: "",
+      mode: mode === "content" ? "content" : "name",
+      state: "idle",
+      error: "",
+      matches: [],
+      groups: [],
+      totalHits: 0,
+      partial: false,
+      truncated: false,
+      running: false,
+      matchCase: false,
+      useRegex: false,
+    };
+  }
+
+  function normalizeSearchState(raw) {
+    var value = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    // Only the versioned new-framework schema is read; legacy `tabs.search`
+    // payloads are intentionally not migrated or adapted.
+    if (value.version !== 1) return emptySearchState("name");
+    var base = emptySearchState(value.mode);
+    var state = value.state === "loading" || value.state === "done" || value.state === "error"
+      ? value.state
+      : "idle";
+    var matches = [];
+    if (Array.isArray(value.matches)) {
+      for (var matchIndex = 0; matchIndex < value.matches.length; matchIndex += 1) {
+        var match = value.matches[matchIndex];
+        if (match === null || match === undefined || typeof match !== "object") continue;
+        var matchPath = typeof match.path === "string" ? match.path : "";
+        if (matchPath === "") continue;
+        matches.push({
+          path: matchPath,
+          type: match.type === "directory" ? "directory" : "file",
+        });
+      }
+    }
+    var groups = [];
+    var countedHits = 0;
+    if (Array.isArray(value.groups)) {
+      for (var groupIndex = 0; groupIndex < value.groups.length; groupIndex += 1) {
+        var group = value.groups[groupIndex];
+        if (group === null || group === undefined || typeof group !== "object") continue;
+        var groupPath = typeof group.path === "string" ? group.path : "";
+        if (groupPath === "") continue;
+        var items = [];
+        if (Array.isArray(group.items)) {
+          for (var itemIndex = 0; itemIndex < group.items.length; itemIndex += 1) {
+            var item = group.items[itemIndex];
+            if (item === null || item === undefined || typeof item !== "object") continue;
+            var ranges = [];
+            if (Array.isArray(item.ranges)) {
+              for (var rangeIndex = 0; rangeIndex < item.ranges.length; rangeIndex += 1) {
+                var range = item.ranges[rangeIndex];
+                if (Array.isArray(range) && range.length >= 2 && typeof range[0] === "number" && typeof range[1] === "number") {
+                  ranges.push([range[0], range[1]]);
+                }
+              }
+            }
+            items.push({
+              line: typeof item.line === "number" && Number.isFinite(item.line) && item.line >= 0 ? Math.floor(item.line) : 0,
+              text: typeof item.text === "string" ? item.text : "",
+              ranges: ranges,
+            });
+          }
+        }
+        var hits = typeof group.hits === "number" && Number.isFinite(group.hits) && group.hits >= 0
+          ? Math.floor(group.hits)
+          : items.length;
+        groups.push({ path: groupPath, hits: hits, items: items });
+        countedHits += hits;
+      }
+    }
+    var totalHits = typeof value.totalHits === "number" && Number.isFinite(value.totalHits) && value.totalHits >= 0
+      ? Math.floor(value.totalHits)
+      : countedHits;
+    return {
+      version: 1,
+      query: typeof value.query === "string" ? value.query : "",
+      mode: base.mode,
+      state: state,
+      error: typeof value.error === "string" ? value.error : "",
+      matches: matches,
+      groups: groups,
+      totalHits: totalHits,
+      partial: value.partial === true,
+      truncated: value.truncated === true,
+      running: value.running === true,
+      matchCase: value.matchCase === true,
+      useRegex: value.useRegex === true,
+    };
+  }
+
+  function normalizeHiddenCommands(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    for (var index = 0; index < raw.length; index += 1) {
+      var entry = raw[index];
+      if (typeof entry !== "string" || entry === "" || out.indexOf(entry) !== -1) continue;
+      out.push(entry);
+      if (out.length >= 256) break;
+    }
+    return out;
+  }
+
+  function normalizeTortoisePrefs(raw) {
+    var value = raw !== null && typeof raw === "object" ? raw : {};
+    var hidden = value.hidden !== null && typeof value.hidden === "object" ? value.hidden : {};
+    return {
+      enabled: value.enabled !== false,
+      hidden: {
+        svn: normalizeHiddenCommands(hidden.svn),
+        git: normalizeHiddenCommands(hidden.git),
+      },
+    };
+  }
+
   function normalizePrefs(raw) {
     var value = raw !== null && typeof raw === "object" ? raw : {};
     var sortRaw = value.treeSort !== null && typeof value.treeSort === "object" ? value.treeSort : {};
-    var hidden = Array.isArray(value.hiddenTypes)
-      ? value.hiddenTypes.filter(function (type) { return TAB_TYPES.indexOf(type) !== -1; })
-      : [];
+    var hidden = [];
+    if (Array.isArray(value.hiddenTypes)) {
+      for (var index = 0; index < value.hiddenTypes.length; index += 1) {
+        var type = value.hiddenTypes[index];
+        if (TAB_TYPES.indexOf(type) !== -1 && hidden.indexOf(type) === -1) hidden.push(type);
+      }
+    }
+    if (hidden.length >= TAB_TYPES.length) hidden = hidden.slice(0, TAB_TYPES.length - 1);
+    var rawShortcuts = value.shortcuts !== null && typeof value.shortcuts === "object" ? value.shortcuts : {};
     return {
       theme: value.theme === "light" || value.theme === "dark" ? value.theme : "system",
       lang: value.lang === "en" ? "en" : "zh",
+      hiddenTypes: hidden,
+      instRows: value.instRows === 2 ? 2 : 1,
       wrapLines: value.wrapLines !== false,
+      autoEdit: value.autoEdit === true,
       autoSave: value.autoSave !== false,
+      mdPreview: value.mdPreview !== false,
       treeCompact: value.treeCompact !== false,
       treeSort: {
         key: sortRaw.key === "type" ? "type" : "name",
         dirsFirst: sortRaw.dirsFirst !== false,
       },
       mdToc: value.mdToc === true,
-      hiddenTypes: Array.from(new Set(hidden)),
+      shortcuts: {
+        findInFile: normalizeShortcut(rawShortcuts.findInFile, DEFAULT_SHORTCUTS.findInFile),
+        searchFiles: normalizeShortcut(rawShortcuts.searchFiles, DEFAULT_SHORTCUTS.searchFiles),
+        goToLine: normalizeShortcut(rawShortcuts.goToLine, DEFAULT_SHORTCUTS.goToLine),
+      },
+      tortoise: normalizeTortoisePrefs(value.tortoise),
       search: normalizeSearchPrefs(value.search),
       searchPresets: normalizeSearchPresets(value.searchPresets),
     };
+  }
+
+  function visibleTypes(prefs) {
+    var hidden = prefs && Array.isArray(prefs.hiddenTypes) ? prefs.hiddenTypes : [];
+    var shown = TAB_TYPES.filter(function (type) { return hidden.indexOf(type) === -1; });
+    return shown.length > 0 ? shown : TAB_TYPES.slice(0, 1);
+  }
+
+  function resolveActiveType(activeType, prefs) {
+    var shown = visibleTypes(prefs);
+    return shown.indexOf(activeType) !== -1 ? activeType : shown[0];
   }
 
   function readPrefs() {
@@ -262,14 +511,19 @@
         panes: [],
         paneCols: [],
         activePane: 0,
+        typeBarCollapsed: false,
+        fileBarCollapsed: false,
         instances: [],
         tree: { expanded: [] },
+        search: emptySearchState("name"),
       };
     };
     if (value === null || value === undefined || typeof value !== "object") return fallback();
     var activeType = TAB_TYPES.indexOf(value.activeType) !== -1 ? value.activeType : "file";
     var seen = new Set();
     var instances = [];
+    // Duplicate file instances are allowed (`file:path`, `file:path#2`, …);
+    // the unique key is what the strip, panes and drafts address.
     if (Array.isArray(value.instances)) {
       for (var index = 0; index < value.instances.length; index += 1) {
         var row = value.instances[index];
@@ -371,9 +625,74 @@
       panes: panes,
       paneCols: paneCols,
       activePane: activePane,
+      typeBarCollapsed: value.typeBarCollapsed === true,
+      fileBarCollapsed: value.fileBarCollapsed === true,
       instances: instances,
       tree: { expanded: expanded },
+      search: normalizeSearchState(value.search),
     };
+  }
+
+  function setTypeBarCollapsed(tabs, collapsed) {
+    var next = collapsed === true;
+    if (tabs.typeBarCollapsed === next) return tabs;
+    return Object.assign({}, tabs, { typeBarCollapsed: next });
+  }
+
+  function setFileBarCollapsed(tabs, collapsed) {
+    var next = collapsed === true;
+    if (tabs.fileBarCollapsed === next) return tabs;
+    return Object.assign({}, tabs, { fileBarCollapsed: next });
+  }
+
+  function retargetInstances(tabs, oldPath, newPath) {
+    if (typeof oldPath !== "string" || oldPath === "" || typeof newPath !== "string" || newPath === "") return tabs;
+    var prefix = oldPath + "/";
+    var nextPathFor = function (path) {
+      if (path === oldPath) return newPath;
+      if (path.indexOf(prefix) === 0) return newPath + "/" + path.slice(prefix.length);
+      return null;
+    };
+    var keyMap = new Map();
+    var instances = tabs.instances.map(function (row) {
+      if (row.type !== "file" || row.external === true) return row;
+      var mapped = nextPathFor(row.path);
+      if (mapped === null) return row;
+      var oldKey = row.key;
+      var suffixAt = oldKey.indexOf("#");
+      var suffix = suffixAt === -1 ? "" : oldKey.slice(suffixAt);
+      var base = fileInstanceKey(mapped);
+      var nextKey = base + suffix;
+      if (nextKey !== oldKey && tabs.instances.some(function (item) { return item.key === nextKey && item.key !== oldKey; })) {
+        var serial = 2;
+        while (tabs.instances.some(function (item) { return item.key === base + "#" + String(serial); })) serial += 1;
+        nextKey = base + "#" + String(serial);
+      }
+      if (nextKey !== oldKey) keyMap.set(oldKey, nextKey);
+      return Object.assign({}, row, { key: nextKey, path: mapped, name: baseName(mapped) });
+    });
+    var panes = tabs.panes.map(function (slot) { return keyMap.has(slot) ? keyMap.get(slot) : slot; });
+    return Object.assign({}, tabs, {
+      instances: instances,
+      panes: panes,
+      activeFileKey: keyMap.has(tabs.activeFileKey) ? keyMap.get(tabs.activeFileKey) : tabs.activeFileKey,
+      activeTerminalKey: keyMap.has(tabs.activeTerminalKey) ? keyMap.get(tabs.activeTerminalKey) : tabs.activeTerminalKey,
+    });
+  }
+
+  function closeInstancesUnder(tabs, path) {
+    if (typeof path !== "string" || path === "") return tabs;
+    var prefix = path + "/";
+    var drop = new Set();
+    var instances = tabs.instances.filter(function (row) {
+      if (row.type !== "file" || row.external === true) return true;
+      if (row.path === path || row.path.indexOf(prefix) === 0) {
+        drop.add(row.key);
+        return false;
+      }
+      return true;
+    });
+    return removeKeysFromPanes(tabs, instances, drop);
   }
 
   function readPersisted(workspaceId) {
@@ -542,9 +861,20 @@
     return withPanes(tabs, panes, nextActive);
   }
 
+  function newFileInstanceKey(tabs, path) {
+    var base = fileInstanceKey(path);
+    if (!tabs.instances.some(function (row) { return row.key === base; })) return base;
+    var suffix = 2;
+    while (tabs.instances.some(function (row) { return row.key === base + "#" + String(suffix); })) suffix += 1;
+    return base + "#" + String(suffix);
+  }
+
   function openFileInstance(tabs, path, options) {
     var opts = options || {};
-    var key = typeof opts.key === "string" && opts.key !== "" ? opts.key : fileInstanceKey(path);
+    var newInstance = opts.newInstance === true;
+    var key = newInstance
+      ? newFileInstanceKey(tabs, path)
+      : typeof opts.key === "string" && opts.key !== "" ? opts.key : fileInstanceKey(path);
     var cursorLine = typeof opts.cursorLine === "number" && opts.cursorLine > 0 ? Math.floor(opts.cursorLine) : 1;
     var existing = tabs.instances.find(function (row) { return row.key === key; });
     var updated = tabs;
@@ -771,6 +1101,12 @@
     TAB_TYPES: TAB_TYPES,
     DEFAULT_SEARCH_PREFS: DEFAULT_SEARCH_PREFS,
     DEFAULT_PREFS: DEFAULT_PREFS,
+    DEFAULT_SHORTCUTS: DEFAULT_SHORTCUTS,
+    shortcutFromEvent: shortcutFromEvent,
+    normalizeShortcut: normalizeShortcut,
+    shortcutMatches: shortcutMatches,
+    visibleTypes: visibleTypes,
+    resolveActiveType: resolveActiveType,
     PREFS_KEY: PREFS_KEY,
     PERSIST_PREFIX: PERSIST_PREFIX,
     DIAG_KEY: DIAG_KEY,
@@ -779,6 +1115,8 @@
     normalizePrefs: normalizePrefs,
     normalizeSearchPrefs: normalizeSearchPrefs,
     normalizeSearchPresets: normalizeSearchPresets,
+    emptySearchState: emptySearchState,
+    normalizeSearchState: normalizeSearchState,
     sameSearchPrefs: sameSearchPrefs,
     readPrefs: readPrefs,
     writePrefs: writePrefs,
@@ -787,6 +1125,10 @@
     commitPrefs: commitPrefs,
     diagWrite: diagWrite,
     normalizeTabs: normalizeTabs,
+    setTypeBarCollapsed: setTypeBarCollapsed,
+    setFileBarCollapsed: setFileBarCollapsed,
+    retargetInstances: retargetInstances,
+    closeInstancesUnder: closeInstancesUnder,
     readPersisted: readPersisted,
     writePersisted: writePersisted,
     importLegacy: importLegacy,

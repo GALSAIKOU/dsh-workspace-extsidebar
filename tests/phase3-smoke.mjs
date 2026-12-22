@@ -20,6 +20,7 @@ import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
@@ -182,13 +183,15 @@ try {
       "PERSIST_PREFIX",
       "dsh.workspace-region.v1.",
       "allow-scripts allow-same-origin",
+      "wsr:open-external",
+      "wsr:open-external-result",
+      "remote.desktopFiles",
     ]) {
       if (!shell.includes(needed)) throw new Error(`shell client missing ${needed}`);
     }
     for (const forbidden of [
       "@deepseek-ai/dsh-client-ui-primitives",
       "remote.workspaceFiles",
-      "remote.desktopFiles",
       "chunks/markdown",
       "mermaid.min.js",
     ]) {
@@ -197,6 +200,216 @@ try {
     const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
     for (const needed of ["wsr:ui-ready", "wsr:init", "wsr:context", "wsr:open-file", "shellContextSource"]) {
       if (!app.includes(needed)) throw new Error(`standalone app missing bridge piece ${needed}`);
+    }
+  });
+
+  await check("shell open-external bridge validates containment and awaits desktopFiles result", async () => {
+    const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    let definition = null;
+    const fakeReact = {
+      createElement() { return null; },
+      useEffect() {},
+      useRef(value) { return { current: value }; },
+      useState(value) { return [value, () => {}]; },
+      Component: class FakeComponent { constructor(props) { this.props = props; this.state = {}; } },
+      Fragment: "Fragment",
+    };
+    const sandbox = {
+      window: {
+        __ModuleLoader__: { load(def) { definition = def; } },
+        addEventListener() {},
+        removeEventListener() {},
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+      },
+      document: {},
+      navigator: {},
+      location: { href: "http://" + [127, 0, 0, 1].join(".") + "/" },
+      localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+      console,
+      URL,
+      Promise,
+      Date,
+      Math,
+      JSON,
+    };
+    vm.runInNewContext(source, sandbox, { filename: "shell-client.js" });
+    if (!definition || typeof definition.factory !== "function") throw new Error("shell module definition missing");
+    const mod = definition.factory(() => fakeReact);
+    if (!Array.isArray(mod.inject) || !mod.inject.includes("remote.desktopFiles")) {
+      throw new Error(`shell inject missing remote.desktopFiles: ${JSON.stringify(mod.inject)}`);
+    }
+    const helpers = mod.__test;
+    if (!helpers || typeof helpers.openExternalFromUi !== "function" || typeof helpers.hostPathInsideWorkspace !== "function") {
+      throw new Error("shell __test helpers missing");
+    }
+    const win = (value) => value.replace(/\//g, String.fromCharCode(92));
+    const inside = [
+      [win("C:/work/ws"), win("C:/work/ws/a/b.txt")],
+      ["c:/work/ws", "C:/WORK/WS/a.txt"],
+      [win("//server/share/ws"), win("//SERVER/share/ws/a.txt")],
+      ["/home/ws", "/home/ws/a.txt"],
+      ["/", "/any/path.txt"],
+      [win("C:/work/ws"), win("C:/work/ws")],
+    ];
+    for (const [root, target] of inside) {
+      if (!helpers.hostPathInsideWorkspace(root, target)) {
+        throw new Error(`expected inside: root=${root} target=${target}`);
+      }
+    }
+    const outside = [
+      [win("C:/work/ws"), win("C:/work/ws2/a.txt")],
+      [win("C:/work/ws"), win("C:/work/ws/../other/a.txt")],
+      [win("C:/work/ws"), win("D:/work/ws/a.txt")],
+      [win("C:/work/ws"), win("relative/a.txt")],
+      [win("C:/work/ws"), win("C:/work/ws/a") + String.fromCharCode(0) + "b"],
+      ["/home/ws", "/home/ws/a/../../etc/passwd"],
+      ["/home/ws", "/home/ws2/a.txt"],
+      ["", win("C:/work/ws/a.txt")],
+    ];
+    for (const [root, target] of outside) {
+      if (helpers.hostPathInsideWorkspace(root, target)) {
+        throw new Error(`expected outside: root=${root} target=${target}`);
+      }
+    }
+
+    const calls = [];
+    const replies = [];
+    const remoteCtx = {
+      get(name) {
+        if (name !== "remote") return undefined;
+        return {
+          desktopFiles: {
+            open(payload) {
+              calls.push(payload);
+              return Promise.resolve({ ok: true, value: { launched: true } });
+            },
+          },
+        };
+      },
+    };
+    await new Promise((resolve) => {
+      helpers.openExternalFromUi(
+        remoteCtx,
+        { requestId: "r1", path: win("C:/work/ws/src/a.txt"), action: "reveal" },
+        { workspacePath: win("C:/work/ws") },
+        (type, payload) => {
+          replies.push({ type, payload });
+          resolve();
+        },
+      );
+    });
+    await Promise.resolve();
+    if (calls.length !== 1 || calls[0].action !== "reveal" || !String(calls[0].path).endsWith("a.txt")) {
+      throw new Error(`desktopFiles.open payload mismatch: ${JSON.stringify(calls)}`);
+    }
+    if (replies.length !== 1 || replies[0].type !== "wsr:open-external-result" || replies[0].payload.requestId !== "r1" || replies[0].payload.ok !== true) {
+      throw new Error(`success reply mismatch: ${JSON.stringify(replies)}`);
+    }
+
+    let calledOutside = false;
+    const blockedCtx = {
+      get() {
+        return { desktopFiles: { open() { calledOutside = true; return Promise.resolve({ ok: true }); } } };
+      },
+    };
+    const blockedReplies = [];
+    helpers.openExternalFromUi(
+      blockedCtx,
+      { requestId: "r2", path: win("C:/work/ws2/a.txt"), action: "open" },
+      { workspacePath: win("C:/work/ws") },
+      (type, payload) => blockedReplies.push({ type, payload }),
+    );
+    if (calledOutside) throw new Error("outside-workspace path reached desktopFiles.open");
+    if (blockedReplies.length !== 1 || blockedReplies[0].payload.ok !== false || blockedReplies[0].payload.error !== "outside") {
+      throw new Error(`outside reply mismatch: ${JSON.stringify(blockedReplies)}`);
+    }
+
+    const failingReplies = [];
+    const failingCtx = {
+      get() {
+        return { desktopFiles: { open() { return Promise.resolve({ ok: false, error: { message: "denied" } }); } } };
+      },
+    };
+    await new Promise((resolve) => {
+      helpers.openExternalFromUi(
+        failingCtx,
+        { requestId: "r3", path: win("C:/work/ws/a.txt"), action: "open" },
+        { workspacePath: win("C:/work/ws") },
+        (type, payload) => {
+          failingReplies.push({ type, payload });
+          resolve();
+        },
+      );
+    });
+    if (failingReplies.length !== 1 || failingReplies[0].payload.ok !== false || failingReplies[0].payload.error !== "failed") {
+      throw new Error(`failure reply mismatch: ${JSON.stringify(failingReplies)}`);
+    }
+
+    if (typeof helpers.listApplicationsFromUi !== "function") throw new Error("shell __test listApplicationsFromUi missing");
+    const appCalls = [];
+    const appCtx = {
+      get(name) {
+        if (name !== "remote") return undefined;
+        return {
+          desktopFiles: {
+            applications(payload) {
+              appCalls.push(payload);
+              return Promise.resolve({
+                ok: true,
+                value: [
+                  { id: "code", name: "VS Code" },
+                  { id: "bad", name: "" },
+                  { id: "control", name: "Bad" + String.fromCharCode(0) },
+                ],
+              });
+            },
+          },
+        };
+      },
+    };
+    const appReplies = [];
+    await new Promise((resolve) => {
+      helpers.listApplicationsFromUi(
+        appCtx,
+        { requestId: "a1", path: win("C:/work/ws/a.txt") },
+        { workspacePath: win("C:/work/ws") },
+        (type, payload) => {
+          appReplies.push({ type, payload });
+          resolve();
+        },
+      );
+    });
+    if (appCalls.length !== 1 || !String(appCalls[0].path).endsWith("a.txt")) {
+      throw new Error(`applications payload mismatch: ${JSON.stringify(appCalls)}`);
+    }
+    if (
+      appReplies.length !== 1 ||
+      appReplies[0].type !== "wsr:list-applications-result" ||
+      appReplies[0].payload.ok !== true ||
+      appReplies[0].payload.requestId !== "a1" ||
+      appReplies[0].payload.applications.length !== 1 ||
+      appReplies[0].payload.applications[0].id !== "code" ||
+      appReplies[0].payload.applications[0].name !== "VS Code"
+    ) {
+      throw new Error(`applications reply mismatch: ${JSON.stringify(appReplies)}`);
+    }
+    let outsideApplicationsCalled = false;
+    const outsideAppReplies = [];
+    helpers.listApplicationsFromUi(
+      { get() { return { desktopFiles: { applications() { outsideApplicationsCalled = true; return Promise.resolve({ ok: true, value: [] }); } } }; } },
+      { requestId: "a2", path: win("C:/work/ws2/a.txt") },
+      { workspacePath: win("C:/work/ws") },
+      (type, payload) => outsideAppReplies.push({ type, payload }),
+    );
+    if (outsideApplicationsCalled) throw new Error("outside path reached desktopFiles.applications");
+    if (outsideAppReplies.length !== 1 || outsideAppReplies[0].payload.ok !== false || outsideAppReplies[0].payload.error !== "outside") {
+      throw new Error(`outside applications reply mismatch: ${JSON.stringify(outsideAppReplies)}`);
     }
   });
 

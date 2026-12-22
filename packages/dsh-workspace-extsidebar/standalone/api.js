@@ -283,6 +283,17 @@
       });
     }
 
+    function vcs(method, payload, signal) {
+      if (method === "tools") {
+        return request("/workspace-region/vcs/tools", { signal: signal });
+      }
+      return request("/workspace-region/vcs/" + encodeURIComponent(method), {
+        method: "POST",
+        body: payload,
+        signal: signal,
+      });
+    }
+
     return {
       setToken: setToken,
       setBaseUrl: setBaseUrl,
@@ -344,6 +355,7 @@
         return readNdjson("/workspace-region/fs/replace", { method: "POST", body: payload }, onFrame, signal);
       },
       git: git,
+      vcs: vcs,
       clientLog: function (scope, error) {
         var body = {
           scope: scope,

@@ -278,6 +278,42 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
     throw new Error(`terminal tabs did not persist round-trip: ${JSON.stringify(reloaded.tabs)}`);
   }
 
+  // Search runtime state belongs to the versioned new schema; legacy
+  // unversioned tabs.search payloads are ignored rather than adapted.
+  const legacySearchTabs = State.normalizeTabs({
+    instances: [{ key: "file:a.txt", type: "file", kind: "file", path: "a.txt" }],
+    search: { query: "old", mode: "name", state: "done", matches: [{ path: "a.txt", type: "file" }], truncated: true, running: false },
+  });
+  if (
+    legacySearchTabs.search.version !== 1 ||
+    legacySearchTabs.search.query !== "" ||
+    legacySearchTabs.search.state !== "idle" ||
+    legacySearchTabs.search.matches.length !== 0 ||
+    legacySearchTabs.search.truncated !== false
+  ) {
+    throw new Error(`legacy tabs.search was adapted: ${JSON.stringify(legacySearchTabs.search)}`);
+  }
+  const versionedTabs = State.normalizeTabs({
+    instances: [{ key: "file:a.txt", type: "file", kind: "file", path: "a.txt" }],
+    search: {
+      version: 1,
+      query: "needle",
+      mode: "content",
+      state: "done",
+      groups: [{ path: "a.txt", hits: 1, items: [{ line: 3, text: "needle", ranges: [[0, 6]] }] }],
+      totalHits: 1,
+    },
+  });
+  if (
+    versionedTabs.search.version !== 1 ||
+    versionedTabs.search.query !== "needle" ||
+    versionedTabs.search.mode !== "content" ||
+    versionedTabs.search.groups.length !== 1 ||
+    versionedTabs.search.totalHits !== 1
+  ) {
+    throw new Error(`versioned search tab state not normalized: ${JSON.stringify(versionedTabs.search)}`);
+  }
+
   // Split panes: normalized persistence, drop-to-split, focus/ratios/remove and
   // close compaction. The pane list itself is the split model (2+ = split).
   const persistedSplit = State.normalizeTabs({

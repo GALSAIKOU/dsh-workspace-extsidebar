@@ -1002,6 +1002,16 @@ if (existsSync(rgPath)) {
       throw new Error(`missing bad-regex frame: ${nameBadRegex.text}`);
     }
   });
+  const nameForwardPath = await nameSearch("nested/data.txt");
+  const nameBackslash = await nameSearch("nested\\data.txt");
+  check("name search accepts a full relative path query with / or \\ separators", () => {
+    for (const [label, result] of [["forward slash", nameForwardPath], ["backslash", nameBackslash]]) {
+      const matches = nameFrames(result.text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+      if (!matches.some((match) => match.path === "nested/data.txt" && match.type === "file")) {
+        throw new Error(`${label} path query missed nested/data.txt: ${JSON.stringify(matches)}`);
+      }
+    }
+  });
 
   // Name search honours the same include / exclude globs as content search.
   mkdirSync(path.join(nameRoot, "vendor", "pkg", "deep"), { recursive: true });

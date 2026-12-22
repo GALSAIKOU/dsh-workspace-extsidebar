@@ -25,21 +25,25 @@ const NAME_FLUSH_MS = 120
 
 /**
  * Match a NAME query against basenames (whole relative paths when the query
- * contains `/`). Honors the search bar's case / regex toggles — the same
- * options the content search forwards to ripgrep. An invalid regex throws;
- * the handler turns that into an `error` frame instead of a 500.
+ * contains a path separator). Honors the search bar's case / regex toggles —
+ * the same options the content search forwards to ripgrep. An invalid regex
+ * throws; the handler turns that into an `error` frame instead of a 500.
+ * Literal queries normalize Windows `\` separators to `/` so a pasted relative
+ * path matches the `/`-joined workspace paths.
  */
 function nameMatcher(query, options) {
   const opts = options !== null && typeof options === 'object' ? options : {}
-  const byPath = query.includes('/')
   if (opts.regex === true) {
+    const byPath = query.includes('/')
     const re = new RegExp(query, opts.caseSensitive === true ? '' : 'i')
     return (target) => {
       const subject = byPath ? target : target.slice(target.lastIndexOf('/') + 1)
       return re.test(subject)
     }
   }
-  const needle = opts.caseSensitive === true ? query : query.toLowerCase()
+  const literal = query.replace(/\\/g, '/')
+  const byPath = literal.includes('/')
+  const needle = opts.caseSensitive === true ? literal : literal.toLowerCase()
   return (target) => {
     const subject = byPath ? target : target.slice(target.lastIndexOf('/') + 1)
     return (opts.caseSensitive === true ? subject : subject.toLowerCase()).includes(needle)

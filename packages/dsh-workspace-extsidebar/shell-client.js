@@ -197,7 +197,7 @@ window.__ModuleLoader__.load({
       if (!patch || typeof patch !== "object" || Array.isArray(patch)) return;
       const keys = Object.keys(patch);
       if (keys.length === 0 || keys.length > 32) return;
-      const allowed = new Set(["theme", "lang", "wrapLines", "autoSave", "treeCompact", "mdToc", "treeSort", "hiddenTypes", "search", "searchPresets"]);
+      const allowed = new Set(["theme", "lang", "wrapLines", "autoSave", "treeCompact", "mdToc", "treeSort", "hiddenTypes", "instRows", "autoEdit", "mdPreview", "shortcuts", "tortoise", "search", "searchPresets"]);
 
       try {
         const key = PERSIST_PREFIX + "prefs.v2";
@@ -216,12 +216,15 @@ window.__ModuleLoader__.load({
         for (const field of keys) {
           if (!allowed.has(field)) continue;
           const value = patch[field];
-          if (field === "theme" || field === "lang" || field === "wrapLines" || field === "autoSave" || field === "treeCompact" || field === "mdToc") {
-            next[field] = value;
+          if (field === "theme" || field === "lang" || field === "wrapLines" || field === "autoSave" || field === "treeCompact" || field === "mdToc" || field === "autoEdit" || field === "mdPreview") {
+            next[field] = value === true || value === false || typeof value === "string" ? value : Boolean(value);
             changed = true;
-          } else if (field === "treeSort" || field === "search") {
+          } else if (field === "instRows") {
+            next[field] = value === 2 ? 2 : 1;
+            changed = true;
+          } else if (field === "treeSort" || field === "search" || field === "shortcuts" || field === "tortoise") {
             if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-            next[field] = { ...value };
+            next[field] = JSON.parse(JSON.stringify(value));
             changed = true;
           } else if (field === "hiddenTypes" || field === "searchPresets") {
             if (!Array.isArray(value)) continue;
@@ -299,6 +302,172 @@ window.__ModuleLoader__.load({
     /* ------------------------------------------------------------------ *
      * DSH terminal bridge + legacy persistence helpers (Phase 4)           *
      * ------------------------------------------------------------------ */
+
+    function normalizeHostPath(value) {
+      if (typeof value !== "string") return "";
+      let text = value.trim();
+      if (text === "" || text.length > 4096 || /[\u0000-\u001f\u007f]/.test(text)) return "";
+      text = text.replace(/\\/g, "/");
+      let prefix = "";
+      let rest = text;
+      const unc = /^\/\/([^/]+)\/([^/]+)(\/.*)?$/.exec(text);
+      if (unc) {
+        prefix = "//" + unc[1].toLowerCase() + "/" + unc[2].toLowerCase();
+        rest = unc[3] || "/";
+      } else if (/^[A-Za-z]:/.test(text)) {
+        prefix = text.slice(0, 2).toLowerCase();
+        rest = text.slice(2);
+        if (rest !== "" && rest.charAt(0) !== "/") return "";
+      } else if (text.charAt(0) === "/") {
+        prefix = "/";
+        rest = text;
+      } else {
+        return "";
+      }
+      const parts = [];
+      for (const segment of rest.split("/")) {
+        if (segment === "" || segment === ".") continue;
+        if (segment === "..") {
+          if (parts.length === 0) return "";
+          parts.pop();
+          continue;
+        }
+        parts.push(segment);
+      }
+      if (prefix === "/") return "/" + parts.join("/");
+      if (prefix.startsWith("//")) return prefix + (parts.length > 0 ? "/" + parts.join("/") : "");
+      return prefix + "/" + parts.join("/");
+    }
+
+    function hostPathInsideWorkspace(rootValue, targetValue) {
+      const root = normalizeHostPath(rootValue);
+      const target = normalizeHostPath(targetValue);
+      if (root === "" || target === "") return false;
+      // Windows drive/UNC paths are case-insensitive; POSIX paths stay exact.
+      const fold = root.charAt(0) !== "/" || root.startsWith("//");
+      const normalizedRoot = fold ? root.toLowerCase() : root;
+      const normalizedTarget = fold ? target.toLowerCase() : target;
+      if (normalizedTarget === normalizedRoot) return true;
+      return normalizedTarget.startsWith(normalizedRoot.endsWith("/") ? normalizedRoot : normalizedRoot + "/");
+    }
+
+    function openExternalFromUi(ctx, data, region, reply) {
+      const requestId =
+        typeof data?.requestId === "string" && data.requestId.length > 0 && data.requestId.length <= 80
+          ? data.requestId
+          : "";
+      function answer(ok, error) {
+        if (requestId === "" || typeof reply !== "function") return;
+        try {
+          reply("wsr:open-external-result", {
+            requestId,
+            ok: ok === true,
+            ...(ok === true ? {} : { error: typeof error === "string" && error !== "" ? error.slice(0, 64) : "failed" }),
+          });
+        } catch {
+          /* frame/webview may be navigating */
+        }
+      }
+      const rawTarget = typeof data?.path === "string" ? data.path : "";
+      const target = normalizeHostPath(rawTarget);
+      if (requestId === "" || target === "") {
+        answer(false, "invalid");
+        return;
+      }
+      const workspacePath = typeof region?.workspacePath === "string" ? region.workspacePath : "";
+      if (!hostPathInsideWorkspace(workspacePath, rawTarget)) {
+        answer(false, "outside");
+        return;
+      }
+      const action = data.action === "reveal" ? "reveal" : "open";
+      const applicationRaw = typeof data?.application === "string" ? data.application.trim() : "";
+      const application =
+        applicationRaw !== "" && applicationRaw.length <= 512 && !/[\u0000-\u001f\u007f]/.test(applicationRaw)
+          ? applicationRaw
+          : "";
+      const remote = service(ctx, "remote");
+      const desktopFiles = remote && remote.desktopFiles;
+      if (!desktopFiles || typeof desktopFiles.open !== "function") {
+        answer(false, "unavailable");
+        return;
+      }
+      const payload = { path: rawTarget.trim() };
+      if (action === "reveal") payload.action = "reveal";
+      else if (application !== "") payload.application = application;
+      let pending;
+      try {
+        pending = desktopFiles.open(payload);
+      } catch {
+        answer(false, "failed");
+        return;
+      }
+      Promise.resolve(pending).then(
+        (result) => answer(result !== null && result !== undefined && result.ok === true, "failed"),
+        () => answer(false, "failed"),
+      );
+    }
+
+    function listApplicationsFromUi(ctx, data, region, reply) {
+      const requestId =
+        typeof data?.requestId === "string" && data.requestId.length > 0 && data.requestId.length <= 80
+          ? data.requestId
+          : "";
+      function answer(applications, error) {
+        if (requestId === "" || typeof reply !== "function") return;
+        try {
+          reply("wsr:list-applications-result", {
+            requestId,
+            ...(error !== undefined
+              ? { ok: false, error: typeof error === "string" && error !== "" ? error.slice(0, 64) : "failed" }
+              : { ok: true, applications: Array.isArray(applications) ? applications : [] }),
+          });
+        } catch {
+          /* frame/webview may be navigating */
+        }
+      }
+      const rawTarget = typeof data?.path === "string" ? data.path : "";
+      const target = normalizeHostPath(rawTarget);
+      if (requestId === "" || target === "") {
+        answer([], "invalid");
+        return;
+      }
+      const workspacePath = typeof region?.workspacePath === "string" ? region.workspacePath : "";
+      if (!hostPathInsideWorkspace(workspacePath, rawTarget)) {
+        answer([], "outside");
+        return;
+      }
+      const remote = service(ctx, "remote");
+      const desktopFiles = remote && remote.desktopFiles;
+      if (!desktopFiles || typeof desktopFiles.applications !== "function") {
+        answer([]);
+        return;
+      }
+      let pending;
+      try {
+        pending = desktopFiles.applications({ path: rawTarget.trim() });
+      } catch {
+        answer([]);
+        return;
+      }
+      Promise.resolve(pending).then(
+        (result) => {
+          const value = result !== null && result !== undefined && result.ok === true ? result.value : null;
+          const source = Array.isArray(value) ? value : value && Array.isArray(value.value) ? value.value : [];
+          const applications = [];
+          for (const item of source) {
+            if (applications.length >= 20) break;
+            if (!item || typeof item !== "object") continue;
+            const id = typeof item.id === "string" || typeof item.id === "number" ? String(item.id).trim() : "";
+            const name = typeof item.name === "string" ? item.name.trim() : "";
+            if (id === "" || id.length > 256 || name === "" || name.length > 120) continue;
+            if (/[\u0000-\u001f\u007f]/.test(id + name)) continue;
+            applications.push({ id, name });
+          }
+          answer(applications);
+        },
+        () => answer([]),
+      );
+    }
 
     function webTerminalsOf(ctx) {
       const host = service(ctx, "webTerminals");
@@ -1333,6 +1502,14 @@ window.__ModuleLoader__.load({
             writePrefsMerge(data.prefs);
             return;
           }
+          if (data.type === "wsr:open-external") {
+            openExternalFromUi(ctx, data, regionRef.current, postToUi);
+            return;
+          }
+          if (data.type === "wsr:list-applications") {
+            listApplicationsFromUi(ctx, data, regionRef.current, postToUi);
+            return;
+          }
           if (data.type === "wsr:persist-workspace") {
             const currentRegion = regionRef.current;
             if (typeof currentRegion.workspaceId !== "string" || data.workspaceId !== currentRegion.workspaceId) return;
@@ -1815,7 +1992,7 @@ window.__ModuleLoader__.load({
      * Plugin entry                                                         *
      * ------------------------------------------------------------------ */
 
-    const inject = ["slots", "locale", "shortcuts"];
+    const inject = ["slots", "locale", "shortcuts", "remote", "remote.desktopFiles"];
     let globalsInstalled = false;
 
     function installGlobals() {
@@ -2012,6 +2189,10 @@ window.__ModuleLoader__.load({
         regionSource,
         rebind,
         toggleRegion,
+        normalizeHostPath,
+        hostPathInsideWorkspace,
+        openExternalFromUi,
+        listApplicationsFromUi,
         buildContext: null,
       },
     };

@@ -27,6 +27,9 @@
   var useEffect = React.useEffect;
   var useRef = React.useRef;
   var useMemo = React.useMemo;
+  var useLayoutEffect = typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : React.useEffect;
+  var SEARCH_BATCH = 200;
+  var CONTENT_HUNKS_PER_FILE = 50;
 
   // Shell bridge state (L2 Phase 3): the DSH shell delivers its token and
   // context over postMessage; these sources feed React App and shell actions.
@@ -54,6 +57,10 @@
   var terminalStateSources = new Map();
   var terminalRecoverWaiters = new Map();
   var terminalRecoverSeq = 0;
+  var shellOpenExternalWaiters = new Map();
+  var shellOpenExternalSeq = 0;
+  var shellApplicationsWaiters = new Map();
+  var shellApplicationsSeq = 0;
 
   function terminalStateSourceFor(key) {
     var source = terminalStateSources.get(key);
@@ -137,6 +144,421 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * File helpers, external open bridge, Tortoise catalog/menus           *
+   * ------------------------------------------------------------------ */
+
+  function uiLabel(t, key, zhText, enText, lang) {
+    var table = lang === "en" ? I18n.en : I18n.zh;
+    if (table && Object.prototype.hasOwnProperty.call(table, key)) return t(key);
+    return lang === "en" ? enText : zhText;
+  }
+
+  function autoEditApplies(path, prefs) {
+    if (isImagePath(path)) return false;
+    var ext = extOf(path);
+    if (ext === "html" || ext === "htm") return false;
+    if (isMarkdownPath(path)) return prefs.mdPreview === false;
+    return prefs.autoEdit === true;
+  }
+
+  function absolutePathOf(workspace, path) {
+    var raw = typeof path === "string" ? path : "";
+    if (raw !== "" && (raw.charAt(0) === "/" || /^[a-zA-Z]:[\\/]/.test(raw) || raw.indexOf("\\\\") === 0)) return raw;
+    var rootPath = workspace && typeof workspace.rootPath === "string" ? workspace.rootPath.replace(/[\\/]+$/, "") : "";
+    if (rootPath === "") return raw;
+    return raw === "" ? rootPath : rootPath.replace(/\\/g, "/") + "/" + raw;
+  }
+
+  function requestShellOpenExternal(path, action, application) {
+    return new Promise(function (resolve) {
+      if (!embeddedShell) {
+        resolve({ ok: false, error: "unavailable" });
+        return;
+      }
+      shellOpenExternalSeq += 1;
+      var requestId = "oe-" + String(shellOpenExternalSeq);
+      var timer = window.setTimeout(function () {
+        if (shellOpenExternalWaiters.delete(requestId)) resolve({ ok: false, error: "timeout" });
+      }, 4000);
+      shellOpenExternalWaiters.set(requestId, function (payload) {
+        window.clearTimeout(timer);
+        resolve(payload !== null && typeof payload === "object" ? payload : { ok: false, error: "invalid" });
+      });
+      var message = {
+        requestId: requestId,
+        path: path,
+        action: action === "reveal" ? "reveal" : "open",
+      };
+      if (typeof application === "string" && application !== "") message.application = application;
+      var sent = postToShell("wsr:open-external", message);
+      if (!sent && shellOpenExternalWaiters.delete(requestId)) {
+        window.clearTimeout(timer);
+        resolve({ ok: false, error: "unavailable" });
+      }
+    });
+  }
+
+  function requestShellListApplications(path) {
+    return new Promise(function (resolve) {
+      if (!embeddedShell) {
+        resolve({ ok: true, applications: [] });
+        return;
+      }
+      shellApplicationsSeq += 1;
+      var requestId = "oa-" + String(shellApplicationsSeq);
+      var timer = window.setTimeout(function () {
+        if (shellApplicationsWaiters.delete(requestId)) resolve({ ok: false, error: "timeout", applications: [] });
+      }, 4000);
+      shellApplicationsWaiters.set(requestId, function (payload) {
+        window.clearTimeout(timer);
+        var apps = payload && Array.isArray(payload.applications)
+          ? payload.applications.filter(function (item) {
+              return item && typeof item.id === "string" && item.id !== "" && typeof item.name === "string" && item.name !== "";
+            })
+          : [];
+        resolve({ ok: payload && payload.ok === true, applications: apps });
+      });
+      var sent = postToShell("wsr:list-applications", { requestId: requestId, path: path });
+      if (!sent && shellApplicationsWaiters.delete(requestId)) {
+        window.clearTimeout(timer);
+        resolve({ ok: false, error: "unavailable", applications: [] });
+      }
+    });
+  }
+
+  var TORTOISE_MENU = {
+  svn: [
+    { id: "update", zh: "更新", en: "Update" },
+    { id: "commit", zh: "提交…", en: "Commit…" },
+    { id: "sep1", separator: true },
+    {
+      id: "history",
+      zh: "历史",
+      en: "History",
+      children: [
+        { id: "log", zh: "显示日志", en: "Show log" },
+        { id: "repobrowser", zh: "版本库浏览器", en: "Repo-browser" },
+        { id: "revisiongraph", zh: "版本图", en: "Revision graph" },
+        { id: "repostatus", zh: "检查修改", en: "Check for modifications" },
+        { id: "blame", zh: "追溯", en: "Blame", filesOnly: true },
+      ],
+    },
+    {
+      id: "changes",
+      zh: "改动",
+      en: "Changes",
+      children: [
+        { id: "diff", zh: "比较差异", en: "Diff" },
+        { id: "prevdiff", zh: "与前一版本比较", en: "Diff with previous version", filesOnly: true },
+        { id: "revert", zh: "还原…", en: "Revert…" },
+        { id: "cleanup", zh: "清理…", en: "Clean up…" },
+        { id: "resolve", zh: "解决冲突", en: "Resolve" },
+        { id: "add", zh: "添加…", en: "Add…" },
+      ],
+    },
+    {
+      id: "branch",
+      zh: "分支 / 合并",
+      en: "Branch / Merge",
+      children: [
+        { id: "copy", zh: "分支/标记…", en: "Branch/tag…" },
+        { id: "switch", zh: "切换…", en: "Switch…" },
+        { id: "merge", zh: "合并…", en: "Merge…" },
+        { id: "mergeall", zh: "合并全部…", en: "Merge all…" },
+        { id: "relocate", zh: "重定位…", en: "Relocate…" },
+      ],
+    },
+    {
+      id: "patch",
+      zh: "补丁",
+      en: "Patch",
+      children: [{ id: "createpatch", zh: "创建补丁…", en: "Create patch…" }],
+    },
+    {
+      id: "repo",
+      zh: "仓库",
+      en: "Repository",
+      children: [
+        { id: "import", zh: "导入…", en: "Import…" },
+        { id: "export", zh: "导出…", en: "Export…" },
+      ],
+    },
+    { id: "sep2", separator: true },
+    {
+      id: "tools",
+      zh: "TortoiseSVN",
+      en: "TortoiseSVN",
+      children: [
+        { id: "settings", zh: "设置", en: "Settings" },
+        { id: "help", zh: "帮助", en: "Help" },
+        { id: "about", zh: "关于", en: "About" },
+      ],
+    },
+  ],
+  git: [
+    { id: "commit", zh: "提交…", en: "Commit…" },
+    { id: "sync", zh: "同步…", en: "Sync…" },
+    { id: "pull", zh: "拉取…", en: "Pull…" },
+    { id: "push", zh: "推送…", en: "Push…" },
+    { id: "fetch", zh: "获取…", en: "Fetch…" },
+    { id: "sep1", separator: true },
+    {
+      id: "history",
+      zh: "历史",
+      en: "History",
+      children: [
+        { id: "log", zh: "显示日志", en: "Show log" },
+        { id: "reflog", zh: "显示引用日志", en: "Show Reflog" },
+        { id: "refbrowse", zh: "浏览引用", en: "Browse References" },
+        { id: "revisiongraph", zh: "版本图", en: "Revision graph" },
+        { id: "repobrowser", zh: "版本库浏览器", en: "Repo-browser" },
+        { id: "blame", zh: "追溯", en: "Blame", filesOnly: true },
+      ],
+    },
+    {
+      id: "changes",
+      zh: "改动",
+      en: "Changes",
+      children: [
+        { id: "diff", zh: "比较差异", en: "Diff" },
+        { id: "prevdiff", zh: "与前一版本比较", en: "Diff with previous version", filesOnly: true },
+        { id: "repostatus", zh: "检查修改", en: "Check for modifications" },
+        { id: "revert", zh: "还原…", en: "Revert…" },
+        { id: "cleanup", zh: "清理…", en: "Clean up…" },
+        { id: "resolve", zh: "解决冲突", en: "Resolve" },
+        { id: "add", zh: "添加…", en: "Add…" },
+      ],
+    },
+    {
+      id: "branchGroup",
+      zh: "分支 / 合并",
+      en: "Branch / Merge",
+      children: [
+        { id: "switch", zh: "切换/检出…", en: "Switch/Checkout…" },
+        { id: "merge", zh: "合并…", en: "Merge…" },
+        { id: "rebase", zh: "变基…", en: "Rebase…" },
+        { id: "branch", zh: "创建分支…", en: "Create Branch…" },
+        { id: "tag", zh: "创建标记…", en: "Create Tag…" },
+      ],
+    },
+    {
+      id: "stash",
+      zh: "贮藏",
+      en: "Stash",
+      children: [
+        { id: "stashsave", zh: "贮藏改动", en: "Stash changes" },
+        { id: "stashapply", zh: "应用贮藏", en: "Stash Apply" },
+        { id: "stashpop", zh: "弹出贮藏", en: "Stash Pop" },
+        { id: "stashlist", zh: "贮藏列表", en: "Stash List" },
+      ],
+    },
+    {
+      id: "patch",
+      zh: "补丁",
+      en: "Patch",
+      children: [
+        { id: "formatpatch", zh: "创建补丁序列…", en: "Create Patch Serial…" },
+        { id: "importpatch", zh: "应用补丁序列…", en: "Apply Patch Serial…", filesOnly: true },
+      ],
+    },
+    {
+      id: "submodule",
+      zh: "子模块",
+      en: "Submodule",
+      children: [
+        { id: "subadd", zh: "添加子模块…", en: "Submodule Add…" },
+        { id: "subupdate", zh: "更新子模块…", en: "Submodule Update…" },
+        { id: "subsync", zh: "同步子模块", en: "Submodule Sync" },
+      ],
+    },
+    {
+      id: "repo",
+      zh: "仓库",
+      en: "Repository",
+      children: [{ id: "export", zh: "导出…", en: "Export…" }],
+    },
+    { id: "sep2", separator: true },
+    {
+      id: "tools",
+      zh: "TortoiseGit",
+      en: "TortoiseGit",
+      children: [
+        { id: "settings", zh: "设置", en: "Settings" },
+        { id: "help", zh: "帮助", en: "Help" },
+        { id: "about", zh: "关于", en: "About" },
+      ],
+    },
+  ],
+};
+
+  var vcsToolsSource = State.createSource({ loaded: false, svn: null, git: null });
+  var vcsToolsLoadingPromise = null;
+
+  function loadVcsTools(client) {
+    if (vcsToolsLoadingPromise !== null) return vcsToolsLoadingPromise;
+    if (!client || typeof client.vcs !== "function") return Promise.resolve(vcsToolsSource.getSnapshot());
+    vcsToolsLoadingPromise = client.vcs("tools")
+      .then(function (payload) {
+        function one(raw) {
+          return {
+            available: raw !== null && typeof raw === "object" && raw.available === true,
+            commands: raw !== null && typeof raw === "object" && Array.isArray(raw.commands) ? raw.commands : [],
+          };
+        }
+        var next = { loaded: true, svn: one(payload.svn), git: one(payload.git) };
+        vcsToolsSource.set(next);
+        return next;
+      })
+      .catch(function () {
+        vcsToolsLoadingPromise = null;
+        if (vcsToolsSource.getSnapshot().loaded !== true) {
+          vcsToolsSource.set({ loaded: false, svn: null, git: null });
+        }
+        return vcsToolsSource.getSnapshot();
+      });
+    return vcsToolsLoadingPromise;
+  }
+
+  var vcsRepoCache = new Map();
+  var VCS_REPO_TTL_MS = 60 * 1000;
+
+  function rootVcsOf(gitFeed) {
+    var status = gitFeed === null || gitFeed === undefined ? null : gitFeed.status;
+    if (status === null || status === undefined) return null;
+    if (status.vcs === "svn" || status.isSvn === true) return "svn";
+    if (status.vcs === "git" || status.isRepo === true) return "git";
+    return null;
+  }
+
+  function probeVcsRepo(client, sessionId, dir, token) {
+    if (!client || typeof client.vcs !== "function") return Promise.resolve(null);
+    var byToken = typeof token === "string" && token !== "";
+    if (!byToken && (typeof sessionId !== "string" || sessionId === "")) return Promise.resolve(null);
+    var key = byToken ? "token:" + token : String(sessionId) + "|" + String(dir);
+    var cached = vcsRepoCache.get(key);
+    if (cached !== undefined && Date.now() - cached.at < VCS_REPO_TTL_MS) return Promise.resolve(cached.value);
+    var payload = byToken
+      ? { sessionId: sessionId, token: token }
+      : { sessionId: sessionId, path: dir };
+    return client.vcs("repo", payload)
+      .then(function (result) {
+        var value = {
+          vcs: result.vcs === "git" || result.vcs === "svn" ? result.vcs : null,
+          root: typeof result.root === "string" ? result.root : "",
+        };
+        vcsRepoCache.set(key, { at: Date.now(), value: value });
+        return value;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function trimTortoiseSeparators(nodes) {
+    var out = [];
+    for (var index = 0; index < nodes.length; index += 1) {
+      var node = nodes[index];
+      if (node.separator === true) {
+        if (out.length === 0 || out[out.length - 1].separator === true) continue;
+        out.push(node);
+        continue;
+      }
+      out.push(node);
+    }
+    while (out.length > 0 && out[out.length - 1].separator === true) out.pop();
+    return out;
+  }
+
+  function filterTortoiseNodes(nodes, isDir, allowed, hidden) {
+    var out = [];
+    for (var index = 0; index < nodes.length; index += 1) {
+      var node = nodes[index];
+      if (node.separator === true) {
+        out.push(node);
+        continue;
+      }
+      if (Array.isArray(node.children)) {
+        var children = filterTortoiseNodes(node.children, isDir, allowed, hidden);
+        var hasLeaf = false;
+        for (var childIndex = 0; childIndex < children.length; childIndex += 1) {
+          if (children[childIndex].separator !== true) {
+            hasLeaf = true;
+            break;
+          }
+        }
+        if (hasLeaf) {
+          var copy = {};
+          for (var key in node) {
+            if (Object.prototype.hasOwnProperty.call(node, key)) copy[key] = node[key];
+          }
+          copy.children = children;
+          out.push(copy);
+        }
+        continue;
+      }
+      if (node.filesOnly === true && isDir === true) continue;
+      if (allowed.has(node.id) !== true || hidden.has(node.id) === true) continue;
+      out.push(node);
+    }
+    return trimTortoiseSeparators(out);
+  }
+
+  function tortoiseMenuItems(nodes, tool, t, lang) {
+    return nodes.map(function (node) {
+      var id = "tortoise:" + tool + ":" + node.id;
+      if (node.separator === true) return { id: id, separator: true };
+      var item = {
+        id: id,
+        label: uiLabel(t, "tortoise." + tool + "." + node.id, node.zh, node.en, lang),
+      };
+      if (Array.isArray(node.children)) item.children = tortoiseMenuItems(node.children, tool, t, lang);
+      return item;
+    });
+  }
+
+  function tortoiseMenuEntries(t, lang, vcs, tools, tortoisePrefs, isDir) {
+    if (tortoisePrefs === null || tortoisePrefs === undefined || tortoisePrefs.enabled === false) return [];
+    if (tools === null || tools === undefined || tools.loaded !== true) return [];
+    if (vcs !== "git" && vcs !== "svn") return [];
+    var entries = [];
+    var toolList = ["svn", "git"];
+    for (var index = 0; index < toolList.length; index += 1) {
+      var tool = toolList[index];
+      var capability = tools[tool];
+      if (capability === null || capability === undefined || capability.available !== true) continue;
+      var allowed = new Set(Array.isArray(capability.commands) ? capability.commands : []);
+      var hiddenRaw = tortoisePrefs.hidden && Array.isArray(tortoisePrefs.hidden[tool]) ? tortoisePrefs.hidden[tool] : [];
+      var nodes = filterTortoiseNodes(TORTOISE_MENU[tool], isDir === true, allowed, new Set(hiddenRaw));
+      var children = tortoiseMenuItems(nodes, tool, t, lang);
+      if (children.length === 0) continue;
+      var matches = vcs === tool;
+      var toolName = tool === "svn" ? "TortoiseSVN" : "TortoiseGit";
+      var entry = {
+        id: "tortoise:" + tool,
+        label: toolName,
+        children: children,
+        disabled: matches !== true,
+      };
+      if (matches !== true) {
+        entry.title = tf(t, "tortoise.wrongVcs", { tool: toolName });
+      }
+      entries.push(entry);
+    }
+    return entries;
+  }
+
+  function launchTortoise(client, sessionId, tool, command, path, token) {
+    var payload = { tool: tool, command: command };
+    if (typeof token === "string" && token !== "") payload.token = token;
+    else {
+      payload.sessionId = sessionId;
+      payload.path = path;
+    }
+    if (typeof payload.sessionId === "undefined") payload.sessionId = sessionId;
+    return client.vcs("launch", payload);
+  }
+
+  /* ------------------------------------------------------------------ *
    * Icons                                                                 *
    * ------------------------------------------------------------------ */
 
@@ -209,6 +631,8 @@
       );
     } else if (name === "warn") {
       children = h("path", { d: "M8 2 14 13H2L8 2Zm0 4.2v3.6M8 11.1v.4", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "filter") {
+      children = h("path", { d: "M2.2 3h11.6L9.6 8.3v4.1l-3.2 1.4V8.3L2.2 3Z", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
     } else if (name === "image") {
       children = h(React.Fragment, null,
         h("rect", { x: "2", y: "3", width: "12", height: "10", rx: "1.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
@@ -384,6 +808,24 @@
 
   function textareaDisplayText(text) {
     return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
+  }
+
+  function rawLineStartOffset(text, line) {
+    if (typeof text !== "string" || text === "") return 0;
+    var starts = physicalLineStarts(text);
+    var index = Math.max(0, Math.min(starts.length - 1, Math.floor(Number(line) || 1) - 1));
+    return starts[index] || 0;
+  }
+
+  function buildRowPrefix(rows) {
+    var prefix = [0];
+    var total = 0;
+    for (var index = 0; index < rows.length; index += 1) {
+      var count = rows[index] > 0 ? rows[index] : 1;
+      total += count;
+      prefix.push(total);
+    }
+    return prefix;
   }
 
   function textareaOffsetOf(rawText, offset) {
@@ -1010,6 +1452,31 @@
     return parts.length === 0 ? [value] : parts;
   }
 
+  function highlightNameText(text, query, matchCase, useRegex) {
+    var value = typeof text === "string" ? text : "";
+    if (value === "" || typeof query !== "string" || query === "") return value;
+    var scanner = createTextMatchScanner(value, query, {
+      matchCase: matchCase === true,
+      useRegex: useRegex === true,
+    });
+    scanner.finish();
+    if (scanner.length === 0) return value;
+    var parts = [];
+    var cursor = 0;
+    for (var index = 0; index < scanner.length; index += 1) {
+      var match = scanner.get(index);
+      if (!match) continue;
+      var from = Math.max(cursor, Math.max(0, Math.min(value.length, match.at)));
+      var to = Math.max(from, Math.max(0, Math.min(value.length, match.at + match.len)));
+      if (to <= from) continue;
+      if (from > cursor) parts.push(value.slice(cursor, from));
+      parts.push(h("mark", { key: "name-hit-" + String(index), className: "wsr-hitMark" }, value.slice(from, to)));
+      cursor = to;
+    }
+    if (cursor < value.length) parts.push(value.slice(cursor));
+    return parts.length === 0 ? value : parts;
+  }
+
   function sortEntries(entries, sort) {
     var key = sort && sort.key === "type" ? "type" : "name";
     var dirsFirst = !sort || sort.dirsFirst !== false;
@@ -1093,6 +1560,121 @@
   }
 
   /* ------------------------------------------------------------------ *
+   * Column-local shortcuts + selection helpers                           *
+   * ------------------------------------------------------------------ */
+
+  function selectionQueryText(raw) {
+    if (typeof raw !== "string") return "";
+    return raw.replace(/\s+/g, " ").trim();
+  }
+
+  function closestPaneElement(node) {
+    if (node === null || node === undefined) return null;
+    try {
+      if (typeof node.closest !== "function") return null;
+      return node.closest("[data-pane-index]");
+    } catch (_unavailable) {
+      return null;
+    }
+  }
+
+  function editableElement(node) {
+    if (node === null || node === undefined) return false;
+    var tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return node.isContentEditable === true;
+  }
+
+  function selectedTextInPane(paneElement, target) {
+    if (paneElement === null || paneElement === undefined) return "";
+    try {
+      var inPane = function (node) {
+        if (node === null || node === undefined) return false;
+        if (node === paneElement) return true;
+        return typeof paneElement.contains === "function" ? paneElement.contains(node) : false;
+      };
+      var fieldText = function (node) {
+        if (node === null || node === undefined) return "";
+        if (node.tagName !== "TEXTAREA") return "";
+        if (typeof node.selectionStart !== "number" || typeof node.selectionEnd !== "number") return "";
+        if (node.selectionEnd <= node.selectionStart) return "";
+        if (!inPane(node)) return "";
+        return typeof node.value === "string" ? node.value.slice(node.selectionStart, node.selectionEnd) : "";
+      };
+      var doc = typeof document !== "undefined" && document !== null ? document : null;
+      var raw = fieldText(doc !== null ? doc.activeElement : null);
+      if (raw === "") raw = fieldText(target);
+      if (raw !== "") return selectionQueryText(raw);
+      if (typeof window === "undefined" || window === null || typeof window.getSelection !== "function") return "";
+      var selection = window.getSelection();
+      if (selection === null || selection === undefined) return "";
+      if (selection.isCollapsed === true) return "";
+      if (typeof selection.rangeCount === "number" && selection.rangeCount === 0) return "";
+      raw = String(selection.toString() || "");
+      if (raw === "") return "";
+      if (typeof selection.getRangeAt === "function") {
+        var range = selection.getRangeAt(0);
+        var ancestor = range !== null && range !== undefined ? range.commonAncestorContainer : null;
+        if (ancestor !== null && ancestor !== undefined && inPane(ancestor) !== true) return "";
+      }
+      return selectionQueryText(raw);
+    } catch (_unavailable) {
+      return "";
+    }
+  }
+
+  /**
+   * Text of the in-file find box inside a pane (Ctrl+F then Ctrl+Shift+F uses
+   * the current find query as the workspace-search seed). The go-to-line input
+   * shares the `wsr-findInput` class and is excluded explicitly.
+   */
+  function findInputTextInPane(paneElement, node) {
+    if (paneElement === null || paneElement === undefined) return "";
+    if (node === null || node === undefined) return "";
+    try {
+      if (node.tagName !== "INPUT") return "";
+      if (typeof paneElement.contains === "function" && paneElement.contains(node) !== true) return "";
+      var cls = typeof node.className === "string" ? node.className : "";
+      var classes = cls.split(/\s+/);
+      if (classes.indexOf("wsr-findInput") === -1 && node.type !== "search") return "";
+      if (classes.indexOf("wsr-goToLineInput") !== -1) return "";
+      if (typeof node.value !== "string") return "";
+      var start = node.selectionStart;
+      var end = node.selectionEnd;
+      var picked =
+        typeof start === "number" && typeof end === "number" && end > start
+          ? node.value.slice(start, end)
+          : node.value;
+      return selectionQueryText(picked);
+    } catch (_unavailable) {
+      return "";
+    }
+  }
+
+  function paneIndexFromElement(paneElement, fallback) {
+    if (paneElement !== null && paneElement !== undefined && typeof paneElement.getAttribute === "function") {
+      var parsed = Number(paneElement.getAttribute("data-pane-index"));
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return typeof fallback === "number" && Number.isFinite(fallback) ? fallback : 0;
+  }
+
+  function paneElementFromSelection() {
+    try {
+      if (typeof window === "undefined" || window === null || typeof window.getSelection !== "function") return null;
+      var selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+      var range = selection.getRangeAt(0);
+      var node = range ? range.commonAncestorContainer : null;
+      if (!node) return null;
+      if (node.nodeType !== 1) node = node.parentElement;
+      return closestPaneElement(node);
+    } catch (_unavailable) {
+      return null;
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
    * Dialogs + settings                                                    *
    * ------------------------------------------------------------------ */
 
@@ -1151,10 +1733,16 @@
   function ContextMenu(props) {
     var open = props.open === true;
     var items = Array.isArray(props.items) ? props.items : [];
+    var submenuPair = useState(null);
+    var submenu = submenuPair[0];
+    var setSubmenu = submenuPair[1];
     var onCloseRef = useRef(props.onClose);
     onCloseRef.current = props.onClose;
     useEffect(function () {
-      if (!open) return undefined;
+      if (!open) {
+        if (submenu !== null) setSubmenu(null);
+        return undefined;
+      }
       function onDown(event) {
         var target = event.target;
         if (target && typeof target.closest === "function" && target.closest(".wsr-menu") !== null) return;
@@ -1176,10 +1764,18 @@
     if (!open) return null;
     var viewportWidth = typeof window.innerWidth === "number" ? window.innerWidth : 800;
     var viewportHeight = typeof window.innerHeight === "number" ? window.innerHeight : 600;
-    var width = 210;
+    var width = 200;
     var estimatedHeight = items.length * 28 + 12;
+    var hasChildren = false;
+    for (var childScan = 0; childScan < items.length; childScan += 1) {
+      if (items[childScan] && Array.isArray(items[childScan].children) && items[childScan].children.length > 0) {
+        hasChildren = true;
+        break;
+      }
+    }
+    var maxListHeight = Math.max(40, viewportHeight - 8);
     var left = Math.max(4, Math.min(typeof props.x === "number" ? props.x : 4, viewportWidth - width - 4));
-    var top = Math.max(4, Math.min(typeof props.y === "number" ? props.y : 4, viewportHeight - Math.min(viewportHeight - 8, estimatedHeight) - 4));
+    var top = Math.max(4, Math.min(typeof props.y === "number" ? props.y : 4, viewportHeight - Math.min(maxListHeight, estimatedHeight) - 4));
     var firstActionable = -1;
     for (var seed = 0; seed < items.length; seed += 1) {
       var candidate = items[seed];
@@ -1206,6 +1802,19 @@
         buttons[buttons.length - 1].focus();
       }
     }
+    function openSubmenu(item, element) {
+      var rect = element && typeof element.getBoundingClientRect === "function" ? element.getBoundingClientRect() : null;
+      var anchorLeft = rect === null ? 4 : rect.right;
+      var anchorTop = rect === null ? 4 : rect.top;
+      var flipLeft = props.side === "left" || anchorLeft + width + 8 > viewportWidth;
+      var subLeft = flipLeft ? (rect === null ? 4 : rect.left) - width - 2 : anchorLeft + 2;
+      setSubmenu({
+        id: item.id,
+        x: Math.max(4, subLeft),
+        y: Math.max(4, anchorTop - 4),
+        side: flipLeft ? "left" : "right",
+      });
+    }
     return h(
       "div",
       {
@@ -1215,26 +1824,83 @@
         onContextMenu: function (event) { event.preventDefault(); },
         onKeyDown: onMenuKeyDown,
       },
-      items.map(function (item, index) {
-        if (!item) return null;
-        if (item.separator === true) return h("div", { key: "sep-" + String(index), className: "wsr-menuSep", role: "separator" });
-        if (item.header === true) return h("div", { key: "header-" + String(index), className: "wsr-menuHeader", role: "presentation" }, item.label);
-        return h(
-          "button",
-          {
-            key: item.id || "item-" + String(index),
-            type: "button",
-            role: item.checked === undefined ? "menuitem" : "menuitemradio",
-            "aria-checked": item.checked === undefined ? undefined : item.checked === true ? "true" : "false",
-            className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : "") + (item.checked === true ? " wsr-menuChecked" : ""),
-            disabled: item.disabled === true,
-            autoFocus: index === firstActionable,
-            onClick: function () { if (typeof props.onSelect === "function") props.onSelect(item.id); },
-          },
-          item.label,
-          item.checked === true ? h("span", { className: "wsr-menuCheck", "aria-hidden": "true" }, "✓") : null,
-        );
-      }),
+      h(
+        "div",
+        {
+          className: "wsr-menuList",
+          style: hasChildren === true
+            ? undefined
+            : { maxHeight: String(maxListHeight) + "px", overflowY: "auto" },
+        },
+        items.map(function (item, index) {
+          if (!item) return null;
+          if (item.separator === true) return h("div", { key: "sep-" + String(index), className: "wsr-menuSep", role: "separator" });
+          if (item.header === true) return h("div", { key: "header-" + String(index), className: "wsr-menuHeader", role: "presentation" }, item.label);
+          var children = Array.isArray(item.children) ? item.children : null;
+          if (children === null || children.length === 0) {
+            return h(
+              "button",
+              {
+                key: item.id || "item-" + String(index),
+                type: "button",
+                role: item.checked === undefined ? "menuitem" : "menuitemradio",
+                "aria-checked": item.checked === undefined ? undefined : item.checked === true ? "true" : "false",
+                className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : "") + (item.checked === true ? " wsr-menuChecked" : ""),
+                disabled: item.disabled === true,
+                title: item.title,
+                autoFocus: index === firstActionable,
+                onMouseEnter: function () { if (submenu !== null) setSubmenu(null); },
+                onClick: function () { if (typeof props.onSelect === "function") props.onSelect(item.id); },
+              },
+              item.label,
+              item.checked === true ? h("span", { className: "wsr-menuCheck", "aria-hidden": "true" }, "✓") : null,
+            );
+          }
+          var expanded = submenu !== null && submenu.id === item.id;
+          return h(
+            "div",
+            {
+              key: item.id || "item-" + String(index),
+              className: "wsr-menuItem",
+              onMouseEnter: function (event) {
+                if (item.disabled === true) return;
+                openSubmenu(item, event.currentTarget);
+              },
+            },
+            h(
+              "button",
+              {
+                type: "button",
+                role: "menuitem",
+                className: "wsr-menuRow wsr-menuParent" + (item.danger === true ? " wsr-menuDanger" : ""),
+                disabled: item.disabled === true,
+                title: item.title,
+                "aria-haspopup": "menu",
+                "aria-expanded": expanded ? "true" : "false",
+                onClick: function (event) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (item.disabled === true) return;
+                  openSubmenu(item, event.currentTarget);
+                },
+              },
+              item.label,
+              h("span", { className: "wsr-menuArrow", "aria-hidden": "true" }, "▸"),
+            ),
+            expanded
+              ? h(ContextMenu, {
+                  open: true,
+                  x: submenu.x,
+                  y: submenu.y,
+                  side: submenu.side,
+                  items: children,
+                  onClose: function () { setSubmenu(null); },
+                  onSelect: props.onSelect,
+                })
+              : null,
+          );
+        }),
+      ),
     );
   }
 
@@ -1558,10 +2224,133 @@
     );
   }
 
+  function SettingsToggleRow(props) {
+    return h(
+      "div",
+      { className: "wsr-settingRow" },
+      h(
+        "span",
+        { className: "wsr-settingText" },
+        h("span", { className: "wsr-settingLabel" }, props.title),
+        props.hint ? h("span", { className: "wsr-settingHint" }, props.hint) : null,
+      ),
+      h(Switch, { checked: props.checked === true, disabled: props.disabled === true, label: props.title, onChange: props.onChange }),
+    );
+  }
+
+  function ShortcutField(props) {
+    var t = typeof props.t === "function" ? props.t : function (key) { return key; };
+    var recordingPair = useState(false);
+    var recording = recordingPair[0];
+    var setRecording = recordingPair[1];
+    return h(
+      "button",
+      {
+        type: "button",
+        className: "wsr-setShortcut",
+        "data-recording": recording ? "true" : undefined,
+        "data-wsr-recording": recording ? "true" : undefined,
+        title: t("settings.shortcut.hint"),
+        onClick: function (event) {
+          var target = event && event.currentTarget;
+          if (target !== null && target !== undefined && typeof target.focus === "function") target.focus();
+          setRecording(true);
+        },
+        onBlur: function () { setRecording(false); },
+        onKeyDown: function (event) {
+          if (!recording) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.isComposing === true) return;
+          if (event.key === "Escape") {
+            setRecording(false);
+            return;
+          }
+          if (event.key === "Control" || event.key === "Shift" || event.key === "Alt" || event.key === "Meta") return;
+          var next = State.shortcutFromEvent(event);
+          if (next === "") return;
+          props.onChange(next);
+          setRecording(false);
+        },
+      },
+      recording ? t("settings.shortcut.recording") : props.value,
+    );
+  }
+
+  function tortoiseLeaves(nodes) {
+    var out = [];
+    for (var index = 0; index < nodes.length; index += 1) {
+      var node = nodes[index];
+      if (node.separator === true) continue;
+      if (Array.isArray(node.children)) {
+        var nested = tortoiseLeaves(node.children);
+        for (var nestedIndex = 0; nestedIndex < nested.length; nestedIndex += 1) out.push(nested[nestedIndex]);
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  }
+
+  function TortoiseCommandSettings(props) {
+    var t = typeof props.t === "function" ? props.t : function (key) { return key; };
+    var tool = props.tool;
+    var hidden = new Set(Array.isArray(props.hidden) ? props.hidden : []);
+    var nodes = TORTOISE_MENU[tool] || [];
+    var leaves = tortoiseLeaves(nodes);
+    function labelOf(node) {
+      return uiLabel(t, "tortoise." + tool + "." + node.id, node.zh, node.en, props.lang);
+    }
+    function toggle(id, visible) {
+      var next = new Set(hidden);
+      if (visible) next.delete(id);
+      else next.add(id);
+      props.onChange(Array.from(next));
+    }
+    function row(node) {
+      return h(SettingsToggleRow, {
+        key: node.id,
+        title: labelOf(node),
+        checked: hidden.has(node.id) !== true,
+        onChange: function (next) { toggle(node.id, next); },
+      });
+    }
+    return h(
+      "div",
+      { className: "wsr-setTortoise" },
+      h(
+        "div",
+        { className: "wsr-setToolBar" },
+        h("span", { className: "wsr-setTitle" }, tool === "svn" ? "TortoiseSVN" : "TortoiseGit"),
+        props.installed === true ? null : h("span", { className: "wsr-settingHint" }, t("settings.tortoise.notInstalled")),
+        h("button", { type: "button", className: "wsr-setLinkBtn", onClick: function () { props.onChange([]); } }, t("settings.tortoise.all")),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-setLinkBtn",
+            onClick: function () { props.onChange(leaves.map(function (node) { return node.id; })); },
+          },
+          t("settings.tortoise.none"),
+        ),
+      ),
+      nodes.filter(function (node) { return node.separator !== true; }).map(function (node) {
+        if (!Array.isArray(node.children)) return row(node);
+        return h(
+          "details",
+          { key: node.id, className: "wsr-setDetails" },
+          h("summary", { className: "wsr-setSummary" }, labelOf(node)),
+          node.children.filter(function (child) { return child.separator !== true; }).map(row),
+        );
+      }),
+    );
+  }
+
   function SettingsSheet(props) {
     var t = props.t;
     var prefs = props.prefs;
     var commitPrefs = props.commitPrefs;
+    var vcsTools = State.useSource(vcsToolsSource, function (value) { return value; });
     function themeButton(value, label) {
       return h(
         Button,
@@ -1574,13 +2363,48 @@
         label,
       );
     }
-    function toggleRow(labelKey, value, onChange) {
+    function selectRow(label, hint, value, options, ariaLabel, onChange) {
       return h(
         "div",
         { className: "wsr-settingRow" },
-        h("span", { className: "wsr-settingLabel" }, t(labelKey)),
-        h(Switch, { checked: value === true, label: t(labelKey), onChange: onChange }),
+        h(
+          "span",
+          { className: "wsr-settingText" },
+          h("span", { className: "wsr-settingLabel" }, label),
+          hint ? h("span", { className: "wsr-settingHint" }, hint) : null,
+        ),
+        h(
+          "select",
+          {
+            className: "wsr-setSelect",
+            value: value,
+            "aria-label": ariaLabel || label,
+            onChange: function (event) { onChange(event.target.value); },
+          },
+          options.map(function (option) {
+            return h("option", { key: option.value, value: option.value }, option.label);
+          }),
+        ),
       );
+    }
+    var shown = State.visibleTypes(prefs);
+    var shownSet = new Set(shown);
+    var currentActive = props.tabs ? props.tabs.activeType : "file";
+    function toggleType(type) {
+      var hidden = new Set(prefs.hiddenTypes || []);
+      if (hidden.has(type)) hidden.delete(type);
+      else hidden.add(type);
+      var hiddenTypes = Array.from(hidden);
+      if (State.TAB_TYPES.every(function (candidate) { return hiddenTypes.indexOf(candidate) !== -1; })) return;
+      commitPrefs({ hiddenTypes: hiddenTypes });
+      var nextVisible = State.TAB_TYPES.filter(function (candidate) { return hiddenTypes.indexOf(candidate) === -1; });
+      if (typeof props.setTabs === "function" && hiddenTypes.indexOf(currentActive) !== -1 && nextVisible.length > 0) {
+        props.setTabs(function (prev) { return State.setActiveType(prev, nextVisible[0]); });
+      }
+    }
+    function tortoiseInstalled(tool) {
+      return vcsTools !== null && vcsTools !== undefined && vcsTools.loaded === true &&
+        vcsTools[tool] !== null && vcsTools[tool] !== undefined && vcsTools[tool].available === true;
     }
     return h(
       "section",
@@ -1642,10 +2466,182 @@
         h(
           "div",
           { className: "wsr-settingGroup" },
-          toggleRow("settings.wrapLines", prefs.wrapLines, function (next) { commitPrefs({ wrapLines: next }); }),
-          toggleRow("settings.autoSave", prefs.autoSave, function (next) { commitPrefs({ autoSave: next }); }),
-          toggleRow("settings.treeCompact", prefs.treeCompact, function (next) { commitPrefs({ treeCompact: next }); }),
-          toggleRow("settings.mdToc", prefs.mdToc === true, function (next) { commitPrefs({ mdToc: next }); }),
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupTabs")),
+          h("div", { className: "wsr-settingHint" }, t("settings.groupTabsHint")),
+          State.TAB_TYPES.map(function (type) {
+            var visible = shownSet.has(type);
+            return h(SettingsToggleRow, {
+              key: type,
+              title: t("tab." + type),
+              checked: visible,
+              onChange: function () { toggleType(type); },
+              disabled: shown.length <= 1 && visible === true,
+            });
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupStrip")),
+          selectRow(
+            t("settings.instRows"),
+            t("settings.instRowsHint"),
+            prefs.instRows === 2 ? "2" : "1",
+            [
+              { value: "1", label: t("settings.instRowsOne") },
+              { value: "2", label: t("settings.instRowsTwo") },
+            ],
+            t("settings.instRows"),
+            function (value) { commitPrefs({ instRows: value === "2" ? 2 : 1 }); },
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupFiles")),
+          h(SettingsToggleRow, {
+            title: t("settings.treeCompact"),
+            hint: t("settings.filesHint"),
+            checked: prefs.treeCompact !== false,
+            onChange: function (next) { commitPrefs({ treeCompact: next }); },
+          }),
+          selectRow(
+            t("settings.sort"),
+            t("settings.sortHint"),
+            String(prefs.treeSort.key) + ":" + (prefs.treeSort.dirsFirst === true ? "1" : "0"),
+            [
+              { value: "name:1", label: t("settings.sortName") },
+              { value: "type:1", label: t("settings.sortType") },
+              { value: "name:0", label: t("settings.sort.plainName") },
+              { value: "type:0", label: t("settings.sort.plainType") },
+            ],
+            t("settings.sort"),
+            function (value) {
+              var parts = String(value).split(":");
+              commitPrefs({ treeSort: { key: parts[0] === "type" ? "type" : "name", dirsFirst: parts[1] === "1" } });
+            },
+          ),
+          h(SettingsToggleRow, {
+            title: t("settings.autoEdit"),
+            hint: t("settings.autoEditHint"),
+            checked: prefs.autoEdit === true,
+            onChange: function (next) { commitPrefs({ autoEdit: next }); },
+          }),
+          h(SettingsToggleRow, {
+            title: t("settings.autoSave"),
+            hint: t("settings.autoSaveHint"),
+            checked: prefs.autoSave !== false,
+            onChange: function (next) { commitPrefs({ autoSave: next }); },
+          }),
+          h(SettingsToggleRow, {
+            title: t("settings.mdPreview"),
+            hint: t("settings.mdPreviewHint"),
+            checked: prefs.mdPreview !== false,
+            onChange: function (next) { commitPrefs({ mdPreview: next }); },
+          }),
+          h(SettingsToggleRow, {
+            title: t("settings.mdToc"),
+            checked: prefs.mdToc === true,
+            onChange: function (next) { commitPrefs({ mdToc: next }); },
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupView")),
+          h(SettingsToggleRow, {
+            title: t("settings.wrapLines"),
+            hint: t("settings.wrapLinesHint"),
+            checked: prefs.wrapLines !== false,
+            onChange: function (next) { commitPrefs({ wrapLines: next }); },
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupTortoise")),
+          h("div", { className: "wsr-settingHint" }, t("settings.tortoiseHint")),
+          h(SettingsToggleRow, {
+            title: t("settings.tortoiseEnable"),
+            checked: prefs.tortoise.enabled !== false,
+            onChange: function (next) {
+              commitPrefs({ tortoise: Object.assign({}, prefs.tortoise, { enabled: next }) });
+            },
+          }),
+          h(TortoiseCommandSettings, {
+            t: t,
+            lang: prefs.lang,
+            tool: "svn",
+            hidden: prefs.tortoise.hidden.svn,
+            installed: tortoiseInstalled("svn"),
+            onChange: function (hidden) {
+              commitPrefs({
+                tortoise: Object.assign({}, prefs.tortoise, {
+                  hidden: Object.assign({}, prefs.tortoise.hidden, { svn: hidden }),
+                }),
+              });
+            },
+          }),
+          h(TortoiseCommandSettings, {
+            t: t,
+            lang: prefs.lang,
+            tool: "git",
+            hidden: prefs.tortoise.hidden.git,
+            installed: tortoiseInstalled("git"),
+            onChange: function (hidden) {
+              commitPrefs({
+                tortoise: Object.assign({}, prefs.tortoise, {
+                  hidden: Object.assign({}, prefs.tortoise.hidden, { git: hidden }),
+                }),
+              });
+            },
+          }),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.groupShortcuts")),
+          h("div", { className: "wsr-settingHint" }, t("settings.groupShortcutsHint")),
+          [
+            ["findInFile", "settings.shortcut.findInFile", "settings.shortcut.findInFileHint"],
+            ["searchFiles", "settings.shortcut.searchFiles", "settings.shortcut.searchFilesHint"],
+            ["goToLine", "settings.shortcut.goToLine", "settings.shortcut.goToLineHint"],
+          ].map(function (row) {
+            var key = row[0];
+            return h(
+              "div",
+              { key: key, className: "wsr-settingRow" },
+              h(
+                "span",
+                { className: "wsr-settingText" },
+                h("span", { className: "wsr-settingLabel" }, t(row[1])),
+                h("span", { className: "wsr-settingHint" }, t(row[2])),
+              ),
+              h(ShortcutField, {
+                t: t,
+                value: prefs.shortcuts[key],
+                onChange: function (value) {
+                  var next = Object.assign({}, prefs.shortcuts);
+                  next[key] = value;
+                  commitPrefs({ shortcuts: next });
+                },
+              }),
+            );
+          }),
+          h(
+            "div",
+            { className: "wsr-settingRow" },
+            h("span", { className: "wsr-settingText" }, h("span", { className: "wsr-settingLabel" }, t("settings.shortcut.reset"))),
+            h(
+              Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                onClick: function () { commitPrefs({ shortcuts: Object.assign({}, State.DEFAULT_SHORTCUTS) }); },
+              },
+              t("settings.shortcut.reset"),
+            ),
+          ),
         ),
         h("div", { className: "wsr-settingNote" }, t("settings.about")),
         h(
@@ -1660,11 +2656,17 @@
                 commitPrefs({
                   theme: "system",
                   lang: prefs.lang,
+                  hiddenTypes: [],
+                  instRows: 1,
                   wrapLines: true,
+                  autoEdit: false,
                   autoSave: true,
+                  mdPreview: true,
                   treeCompact: true,
                   treeSort: { key: "name", dirsFirst: true },
                   mdToc: false,
+                  shortcuts: Object.assign({}, State.DEFAULT_SHORTCUTS),
+                  tortoise: { enabled: true, hidden: { svn: [], git: [] } },
                   search: State.DEFAULT_SEARCH_PREFS,
                 });
               },
@@ -1830,6 +2832,521 @@
     );
   }
 
+  /**
+   * Wrap-aware editor line layout + virtualized gutter. Rows per physical
+   * line are measured lazily through a hidden probe styled like the textarea,
+   * and prefix sums turn a physical line/offset into its exact visual top.
+   */
+  function useEditorLineLayout(options) {
+    var opts = options || {};
+    var areaRef = opts.areaRef;
+    var editing = opts.editing === true;
+    var editorReady = opts.ready === true;
+    var draft = typeof opts.draft === "string" ? opts.draft : "";
+    var wrapOn = opts.wrapOn === true;
+    var gutterRef = useRef(null);
+    var gutterPadRef = useRef(null);
+    var gutterLayerRef = useRef(null);
+    var probeRef = useRef(null);
+    var wrapLayoutRef = useRef(null);
+    var gutterLayoutRef = useRef({ rangeKey: "" });
+    var paintRef = useRef(null);
+    var syncLayoutRef = useRef(null);
+
+    var displayText = useMemo(function () { return draft === "" ? "" : textareaDisplayText(draft); }, [draft]);
+    var displayRows = useMemo(function () { return displayText === "" ? [] : displayText.split("\n"); }, [displayText]);
+    var draftLineCount = useMemo(function () { return lineCountOfText(draft); }, [draft]);
+    var numberCount = useMemo(function () {
+      if (draft === "") return 0;
+      var count = displayRows.length;
+      if (count > 1 && displayRows[count - 1] === "" && displayText.endsWith("\n") && !draft.endsWith("\n")) {
+        count -= 1;
+      }
+      return Math.max(draftLineCount, count);
+    }, [draft, draftLineCount, displayRows, displayText]);
+    var gutterDigits = String(numberCount === 0 ? 0 : String(numberCount).length);
+
+    function readAreaPadding() {
+      var result = { top: 10, left: 0, right: 0 };
+      try {
+        var area = areaRef.current;
+        if (area !== null && area !== undefined && typeof window.getComputedStyle === "function") {
+          var cs = window.getComputedStyle(area);
+          var top = parseFloat(cs.paddingTop);
+          var left = parseFloat(cs.paddingLeft);
+          var right = parseFloat(cs.paddingRight);
+          if (Number.isFinite(top)) result.top = top;
+          if (Number.isFinite(left)) result.left = left;
+          if (Number.isFinite(right)) result.right = right;
+        }
+      } catch (_unavailable) {
+        /* keep defaults */
+      }
+      return result;
+    }
+
+    function readAreaComputedStyle() {
+      try {
+        var area = areaRef.current;
+        if (area !== null && area !== undefined && typeof window.getComputedStyle === "function") {
+          return window.getComputedStyle(area);
+        }
+      } catch (_unavailable) {
+        /* no computed styles available */
+      }
+      return null;
+    }
+
+    function ensureProbe() {
+      var area = areaRef.current;
+      if (area === null || area === undefined || area.parentNode === null || area.parentNode === undefined) return null;
+      if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return null;
+      var existing = probeRef.current;
+      if (existing !== null && existing !== undefined && existing.parentNode === area.parentNode) return existing;
+      var probe;
+      try {
+        probe = document.createElement("div");
+        probe.className = "wsr-editorMirror";
+        probe.setAttribute("aria-hidden", "true");
+        area.parentNode.appendChild(probe);
+      } catch (_unavailable) {
+        return null;
+      }
+      probeRef.current = probe;
+      return probe;
+    }
+
+    function syncProbeStyle(probe, width, lineHeight) {
+      if (probe === null || probe === undefined || probe.style === null || probe.style === undefined) return;
+      var cs = readAreaComputedStyle();
+      var style = probe.style;
+      if (cs !== null) {
+        if (cs.fontFamily) style.fontFamily = cs.fontFamily;
+        if (cs.fontSize) style.fontSize = cs.fontSize;
+        if (cs.fontWeight) style.fontWeight = cs.fontWeight;
+        if (cs.fontStyle) style.fontStyle = cs.fontStyle;
+        if (cs.letterSpacing) style.letterSpacing = cs.letterSpacing;
+        if (cs.wordSpacing) style.wordSpacing = cs.wordSpacing;
+        if (cs.tabSize) style.tabSize = cs.tabSize;
+      }
+      style.lineHeight = String(lineHeight) + "px";
+      style.whiteSpace = "pre-wrap";
+      style.overflowWrap = "anywhere";
+      style.wordBreak = "normal";
+      style.padding = "0";
+      style.margin = "0";
+      style.border = "0";
+      style.boxSizing = "content-box";
+      style.minHeight = "";
+      style.width = String(Math.max(0, width)) + "px";
+    }
+
+    function measureRowCounts(lines, width, lineHeight) {
+      var length = lines.length;
+      var fallback = function () {
+        var rows = new Array(length);
+        for (var index = 0; index < length; index += 1) rows[index] = 1;
+        return rows;
+      };
+      if (length === 0) return [];
+      var area = areaRef.current;
+      if (area === null || area === undefined || !Number.isFinite(width) || width <= 0 || !(lineHeight > 0)) {
+        return fallback();
+      }
+      var probe = ensureProbe();
+      if (probe === null || probe === undefined) return fallback();
+      if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") {
+        return fallback();
+      }
+      syncProbeStyle(probe, width, lineHeight);
+      function measureHeight(element) {
+        try {
+          if (typeof element.getBoundingClientRect === "function") {
+            var rect = element.getBoundingClientRect();
+            if (rect !== null && rect !== undefined && Number.isFinite(rect.height) && rect.height > 0) return rect.height;
+          }
+          if (Number.isFinite(element.offsetHeight) && element.offsetHeight > 0) return element.offsetHeight;
+        } catch (_unavailable) {
+          /* fall through to one row */
+        }
+        return 0;
+      }
+      function rowsFromHeight(height) {
+        return height > 0 ? Math.max(1, Math.round(height / lineHeight)) : 1;
+      }
+      if (length === 1) {
+        var line = lines[0];
+        if (line === "") return [1];
+        try {
+          probe.style.minHeight = String(lineHeight) + "px";
+          probe.textContent = line;
+          var rows = rowsFromHeight(measureHeight(probe));
+          probe.textContent = "";
+          probe.style.minHeight = "";
+          return [rows];
+        } catch (_unavailable2) {
+          try {
+            probe.textContent = "";
+            probe.style.minHeight = "";
+          } catch (_ignored) {
+            /* ignore */
+          }
+          return [1];
+        }
+      }
+      var children = new Array(length);
+      try {
+        probe.textContent = "";
+        var fragment = document.createDocumentFragment();
+        for (var childIndex = 0; childIndex < length; childIndex += 1) {
+          var child = document.createElement("div");
+          child.className = "wsr-editorMirrorLine";
+          if (child.style) child.style.minHeight = String(lineHeight) + "px";
+          child.textContent = lines[childIndex];
+          children[childIndex] = child;
+          fragment.appendChild(child);
+        }
+        probe.appendChild(fragment);
+        var measuredRows = new Array(length);
+        for (var readIndex = 0; readIndex < length; readIndex += 1) {
+          measuredRows[readIndex] = rowsFromHeight(measureHeight(children[readIndex]));
+        }
+        probe.textContent = "";
+        return measuredRows;
+      } catch (_unavailable3) {
+        try {
+          probe.textContent = "";
+        } catch (_ignored2) {
+          /* ignore */
+        }
+        return fallback();
+      }
+    }
+
+    function measureRowsIntoCache(layout, amount) {
+      var start = layout.measuredPrefix;
+      var lines = layout.lines;
+      var maxPrefix = Math.min(layout.maxPrefix, lines.length);
+      var end = Math.min(maxPrefix, start + Math.max(1, Math.floor(Number(amount) || 0)));
+      if (end <= start) return;
+      var measured = measureRowCounts(lines.slice(start, end), layout.width, layout.lineHeight);
+      var total = layout.prefix[start] > 0 ? layout.prefix[start] : 0;
+      layout.prefix.length = start + 1;
+      for (var index = start; index < end; index += 1) {
+        var count = measured[index - start] > 0 ? measured[index - start] : 1;
+        layout.rows[index] = count;
+        total += count;
+        layout.prefix[index + 1] = total;
+      }
+      layout.measuredPrefix = end;
+    }
+
+    function ensureWrapPrefix(throughIndex) {
+      var layout = wrapLayoutRef.current;
+      if (layout === null || layout === undefined) return null;
+      if (!layout.wrapOn) return layout;
+      var maxPrefix = Math.min(layout.maxPrefix, layout.lines.length);
+      var goal = Math.max(0, Math.min(Math.floor(Number(throughIndex) || 0), maxPrefix));
+      var guard = 0;
+      while (layout.measuredPrefix < goal && guard < 1000) {
+        measureRowsIntoCache(layout, Math.min(2500, goal - layout.measuredPrefix));
+        guard += 1;
+      }
+      return layout;
+    }
+
+    function ensureWrapViewport(layout, padding, scrollTop, viewport, overscan) {
+      if (layout === null || layout === undefined || !layout.wrapOn) return layout;
+      var lines = layout.lines;
+      var maxPrefix = Math.min(layout.maxPrefix, lines.length);
+      var lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+      var bottom = scrollTop + viewport + overscan;
+      var baseLines = Math.max(80, Math.ceil((viewport + overscan) / lineHeight) + 2);
+      var guard = 0;
+      while (
+        layout.measuredPrefix < maxPrefix &&
+        padding.top + layout.prefix[layout.measuredPrefix] * lineHeight <= bottom &&
+        guard < 1000
+      ) {
+        var start = layout.measuredPrefix;
+        var chunk = baseLines;
+        if (start > 0) {
+          var rowsBefore = layout.prefix[start] > 0 ? layout.prefix[start] : start;
+          var averageRows = Math.max(1, rowsBefore / start);
+          var currentBottom = padding.top + rowsBefore * lineHeight;
+          var deficit = Math.max(0, bottom - currentBottom);
+          chunk = Math.max(baseLines, Math.ceil(deficit / Math.max(1, lineHeight * averageRows)) + baseLines);
+        }
+        chunk = Math.min(2500, Math.max(1, Math.ceil(chunk)), Math.max(1, maxPrefix - start));
+        measureRowsIntoCache(layout, chunk);
+        guard += 1;
+      }
+      return layout;
+    }
+
+    function syncWrapLayout() {
+      var area = areaRef.current;
+      if (!editing || area === null || area === undefined) return wrapLayoutRef.current;
+      var padding = readAreaPadding();
+      var width =
+        typeof area.clientWidth === "number"
+          ? Math.max(0, area.clientWidth - padding.left - padding.right)
+          : 0;
+      var lineHeight = textareaLineHeight(area);
+      var cs = readAreaComputedStyle();
+      var styleKey = cs === null
+        ? ""
+        : [cs.fontFamily, cs.fontSize, cs.fontWeight, cs.fontStyle, cs.letterSpacing, cs.wordSpacing, cs.tabSize, cs.lineHeight].join("|");
+      var previous = wrapLayoutRef.current;
+      var structural =
+        previous === null ||
+        previous === undefined ||
+        previous.width !== width ||
+        previous.wrapOn !== wrapOn ||
+        previous.lineHeight !== lineHeight ||
+        previous.styleKey !== styleKey ||
+        !Array.isArray(previous.lines);
+      if (structural) {
+        var initialRows = wrapOn ? new Array(displayRows.length) : new Array(displayRows.length).fill(1);
+        wrapLayoutRef.current = {
+          width: width,
+          wrapOn: wrapOn,
+          lineHeight: lineHeight,
+          styleKey: styleKey,
+          lines: displayRows,
+          rows: initialRows,
+          prefix: wrapOn ? [0] : buildRowPrefix(initialRows),
+          measuredPrefix: wrapOn ? 0 : displayRows.length,
+          maxPrefix: Math.max(0, numberCount - 1),
+        };
+        return wrapLayoutRef.current;
+      }
+      if (previous.lines !== displayRows) {
+        if (!wrapOn) {
+          var flatRows = new Array(displayRows.length).fill(1);
+          previous.lines = displayRows;
+          previous.rows = flatRows;
+          previous.prefix = buildRowPrefix(flatRows);
+          previous.measuredPrefix = displayRows.length;
+        } else {
+          var oldLines = previous.lines;
+          var newLines = displayRows;
+          var start = 0;
+          var minLength = Math.min(oldLines.length, newLines.length);
+          while (start < minLength && oldLines[start] === newLines[start]) start += 1;
+          var oldEnd = oldLines.length;
+          var newEnd = newLines.length;
+          while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+            oldEnd -= 1;
+            newEnd -= 1;
+          }
+          if (start !== oldEnd || start !== newEnd) {
+            var changedCount = newEnd - start;
+            var oldMeasured = previous.measuredPrefix;
+            if (start >= oldMeasured) {
+              var rowsAfter = new Array(newLines.length);
+              var keep = Math.min(oldMeasured, oldLines.length);
+              for (var keepIndex = 0; keepIndex < keep; keepIndex += 1) rowsAfter[keepIndex] = previous.rows[keepIndex];
+              previous.rows = rowsAfter;
+              previous.lines = newLines;
+              if (previous.measuredPrefix > newLines.length) {
+                previous.measuredPrefix = newLines.length;
+                previous.prefix.length = previous.measuredPrefix + 1;
+              }
+            } else if (changedCount > 600) {
+              var keepPrefix = Math.min(start, oldMeasured);
+              var rowsKeep = new Array(newLines.length);
+              for (var beforeIndex = 0; beforeIndex < keepPrefix; beforeIndex += 1) rowsKeep[beforeIndex] = previous.rows[beforeIndex];
+              previous.rows = rowsKeep;
+              previous.prefix = previous.prefix.slice(0, keepPrefix + 1);
+              previous.measuredPrefix = keepPrefix;
+              previous.lines = newLines;
+            } else {
+              var afterOld = oldEnd < oldMeasured ? oldMeasured - oldEnd : 0;
+              var replacement = measureRowCounts(newLines.slice(start, newEnd), previous.width, previous.lineHeight);
+              var rowsChanged = new Array(newLines.length);
+              for (var keepBefore = 0; keepBefore < start; keepBefore += 1) rowsChanged[keepBefore] = previous.rows[keepBefore];
+              for (var replaceIndex = 0; replaceIndex < replacement.length; replaceIndex += 1) {
+                rowsChanged[start + replaceIndex] = replacement[replaceIndex];
+              }
+              for (var afterIndex = 0; afterIndex < afterOld; afterIndex += 1) {
+                rowsChanged[newEnd + afterIndex] = previous.rows[oldEnd + afterIndex];
+              }
+              var newMeasured = newEnd + afterOld;
+              var prefix = new Array(newMeasured + 1);
+              prefix[0] = 0;
+              var total = 0;
+              for (var prefixIndex = 0; prefixIndex < newMeasured; prefixIndex += 1) {
+                var count = rowsChanged[prefixIndex] > 0 ? rowsChanged[prefixIndex] : 1;
+                rowsChanged[prefixIndex] = count;
+                total += count;
+                prefix[prefixIndex + 1] = total;
+              }
+              previous.rows = rowsChanged;
+              previous.prefix = prefix;
+              previous.measuredPrefix = newMeasured;
+              previous.lines = newLines;
+            }
+          } else {
+            previous.lines = newLines;
+          }
+        }
+      }
+      previous.maxPrefix = Math.max(0, numberCount - 1);
+      return previous;
+    }
+    syncLayoutRef.current = syncWrapLayout;
+
+    function editorLineTop(lineNumber) {
+      var area = areaRef.current;
+      if (area === null || area === undefined) return null;
+      if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+      var index = Math.max(0, Math.floor(Number(lineNumber) || 1) - 1);
+      var layout = ensureWrapPrefix(index);
+      if (layout === null || layout === undefined) return null;
+      var padding = readAreaPadding();
+      var prefix = layout.prefix;
+      var lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+      var boundedIndex = Math.min(index, prefix.length - 1);
+      return padding.top + (prefix[boundedIndex] || 0) * lineHeight;
+    }
+
+    function paintEditorNumbers(force) {
+      var area = areaRef.current;
+      var gutter = gutterRef.current;
+      var layer = gutterLayerRef.current;
+      if (!editing || !editorReady) return;
+      if (area === null || area === undefined || gutter === null || gutter === undefined) return;
+      if (layer === null || layer === undefined) return;
+      if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return;
+      if (typeof area.getBoundingClientRect !== "function") return;
+      var layout = wrapLayoutRef.current;
+      if (layout === null || layout === undefined) return;
+      var padding = readAreaPadding();
+      var gutterLayout = gutterLayoutRef.current;
+      if (gutterPadRef.current !== null && gutterPadRef.current !== undefined) {
+        var height = typeof area.scrollHeight === "number" ? area.scrollHeight : 0;
+        gutterPadRef.current.style.height = String(Math.max(0, height)) + "px";
+      }
+      gutter.scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+      var count = numberCount;
+      if (count <= 0) {
+        if (gutterLayout.rangeKey !== "") {
+          while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
+          gutterLayout.rangeKey = "";
+        }
+        return;
+      }
+      var lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+      var scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+      var viewport = typeof area.clientHeight === "number" ? area.clientHeight : 0;
+      var overscan = 36;
+      ensureWrapViewport(layout, padding, scrollTop, viewport, overscan);
+      var prefix = layout.prefix;
+      function topOfRow(index) {
+        return padding.top + prefix[index] * lineHeight;
+      }
+      var maxPrefix = Math.min(layout.maxPrefix, layout.lines.length);
+      var searchHi = layout.measuredPrefix < maxPrefix ? Math.min(count, layout.measuredPrefix + 1) : count;
+      function upperBound(targetY) {
+        var lo = 0;
+        var hi = searchHi;
+        while (lo < hi) {
+          var mid = (lo + hi) >> 1;
+          if (topOfRow(mid) <= targetY) lo = mid + 1;
+          else hi = mid;
+        }
+        return lo;
+      }
+      var start = Math.max(0, upperBound(scrollTop - overscan) - 1);
+      var end = Math.min(count, upperBound(scrollTop + viewport + overscan));
+      var rangeKey = String(start) + ":" + String(end);
+      if (!force && gutterLayout.rangeKey === rangeKey) return;
+      gutterLayout.rangeKey = rangeKey;
+      var fragment = document.createDocumentFragment();
+      for (var index = start; index < end; index += 1) {
+        var span = document.createElement("span");
+        span.className = "wsr-editorLineNo";
+        span.setAttribute("data-line", String(index + 1));
+        span.textContent = String(index + 1);
+        span.style.top = String(topOfRow(index)) + "px";
+        fragment.appendChild(span);
+      }
+      while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
+      layer.appendChild(fragment);
+    }
+    paintRef.current = paintEditorNumbers;
+
+    function syncScroll() {
+      if (gutterRef.current !== null && areaRef.current !== null) {
+        gutterRef.current.scrollTop = areaRef.current.scrollTop;
+      }
+      if (typeof paintRef.current === "function") paintRef.current();
+    }
+
+    function scrollToLine(area, line) {
+      if (!area) return;
+      var top = editorLineTop(line);
+      if (top === null) return;
+      var lineHeight = textareaLineHeight(area);
+      area.scrollTop = Math.max(0, top - Math.max(0, (area.clientHeight - lineHeight) / 2));
+      syncScroll();
+    }
+
+    useLayoutEffect(function () {
+      if (!editing || !editorReady) return;
+      if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+      if (typeof paintRef.current === "function") paintRef.current(true);
+    }, [editing, editorReady, draft, wrapOn, numberCount]);
+
+    useEffect(function () {
+      if (!editing || !editorReady) return undefined;
+      var area = areaRef.current;
+      if (area === null || area === undefined) return undefined;
+      function refresh() {
+        if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+        if (typeof paintRef.current === "function") paintRef.current(true);
+      }
+      if (typeof ResizeObserver === "function") {
+        var observer = new ResizeObserver(refresh);
+        observer.observe(area);
+        return function () { observer.disconnect(); };
+      }
+      window.addEventListener("resize", refresh);
+      return function () { window.removeEventListener("resize", refresh); };
+    }, [editing, editorReady]);
+
+    useEffect(function () {
+      return function () {
+        var probe = probeRef.current;
+        if (probe !== null && probe !== undefined && probe.parentNode !== null && probe.parentNode !== undefined) {
+          try {
+            probe.parentNode.removeChild(probe);
+          } catch (_unavailable) {
+            /* already removed with the React subtree */
+          }
+        }
+        probeRef.current = null;
+      };
+    }, []);
+
+    return {
+      gutterRef: gutterRef,
+      gutterPadRef: gutterPadRef,
+      gutterLayerRef: gutterLayerRef,
+      gutterDigits: gutterDigits,
+      numberCount: numberCount,
+      draftLineCount: draftLineCount,
+      editorLineTop: editorLineTop,
+      scrollToLine: scrollToLine,
+      syncScroll: syncScroll,
+      refresh: function () {
+        if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+        if (typeof paintRef.current === "function") paintRef.current(true);
+      },
+    };
+  }
+
   function TextFileViewer(props) {
     var client = props.client;
     var workspaceId = props.workspaceId;
@@ -1837,6 +3354,8 @@
     var row = props.row;
     var prefs = props.prefs;
     var t = props.t;
+    var prefsRef = useRef(prefs);
+    prefsRef.current = prefs;
     var draftStoreRef = props.draftStoreRef;
     var saveHandlersRef = props.saveHandlersRef;
     var saveDraftByKey = props.saveDraftByKey;
@@ -1863,7 +3382,7 @@
     var mdFailedPair = useState(false);
     var mdFailed = mdFailedPair[0];
     var setMdFailed = mdFailedPair[1];
-    var mdModePair = useState(isMarkdown === true ? "preview" : "source");
+    var mdModePair = useState(isMarkdown === true && prefs.mdPreview !== false ? "preview" : "source");
     var mdMode = mdModePair[0];
     var setMdMode = mdModePair[1];
     var htmlModePair = useState("preview");
@@ -1991,6 +3510,13 @@
     var mdFindRef = useRef({ matches: [], api: false });
     var scannerRef = useRef(null);
     var lastEditorRevealRef = useRef(-1);
+    var editorLayout = useEditorLineLayout({
+      areaRef: editorRef,
+      editing: editing === true,
+      ready: editorReady === true,
+      draft: draft,
+      wrapOn: prefs.wrapLines !== false,
+    });
 
     var physical = useMemo(
       function () {
@@ -2000,6 +3526,7 @@
       [textState.status, textState.text, textState.lines],
     );
     var lineCount = physical.length;
+    var activeLineCount = editing === true ? editorLayout.draftLineCount : lineCount;
     var virtual = editing !== true && (lineCount > 1500 || (typeof textState.text === "string" && textState.text.length > 400000));
     var wrap = prefs.wrapLines !== false && virtual !== true;
     var showMarkdown = isMarkdown === true && editing !== true && mdMode === "preview" && mdFailed !== true;
@@ -2124,23 +3651,20 @@
     }
 
     function jumpToLine(line) {
-      var target = Math.max(1, Math.min(Math.max(1, lineCount), Math.floor(Number(line) || 1)));
+      var target = Math.max(1, Math.min(Math.max(1, activeLineCount), Math.floor(Number(line) || 1)));
       if (editing === true) {
         var area = editorRef.current;
         if (!area) return;
+        var rawStart = rawLineStartOffset(draftRef.current, target);
         var display = textareaDisplayText(draftRef.current);
-        var rows = display.split("\n");
-        var offset = 0;
-        for (var index = 0; index < target - 1 && index < rows.length; index += 1) {
-          offset += rows[index].length + 1;
-        }
+        var offset = Math.max(0, Math.min(textareaOffsetOf(draftRef.current, rawStart), display.length));
         try {
           if (typeof area.focus === "function") area.focus();
           if (typeof area.setSelectionRange === "function") area.setSelectionRange(offset, offset);
         } catch (_unavailable) {
           /* selection is best effort */
         }
-        scrollTextareaToLine(area, target);
+        editorLayout.scrollToLine(area, target);
         return;
       }
       if (showMarkdown === true) {
@@ -2263,7 +3787,7 @@
       if (!area) return;
       selectTextareaText(area, draftRef.current, currentMatch.at, currentMatch.at + currentMatch.len);
       var line = lineIndexForOffset(physicalLineStarts(draftRef.current), currentMatch.at) + 1;
-      scrollTextareaToLine(area, line);
+      editorLayout.scrollToLine(area, line);
     }, [findNavTick, findOpen, editing, findPatternError, activeIndex, currentMatch]);
 
     var jsonlVirtual = showJsonl === true && lineCount > JSONL_VIRTUAL_LINES;
@@ -2391,6 +3915,17 @@
       return function () { window.clearTimeout(timer); };
     }, [editing, editorReady, prefs.autoSave, draft, baselineText, conflict, saving, saveError]);
 
+    // Opening a text file honors the persisted auto-edit / markdown-preview
+    // preferences: plain text enters edit mode when autoEdit is on, markdown
+    // enters editing when mdPreview is off, and HTML/HTM stays preview-first.
+    var autoEditAttemptedRef = useRef(initialSnap !== undefined);
+    useEffect(function () {
+      if (autoEditAttemptedRef.current) return;
+      if (textState.status !== "ready" || textState.loadingMore === true) return;
+      autoEditAttemptedRef.current = true;
+      if (autoEditApplies(row.path, prefsRef.current)) void startEdit();
+    }, [textState.status, textState.loadingMore, row.path, row.key]);
+
     async function startEdit() {
       if (editing || textState.status !== "ready" || textState.loadingMore === true) return;
       setSaveError("");
@@ -2517,7 +4052,11 @@
     function replaceCurrent() {
       if (!canApplyReplace || !currentMatch) return;
       var source = draftRef.current;
-      var next = source.slice(0, currentMatch.at) + replaceValue + source.slice(currentMatch.at + currentMatch.len);
+      var matched = source.slice(currentMatch.at, currentMatch.at + currentMatch.len);
+      var replacement = findUseRegex === true
+        ? matched.replace(new RegExp(findQuery, findMatchCase === true ? "" : "i"), replaceValue)
+        : replaceValue;
+      var next = source.slice(0, currentMatch.at) + replacement + source.slice(currentMatch.at + currentMatch.len);
       setDraftValue(next);
     }
 
@@ -2541,8 +4080,16 @@
       setGoToError("");
     }
 
+    function toggleGoToLine() {
+      if (goToOpen === true) {
+        closeGoToLine();
+        return;
+      }
+      openGoToLine();
+    }
+
     function submitGoToLine() {
-      if (lineCount <= 0) {
+      if (activeLineCount <= 0) {
         closeGoToLine();
         return;
       }
@@ -2551,7 +4098,7 @@
         setGoToError("invalid");
         return;
       }
-      var line = Math.min(Math.max(1, parsed), lineCount);
+      var line = Math.min(Math.max(1, parsed), activeLineCount);
       jumpToLine(line);
       closeGoToLine();
     }
@@ -2624,16 +4171,38 @@
         saveError !== ""
           ? h("div", { className: "wsr-banner wsr-bannerError", role: "alert" }, tf(t, "file.saveFailed", { message: saveError }))
           : null,
-        h("textarea", {
-          id: "editor",
-          ref: editorRef,
-          className: "wsr-editorArea",
-          value: draft,
-          spellCheck: false,
-          wrap: prefs.wrapLines !== false ? "soft" : "off",
-          "aria-label": row.path,
-          onChange: changeDraft,
-        }),
+        h(
+          "div",
+          { className: "wsr-editorBody" },
+          h(
+            "div",
+            {
+              className: "wsr-editorGutter",
+              ref: editorLayout.gutterRef,
+              "aria-hidden": "true",
+              style: { "--wsr-line-digits": editorLayout.gutterDigits },
+            },
+            h("div", { className: "wsr-editorGutterPad", ref: editorLayout.gutterPadRef }),
+            h("div", { className: "wsr-editorGutterLayer", ref: editorLayout.gutterLayerRef }),
+          ),
+          h("textarea", {
+            id: "editor",
+            ref: editorRef,
+            className: "wsr-editorArea",
+            value: draft,
+            spellCheck: false,
+            wrap: prefs.wrapLines !== false ? "soft" : "off",
+            "aria-label": row.path,
+            onChange: changeDraft,
+            onScroll: function () { editorLayout.syncScroll(); },
+            onKeyDown: function (event) {
+              if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
+                event.preventDefault();
+                if (editing === true && editorReady === true) void saveLocal({ keepEditing: true });
+              }
+            },
+          }),
+        ),
       );
     } else if (textState.status === "error") {
       body = h("div", { className: "wsr-empty", id: "preview" }, tf(t, "file.readFailed", { message: textState.error }));
@@ -2836,7 +4405,7 @@
             setGoToValue(value);
             if (goToError !== "") setGoToError("");
           },
-          lineCount: Math.max(1, lineCount),
+          lineCount: Math.max(1, activeLineCount),
           error: goToError,
           focusTick: goToFocusTick,
           onSubmit: submitGoToLine,
@@ -2889,7 +4458,7 @@
                     size: "sm",
                     "aria-label": t("file.goToLine.inputLabel"),
                     "data-pressed": goToOpen === true ? "true" : undefined,
-                    onClick: openGoToLine,
+                    onClick: toggleGoToLine,
                   },
                   "#",
                 ),
@@ -3033,6 +4602,8 @@
     var t = props.t;
     var setStatus = props.setStatus;
     var embedded = props.embedded === true;
+    var focusPath = typeof props.focusPath === "string" ? props.focusPath : "";
+    var focusSeq = typeof props.focusSeq === "number" ? props.focusSeq : 0;
 
     var status = git.status;
     var entries = status && Array.isArray(status.entries) ? status.entries : [];
@@ -3061,6 +4632,13 @@
       if (entries.length > 0) setSelectedPath(entries[0].path);
       else setSelectedPath(null);
     }, [status, entries.length, selectedPath]);
+
+    useEffect(function () {
+      if (focusPath === "" || focusSeq <= 0) return;
+      if (entries.some(function (entry) { return entry.path === focusPath; })) {
+        setSelectedPath(focusPath);
+      }
+    }, [focusPath, focusSeq, entries.length]);
 
     useEffect(function () {
       if (selectedPath === null || typeof sessionId !== "string" || sessionId === "") {
@@ -3559,11 +5137,224 @@
     var expandedPair = useState({});
     var expanded = expandedPair[0];
     var setExpanded = expandedPair[1];
+    var collapsedPair = useState({});
+    var collapsed = collapsedPair[0];
+    var setCollapsed = collapsedPair[1];
     var replaceOpenPair = useState(false);
     var replaceOpen = replaceOpenPair[0];
     var setReplaceOpen = replaceOpenPair[1];
+    var selectedPair = useState([]);
+    var selected = selectedPair[0];
+    var setSelected = selectedPair[1];
+    var anchorRef = useRef(null);
+    var menuPair = useState(null);
+    var menu = menuPair[0];
+    var setMenu = menuPair[1];
+    var visibleCountPair = useState(SEARCH_BATCH);
+    var visibleCount = visibleCountPair[0];
+    var setVisibleCount = visibleCountPair[1];
+    var selectedSet = {};
+    for (var selectedIndex = 0; selectedIndex < selected.length; selectedIndex += 1) {
+      selectedSet[selected[selectedIndex]] = true;
+    }
 
-    if (search.state === "idle") return null;
+    var matches = Array.isArray(search.matches) ? search.matches : [];
+    var groups = Array.isArray(search.groups) ? search.groups : [];
+
+    // Flatten the current result shape into renderable row descriptors so a
+    // very large result set mounts in batches instead of one giant paint.
+    var rowList = [];
+    if (search.state !== "error") {
+      if (search.mode === "name") {
+        for (var matchIndex = 0; matchIndex < matches.length; matchIndex += 1) {
+          rowList.push({ kind: "name", key: "name:" + matches[matchIndex].path, match: matches[matchIndex] });
+        }
+      } else {
+        for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+          var group = groups[groupIndex];
+          rowList.push({ kind: "group", key: "group:" + group.path, group: group });
+          if (collapsed[group.path] === true) continue;
+          var items = Array.isArray(group.items) ? group.items : [];
+          var showAll = expanded[group.path] === true;
+          var shownItems = showAll ? items : items.slice(0, CONTENT_HUNKS_PER_FILE);
+          for (var itemIndex = 0; itemIndex < shownItems.length; itemIndex += 1) {
+            rowList.push({
+              kind: "hit",
+              key: "hit:" + group.path + ":" + String(itemIndex),
+              group: group,
+              item: shownItems[itemIndex],
+              line: typeof shownItems[itemIndex].line === "number" && shownItems[itemIndex].line > 0 ? shownItems[itemIndex].line : 1,
+            });
+          }
+          if (items.length > CONTENT_HUNKS_PER_FILE) {
+            rowList.push({
+              kind: "more",
+              key: "more:" + group.path,
+              group: group,
+              hiddenCount: items.length - shownItems.length,
+              showAll: showAll,
+            });
+          }
+        }
+      }
+    }
+    var selectablePaths = [];
+    for (var rowScan = 0; rowScan < rowList.length; rowScan += 1) {
+      var scan = rowList[rowScan];
+      if (scan.kind !== "name" && scan.kind !== "group" && scan.kind !== "hit") continue;
+      var scanPath = scan.kind === "name" ? scan.match.path : scan.group.path;
+      if (typeof scanPath === "string" && scanPath !== "" && selectablePaths.indexOf(scanPath) === -1) {
+        selectablePaths.push(scanPath);
+      }
+    }
+    var totalRows = rowList.length;
+    var visibleRows = rowList.slice(0, Math.max(SEARCH_BATCH, visibleCount));
+
+    useEffect(function () {
+      setVisibleCount(SEARCH_BATCH);
+      setSelected([]);
+      anchorRef.current = null;
+      setMenu(null);
+    }, [search.query, search.mode]);
+
+    useEffect(function () {
+      if (visibleCount >= totalRows) return undefined;
+      var timer = window.setTimeout(function () {
+        setVisibleCount(function (count) { return Math.min(count + SEARCH_BATCH, totalRows); });
+      }, 0);
+      return function () { window.clearTimeout(timer); };
+    }, [visibleCount, totalRows]);
+
+    function toggleSelected(path) {
+      setSelected(function (prev) {
+        var list = Array.isArray(prev) ? prev.slice() : [];
+        var at = list.indexOf(path);
+        if (at === -1) list.push(path);
+        else list.splice(at, 1);
+        return list;
+      });
+    }
+
+    function selectRange(path) {
+      var list = selectablePaths.slice();
+      var anchor = anchorRef.current;
+      var to = list.indexOf(path);
+      if (to === -1) return;
+      var from = anchor === null ? -1 : list.indexOf(anchor);
+      if (from === -1) {
+        anchorRef.current = path;
+        setSelected([path]);
+        return;
+      }
+      var low = Math.min(from, to);
+      var high = Math.max(from, to);
+      setSelected(list.slice(low, high + 1));
+    }
+
+    function status(text, ok) {
+      if (typeof props.onStatus === "function") props.onStatus({ text: text, tone: ok === true ? "" : "error" });
+    }
+
+    function copyValue(value) {
+      void copiedText(value).then(function (ok) {
+        status(ok ? t("file.copied") : t("file.copyFailed"), ok);
+      });
+    }
+
+    function openMenuFor(event, info) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      if (info.path !== "" && selectedSet[info.path] !== true) {
+        anchorRef.current = info.path;
+        setSelected([info.path]);
+      }
+      setMenu({
+        x: event && typeof event.clientX === "number" && event.clientX > 0 ? event.clientX : 80,
+        y: event && typeof event.clientY === "number" && event.clientY > 0 ? event.clientY : 80,
+        path: info.path,
+        line: typeof info.line === "number" && info.line > 0 ? info.line : 1,
+        isDir: info.isDir === true,
+      });
+    }
+
+    function onMenuSelect(id) {
+      var active = menu;
+      setMenu(null);
+      if (active === null) return;
+      if (id === "clear-selection") {
+        setSelected([]);
+        return;
+      }
+      if (id === "batch-copy-path") {
+        copyValue(selected.join("\n"));
+        return;
+      }
+      if (id === "batch-copy-name") {
+        copyValue(selected.map(function (path) { return Api.baseName(path); }).join("\n"));
+        return;
+      }
+      if (id === "open") {
+        if (active.isDir === true) props.onRevealDir(active.path);
+        else props.onOpenFile(active.path, active.line, false);
+        return;
+      }
+      if (id === "open-new") {
+        props.onOpenFile(active.path, active.line, true);
+        return;
+      }
+      if (id === "copy-path") {
+        copyValue(active.path);
+        return;
+      }
+      if (id === "copy-name") {
+        copyValue(Api.baseName(active.path));
+      }
+    }
+
+    function menuItemsFor(active) {
+      if (active === null) return [];
+      var batch = selected.length >= 2 && selectedSet[active.path] === true;
+      if (batch) {
+        return [
+          { id: "batch-copy-path", label: tf(t, "search.copyPathMany", { count: String(selected.length) }) },
+          { id: "batch-copy-name", label: tf(t, "search.copyNameMany", { count: String(selected.length) }) },
+          { id: "batch-sep", separator: true },
+          { id: "clear-selection", label: t("search.clearSelection") },
+        ];
+      }
+      var items = [];
+      if (active.isDir === true) {
+        items.push({ id: "open", label: t("search.openDir") });
+      } else {
+        items.push({ id: "open", label: t("search.open") });
+        items.push({ id: "open-new", label: t("search.openNewTab") });
+      }
+      items.push({ id: "sep", separator: true });
+      items.push({ id: "copy-path", label: t("search.copyPath") });
+      items.push({ id: "copy-name", label: t("search.copyName") });
+      return items;
+    }
+
+    function replaceReasonText(reason) {
+      if (reason === "dirty") return t("search.skip.dirty");
+      if (reason === "binary") return t("search.skip.binary");
+      if (reason === "unmatched") return t("search.skip.unmatched");
+      if (reason === "" || reason === null || reason === undefined) return t("search.skip.unknown");
+      return String(reason);
+    }
+
+    if (search.state === "idle") {
+      return menu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: menu.x,
+            y: menu.y,
+            items: menuItemsFor(menu),
+            onClose: function () { setMenu(null); },
+            onSelect: onMenuSelect,
+          })
+        : null;
+    }
 
     var summary;
     if (search.state === "loading" || search.running === true) {
@@ -3573,119 +5364,195 @@
     } else if (search.mode === "content") {
       summary = tf(t, "search.hits", { count: String(search.totalHits || 0) });
     } else {
-      summary = tf(t, "search.count", { count: String((search.matches || []).length) });
+      summary = tf(t, "search.count", { count: String(matches.length) });
     }
 
-    var matches = Array.isArray(search.matches) ? search.matches : [];
-    var groups = Array.isArray(search.groups) ? search.groups : [];
-    var list;
+    var blocks = [];
+    if (search.state !== "error" && search.mode !== "name") {
+      for (var visibleIndex = 0; visibleIndex < visibleRows.length; visibleIndex += 1) {
+        var row = visibleRows[visibleIndex];
+        if (row.kind === "group") {
+          blocks.push({ kind: "group", path: row.group.path, group: row.group, rows: [] });
+        } else if (row.kind === "hit" || row.kind === "more") {
+          var lastBlock = blocks.length > 0 ? blocks[blocks.length - 1] : null;
+          if (lastBlock !== null && lastBlock.kind === "group" && lastBlock.path === row.group.path) {
+            lastBlock.rows.push(row);
+          }
+        }
+      }
+    }
+
+    var list = null;
     if (search.state === "error") {
       list = h("div", { className: "wsr-empty" }, summary);
     } else if (search.mode === "name") {
       if (matches.length === 0) {
-        list = search.running === true
-          ? h("div", { className: "wsr-empty" }, t("search.working"))
-          : h("div", { className: "wsr-empty" }, t("search.empty"));
+        list = h(
+          "div",
+          { className: "wsr-empty" },
+          search.running === true ? t("search.working") : t("search.empty"),
+        );
       } else {
         list = h(
           "div",
           { className: "wsr-searchList" },
-          matches.map(function (match) {
+          visibleRows.map(function (row) {
+            var match = row.match;
             var isDir = match.type === "directory";
+            var fileName = Api.baseName(match.path);
+            var parent = Api.parentPathOf(match.path);
             return h(
               "button",
               {
-                key: match.path,
+                key: row.key,
                 type: "button",
                 className: "wsr-searchRow",
                 title: match.path,
-                onClick: function () {
+                "data-selected": selectedSet[match.path] === true ? "true" : undefined,
+                onClick: function (event) {
+                  if (event && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    anchorRef.current = match.path;
+                    toggleSelected(match.path);
+                    return;
+                  }
+                  if (event && event.shiftKey) {
+                    event.preventDefault();
+                    selectRange(match.path);
+                    return;
+                  }
+                  anchorRef.current = match.path;
+                  if (selected.length > 0) setSelected([]);
                   if (isDir === true) props.onRevealDir(match.path);
-                  else props.onOpenFile(match.path);
+                  else props.onOpenFile(match.path, 1, false);
+                },
+                onContextMenu: function (event) {
+                  openMenuFor(event, { path: match.path, isDir: isDir === true, line: 1 });
                 },
               },
               h(Icon, { name: isDir ? "folder" : "file", size: 12 }),
-              h("span", { className: "wsr-searchPath" }, match.path),
+              h(
+                "span",
+                { className: "wsr-searchName" },
+                highlightNameText(fileName, search.query, search.matchCase === true, search.useRegex === true),
+              ),
+              parent !== "" ? h("span", { className: "wsr-searchPath" }, parent) : null,
             );
           }),
         );
       }
     } else if (groups.length === 0) {
-      list = search.running === true
-        ? h("div", { className: "wsr-empty" }, t("search.working"))
-        : h("div", { className: "wsr-empty" }, t("search.empty"));
+      list = h(
+        "div",
+        { className: "wsr-empty" },
+        search.running === true ? t("search.working") : t("search.emptyContent"),
+      );
     } else {
       list = h(
         "div",
         { className: "wsr-searchList" },
-        groups.map(function (group) {
-          var items = Array.isArray(group.items) ? group.items : [];
-          var showAll = expanded[group.path] === true;
-          var visible = showAll ? items : items.slice(0, 50);
-          var hiddenCount = items.length - visible.length;
-          var fileName = Api.baseName(group.path);
+        blocks.map(function (block) {
+          var group = block.group;
+          var isCollapsed = collapsed[group.path] === true;
+          var firstLine = Array.isArray(group.items) && group.items.length > 0 && typeof group.items[0].line === "number" && group.items[0].line > 0
+            ? group.items[0].line
+            : 1;
           return h(
             "div",
-            { key: group.path, className: "wsr-hitGroup" },
+            { key: "group:" + group.path, className: "wsr-hitGroup" },
             h(
               "button",
               {
                 type: "button",
                 className: "wsr-hitGroupHead",
                 title: group.path,
-                onClick: function () { props.onOpenFile(group.path, items.length > 0 ? items[0].line : 1); },
+                "aria-expanded": isCollapsed === true ? "false" : "true",
+                "data-selected": selectedSet[group.path] === true ? "true" : undefined,
+                onClick: function (event) {
+                  if (event && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    anchorRef.current = group.path;
+                    toggleSelected(group.path);
+                    return;
+                  }
+                  if (event && event.shiftKey) {
+                    event.preventDefault();
+                    selectRange(group.path);
+                    return;
+                  }
+                  anchorRef.current = group.path;
+                  if (selected.length > 0) setSelected([]);
+                  setCollapsed(function (prev) {
+                    var next = Object.assign({}, prev);
+                    if (next[group.path] === true) delete next[group.path];
+                    else next[group.path] = true;
+                    return next;
+                  });
+                },
+                onContextMenu: function (event) {
+                  openMenuFor(event, { path: group.path, isDir: false, line: firstLine });
+                },
               },
-              h("span", { className: "wsr-hitGroupPath" }, fileName),
+              h(Icon, { name: isCollapsed === true ? "chevronRight" : "chevronDown", size: 11 }),
+              h("span", { className: "wsr-hitGroupPath" }, Api.baseName(group.path)),
               h("span", { className: "wsr-hitGroupDir" }, Api.parentPathOf(group.path)),
               h("span", { className: "wsr-hitCount" }, String(group.hits)),
             ),
-            visible.map(function (item, index) {
-              return h(
-                "button",
-                {
-                  key: String(item.line) + "-" + String(index),
-                  type: "button",
-                  className: "wsr-hitRow",
-                  title: t("search.hitAt", { line: item.line }),
-                  onClick: function () { props.onOpenFile(group.path, item.line); },
-                },
-                h("span", { className: "wsr-hitLine" }, String(item.line)),
-                h("span", { className: "wsr-hitText" }, highlightSegments(item.text || "", item.ranges || [])),
-              );
-            }),
-            hiddenCount > 0
-              ? h(
+            block.rows.map(function (row) {
+              if (row.kind === "more") {
+                return h(
                   "button",
                   {
+                    key: row.key,
                     type: "button",
                     className: "wsr-hitMore",
                     onClick: function () {
                       setExpanded(function (prev) {
                         var next = Object.assign({}, prev);
-                        next[group.path] = true;
+                        if (next[group.path] === true) delete next[group.path];
+                        else next[group.path] = true;
                         return next;
                       });
                     },
                   },
-                  tf(t, "search.moreHits", { count: String(hiddenCount) }),
-                )
-              : showAll && items.length > 50
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "wsr-hitMore",
-                      onClick: function () {
-                        setExpanded(function (prev) {
-                          var next = Object.assign({}, prev);
-                          delete next[group.path];
-                          return next;
-                        });
-                      },
-                    },
-                    t("search.fewerHits"),
-                  )
-                : null,
+                  row.showAll === true && row.hiddenCount === 0
+                    ? t("search.fewerHits")
+                    : tf(t, "search.moreHits", { count: String(Math.max(0, row.hiddenCount)) }),
+                );
+              }
+              var item = row.item;
+              return h(
+                "button",
+                {
+                  key: row.key,
+                  type: "button",
+                  className: "wsr-hitRow",
+                  title: tf(t, "search.hitAt", { line: String(item.line) }),
+                  "data-selected": selectedSet[group.path] === true ? "true" : undefined,
+                  onClick: function (event) {
+                    if (event && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      anchorRef.current = group.path;
+                      toggleSelected(group.path);
+                      return;
+                    }
+                    if (event && event.shiftKey) {
+                      event.preventDefault();
+                      selectRange(group.path);
+                      return;
+                    }
+                    anchorRef.current = group.path;
+                    if (selected.length > 0) setSelected([]);
+                    props.onOpenFile(group.path, row.line, false);
+                  },
+                  onContextMenu: function (event) {
+                    openMenuFor(event, { path: group.path, isDir: false, line: row.line });
+                  },
+                },
+                h("span", { className: "wsr-hitLine" }, String(item.line)),
+                h("span", { className: "wsr-hitText" }, highlightSegments(item.text || "", item.ranges || [])),
+              );
+            }),
           );
         }),
       );
@@ -3706,6 +5573,7 @@
               size: "sm",
               "aria-label": t("search.replaceToggle"),
               title: t("search.replaceToggle"),
+              "data-pressed": replaceOpen === true ? "true" : undefined,
               onClick: function () { setReplaceOpen(function (value) { return !value; }); },
             },
             h(Icon, { name: "edit", size: 12 }),
@@ -3722,6 +5590,16 @@
                   placeholder: t("search.replacePlaceholder"),
                   "aria-label": t("search.replacePlaceholder"),
                   onChange: function (event) { props.onReplaceValueChange(event.target.value); },
+                  onKeyDown: function (event) {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (props.replaceBusy !== true && (search.groups || []).length > 0) props.onAskReplace();
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setReplaceOpen(false);
+                    }
+                  },
                 }),
                 h(
                   Button,
@@ -3772,7 +5650,7 @@
                         "div",
                         { key: "skip-" + String(index), className: "wsr-replaceReportRow" },
                         h("span", { className: "wsr-replaceReportPath", title: item.path }, item.path),
-                        h("span", { className: "wsr-replaceReportReason" }, item.reason || ""),
+                        h("span", { className: "wsr-replaceReportReason" }, replaceReasonText(item.reason)),
                       );
                     }),
                   )
@@ -3797,23 +5675,81 @@
       );
     }
 
+    var progressRow = null;
+    if (search.state !== "error" && (search.running === true || visibleRows.length < totalRows)) {
+      progressRow = h(
+        "div",
+        { className: "wsr-searchProgress", role: "status" },
+        search.running === true
+          ? tf(t, "search.streaming", {
+              count: String(search.mode === "content" ? search.totalHits || 0 : matches.length),
+            })
+          : tf(t, "search.progress", { shown: String(visibleRows.length), total: String(totalRows) }),
+      );
+    }
+
+    var menuNode = menu !== null
+      ? h(ContextMenu, {
+          open: true,
+          x: menu.x,
+          y: menu.y,
+          items: menuItemsFor(menu),
+          onClose: function () { setMenu(null); },
+          onSelect: onMenuSelect,
+        })
+      : null;
+
     return h(
-      "div",
-      { className: "wsr-searchPanel" },
+      React.Fragment,
+      null,
       h(
         "div",
-        { className: "wsr-searchSummary" },
-        h("span", { className: "wsr-searchSummaryText" + (search.state === "error" ? " wsr-errorText" : "") }, summary),
-        search.partial === true ? h("span", { className: "wsr-searchWarn" }, t("search.partial")) : null,
+        {
+          className: "wsr-searchPanel",
+          tabIndex: -1,
+          onKeyDown: function (event) {
+            var target = event.target;
+            if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+            if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "a") {
+              if (selectablePaths.length === 0) return;
+              event.preventDefault();
+              setSelected(selectablePaths.slice());
+              return;
+            }
+            if (event.key === "Escape") {
+              if (menu !== null) {
+                event.preventDefault();
+                setMenu(null);
+                return;
+              }
+              if (selected.length > 0) {
+                event.preventDefault();
+                setSelected([]);
+              }
+            }
+          },
+        },
         h(
-          Button,
-          { variant: "ghost", size: "sm", onClick: props.onClear, "aria-label": t("search.clear") },
-          h(Icon, { name: "close", size: 12 }),
-          t("search.clear"),
+          "div",
+          { className: "wsr-searchSummary" },
+          h("span", { className: "wsr-searchSummaryText" + (search.state === "error" ? " wsr-errorText" : "") }, summary),
+          search.truncated === true
+            ? h("span", { className: "wsr-searchWarn" }, t("search.truncated"))
+            : search.partial === true
+              ? h("span", { className: "wsr-searchWarn" }, t("search.partial"))
+              : null,
+          h(
+            Button,
+            { variant: "ghost", size: "sm", onClick: props.onClear, "aria-label": t("search.clear") },
+            h(Icon, { name: "close", size: 12 }),
+            t("search.clear"),
+          ),
         ),
+        replaceRow,
+        list,
+        progressRow,
       ),
-      replaceRow,
-      list,
+      menuNode,
     );
   }
 
@@ -3841,27 +5777,29 @@
     var onFilesChanged = props.onFilesChanged;
     var activeFilePath = props.activeFilePath;
     var commitPrefs = props.commitPrefs;
+    var search = props.search;
+    var setSearch = props.setSearch;
 
-    var queryPair = useState("");
+    var queryPair = useState(function () { return search !== null && search !== undefined && typeof search.query === "string" ? search.query : ""; });
     var query = queryPair[0];
     var setQuery = queryPair[1];
-    var searchPair = useState({
-      query: "",
-      mode: "name",
-      state: "idle",
-      error: "",
-      matches: [],
-      groups: [],
-      totalHits: 0,
-      partial: false,
-      truncated: false,
-      running: false,
-    });
-    var search = searchPair[0];
-    var setSearch = searchPair[1];
     var searchSeqRef = useRef(0);
     var searchAbortRef = useRef(null);
     var searchFlushRef = useRef(null);
+    var debounceRef = useRef(null);
+    var searchInputRef = useRef(null);
+    var focusSearchTickPair = useState(0);
+    var focusSearchTick = focusSearchTickPair[0];
+    var setFocusSearchTick = focusSearchTickPair[1];
+    var treeBoxRef = useRef(null);
+    var rowNodesRef = useRef(new Map());
+    var revealSeqRef = useRef(0);
+    var revealTargetPair = useState(null);
+    var revealTarget = revealTargetPair[0];
+    var setRevealTarget = revealTargetPair[1];
+    var revealedPathPair = useState(null);
+    var revealedPath = revealedPathPair[0];
+    var setRevealedPath = revealedPathPair[1];
     var replaceOpenRef = useRef(false);
     var replaceValuePair = useState("");
     var replaceValue = replaceValuePair[0];
@@ -3892,6 +5830,40 @@
     var presetPromptPair = useState(null);
     var presetPrompt = presetPromptPair[0];
     var setPresetPrompt = presetPromptPair[1];
+    var vcsTools = State.useSource(vcsToolsSource, function (value) { return value; });
+    var moreMenuPair = useState(null);
+    var moreMenu = moreMenuPair[0];
+    var setMoreMenu = moreMenuPair[1];
+    var treeMenuPair = useState(null);
+    var treeMenu = treeMenuPair[0];
+    var setTreeMenu = treeMenuPair[1];
+    var treeMenuVcsPair = useState(null);
+    var treeMenuVcs = treeMenuVcsPair[0];
+    var setTreeMenuVcs = treeMenuVcsPair[1];
+    var treeAppsPair = useState(null);
+    var treeApps = treeAppsPair[0];
+    var setTreeApps = treeAppsPair[1];
+    var treeAppsCacheRef = useRef(new Map());
+    var menuProbeRef = useRef(0);
+    var selectedPathsPair = useState([]);
+    var selectedPaths = selectedPathsPair[0];
+    var setSelectedPaths = selectedPathsPair[1];
+    var anchorPathRef = useRef(null);
+    var targetDirPair = useState("");
+    var targetDir = targetDirPair[0];
+    var setTargetDir = targetDirPair[1];
+    var createPromptPair = useState(null);
+    var createPrompt = createPromptPair[0];
+    var setCreatePrompt = createPromptPair[1];
+    var renamePromptPair = useState(null);
+    var renamePrompt = renamePromptPair[0];
+    var setRenamePrompt = renamePromptPair[1];
+    var removeConfirmPair = useState(null);
+    var removeConfirm = removeConfirmPair[0];
+    var setRemoveConfirm = removeConfirmPair[1];
+    var removeBusyPair = useState(false);
+    var removeBusy = removeBusyPair[0];
+    var setRemoveBusy = removeBusyPair[1];
 
     var prefsRef = useRef(prefs);
     prefsRef.current = prefs;
@@ -3899,6 +5871,41 @@
     tabsRef.current = tabs;
     var levelsRef = useRef(levels);
     levelsRef.current = levels;
+
+    function autoKeyFor(rawQuery, searchPrefs) {
+      var value = searchPrefs || {};
+      return [
+        String(rawQuery === undefined || rawQuery === null ? "" : rawQuery),
+        value.mode === "content" ? "content" : "name",
+        value.include || "",
+        value.exclude || "",
+        value.caseSensitive === true ? "1" : "0",
+        value.wholeWord === true ? "1" : "0",
+        value.regex === true ? "1" : "0",
+        value.includeHidden === true ? "1" : "0",
+        value.respectGitignore !== false ? "1" : "0",
+        value.excludeVcsDirs !== false ? "1" : "0",
+        value.excludeNodeModules !== false ? "1" : "0",
+        value.excludeBinary !== false ? "1" : "0",
+        value.noFollowSymlinks !== false ? "1" : "0",
+        value.respectDotIgnore !== false ? "1" : "0",
+      ].join("\u0001");
+    }
+
+    function clearDebounce() {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    }
+
+    var initialAutoKey = search.state === "done" || search.state === "error"
+      ? autoKeyFor(query, prefsRef.current.search)
+      : query.trim() === ""
+        ? autoKeyFor(query, prefsRef.current.search)
+        : "";
+    var lastTriggeredKeyRef = useRef(initialAutoKey);
+    var autoKey = autoKeyFor(query, prefs.search);
 
     function abortSearch() {
       if (searchAbortRef.current !== null) {
@@ -3912,7 +5919,35 @@
     }
 
     useEffect(function () {
+      void loadVcsTools(client);
+    }, [client]);
+
+    useEffect(function () {
+      if (treeMenu === null || treeMenu.isDir === true || typeof treeMenu.path !== "string" || treeMenu.path === "") {
+        setTreeApps(null);
+        return undefined;
+      }
+      var targetPath = treeMenu.path;
+      var cached = treeAppsCacheRef.current.get(targetPath);
+      if (cached !== undefined) {
+        setTreeApps({ path: targetPath, apps: cached });
+        return undefined;
+      }
+      var alive = true;
+      setTreeApps({ path: targetPath, apps: [] });
+      var absolute = absolutePathOf(workspace, targetPath);
+      void requestShellListApplications(absolute).then(function (result) {
+        if (!alive) return;
+        var apps = result && result.ok === true && Array.isArray(result.applications) ? result.applications : [];
+        treeAppsCacheRef.current.set(targetPath, apps);
+        setTreeApps({ path: targetPath, apps: apps });
+      });
+      return function () { alive = false; };
+    }, [treeMenu, workspace]);
+
+    useEffect(function () {
       return function () {
+        clearDebounce();
         abortSearch();
         if (replaceAbortRef.current !== null) {
           try { replaceAbortRef.current.abort(); } catch (_ignored) { /* already aborted */ }
@@ -3923,6 +5958,7 @@
 
     function idleSearch() {
       return {
+        version: 1,
         query: "",
         mode: prefsRef.current.search.mode === "content" ? "content" : "name",
         state: "idle",
@@ -3933,12 +5969,16 @@
         partial: false,
         truncated: false,
         running: false,
+        matchCase: false,
+        useRegex: false,
       };
     }
 
     function clearSearch() {
+      clearDebounce();
       abortSearch();
       searchSeqRef.current += 1;
+      lastTriggeredKeyRef.current = autoKeyFor("", prefsRef.current.search);
       setQuery("");
       setSearch(idleSearch());
     }
@@ -3980,6 +6020,7 @@
         dotIgnore: prefsNow.respectDotIgnore !== false ? "1" : "0",
       };
       var nextState = {
+        version: 1,
         query: trimmed,
         mode: mode,
         state: "loading",
@@ -3990,6 +6031,8 @@
         partial: false,
         truncated: false,
         running: true,
+        matchCase: prefsNow.caseSensitive === true,
+        useRegex: prefsNow.regex === true,
       };
       setSearch(nextState);
 
@@ -4042,7 +6085,7 @@
           if (nameFailure !== "") {
             setSearch(function (prev) {
               if (prev.query !== trimmed || prev.mode !== "name") return prev;
-              return { query: trimmed, mode: "name", state: "error", error: nameFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+              return { version: 1, query: trimmed, mode: "name", state: "error", error: nameFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
             });
             return;
           }
@@ -4061,7 +6104,7 @@
           if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
           setSearch(function (prev) {
             if (prev.query !== trimmed || prev.mode !== "name") return prev;
-            return { query: trimmed, mode: "name", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+            return { version: 1, query: trimmed, mode: "name", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
           });
         }
         return;
@@ -4132,7 +6175,7 @@
         if (contentFailure !== "") {
           setSearch(function (prev) {
             if (prev.query !== trimmed || prev.mode !== "content") return prev;
-            return { query: trimmed, mode: "content", state: "error", error: contentFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+            return { version: 1, query: trimmed, mode: "content", state: "error", error: contentFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
           });
           return;
         }
@@ -4145,7 +6188,7 @@
             totalHits: totalHits,
             matches: groupList.map(function (item) { return { path: item.path, type: "file" }; }),
             state: "done",
-            partial: contentPartial === true,
+            partial: contentPartial === true || contentTruncated === true,
             truncated: contentTruncated === true,
             running: false,
             error: "",
@@ -4155,21 +6198,103 @@
         if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
         setSearch(function (prev) {
           if (prev.query !== trimmed || prev.mode !== "content") return prev;
-          return { query: trimmed, mode: "content", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+          return { version: 1, query: trimmed, mode: "content", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
         });
       }
     }
 
-    function changeQuery(next) {
-      setQuery(next);
-      if (next.trim() === "" && search.state !== "idle") clearSearch();
+    function runNow(rawQuery, modeOverride, prefsOverride) {
+      var raw = rawQuery === undefined ? query : rawQuery;
+      var prefsNow = prefsOverride || prefsRef.current.search;
+      var mode = modeOverride === "content" || modeOverride === "name" ? modeOverride : prefsNow.mode;
+      clearDebounce();
+      lastTriggeredKeyRef.current = autoKeyFor(raw, prefsNow);
+      if (String(raw || "").trim() === "") {
+        clearSearch();
+        return;
+      }
+      void runSearch(raw, mode, prefsNow);
     }
 
+    function changeQuery(next) {
+      setQuery(next);
+      if (next.trim() === "") {
+        if (search.query !== "" || search.state !== "idle") clearSearch();
+      }
+    }
+
+    // Typing and filter/preference changes auto-run after 250ms; Enter, the
+    // search button, mode switch, preset apply and shortcut prefill run at once.
+    useEffect(function () {
+      clearDebounce();
+      if (autoKey === lastTriggeredKeyRef.current) return undefined;
+      var term = query.trim();
+      if (term === "") {
+        if (search.query !== "" || search.state !== "idle") clearSearch();
+        else lastTriggeredKeyRef.current = autoKey;
+        return undefined;
+      }
+      var timer = window.setTimeout(function () {
+        debounceRef.current = null;
+        var prefsNow = prefsRef.current.search;
+        lastTriggeredKeyRef.current = autoKeyFor(query, prefsNow);
+        void runSearch(query, prefsNow.mode, prefsNow);
+      }, 250);
+      debounceRef.current = timer;
+      return function () {
+        window.clearTimeout(timer);
+        if (debounceRef.current === timer) debounceRef.current = null;
+      };
+    }, [autoKey]);
+
+    // Ctrl+Shift+F arrives as wsr:focus-file-search from the Workbench shortcut
+    // handler: a content selection seeds the query and switches to content
+    // mode; the box is focused/selected either way.
+    useEffect(function () {
+      function onFocusSearch(event) {
+        var detail = event && event.detail;
+        if (!detail) return;
+        detail.handled = true;
+        var selected = typeof detail.selection === "string" ? detail.selection.trim() : "";
+        if (selected !== "") {
+          var prefsNow = prefsRef.current;
+          var nextSearchPrefs = Object.assign({}, prefsNow.search, { mode: "content" });
+          if (prefsNow.search.mode !== "content") {
+            commitPrefs({ search: nextSearchPrefs });
+            prefsRef.current = Object.assign({}, prefsNow, { search: nextSearchPrefs });
+          }
+          setQuery(selected);
+          runNow(selected, "content", nextSearchPrefs);
+        }
+        setFocusSearchTick(function (value) { return value + 1; });
+      }
+      window.addEventListener("wsr:focus-file-search", onFocusSearch);
+      return function () { window.removeEventListener("wsr:focus-file-search", onFocusSearch); };
+    }, []);
+
+    useEffect(function () {
+      if (focusSearchTick <= 0) return undefined;
+      var timer = window.setTimeout(function () {
+        var input = searchInputRef.current;
+        if (!input) return;
+        if (typeof input.focus === "function") input.focus();
+        if (typeof input.select === "function") input.select();
+      }, 0);
+      return function () { window.clearTimeout(timer); };
+    }, [focusSearchTick]);
+
     function switchMode(mode) {
-      var nextSearchPrefs = Object.assign({}, prefsRef.current.search, { mode: mode });
+      var prefsNow = prefsRef.current;
+      var nextSearchPrefs = Object.assign({}, prefsNow.search, { mode: mode });
       commitPrefs({ search: nextSearchPrefs });
-      prefsRef.current = Object.assign({}, prefsRef.current, { search: nextSearchPrefs });
-      if (query.trim() !== "") void runSearch(query, mode, nextSearchPrefs);
+      prefsRef.current = Object.assign({}, prefsNow, { search: nextSearchPrefs });
+      if (query.trim() !== "") {
+        runNow(query, mode, nextSearchPrefs);
+      } else {
+        clearDebounce();
+        lastTriggeredKeyRef.current = autoKeyFor(query, nextSearchPrefs);
+        setSearch(function (prev) { return Object.assign({}, prev, { mode: mode }); });
+      }
     }
 
     function updateSearchPref(patch) {
@@ -4183,9 +6308,11 @@
       commitPrefs({ search: nextSearchPrefs });
       prefsRef.current = Object.assign({}, prefsRef.current, { search: nextSearchPrefs });
       if (query.trim() !== "") {
-        void runSearch(query, nextSearchPrefs.mode, nextSearchPrefs);
+        runNow(query, nextSearchPrefs.mode, nextSearchPrefs);
       } else {
-        setSearch(Object.assign(idleSearch(), { mode: nextSearchPrefs.mode }));
+        clearDebounce();
+        lastTriggeredKeyRef.current = autoKeyFor(query, nextSearchPrefs);
+        setSearch(idleSearch());
       }
       if (typeof doneMessage === "string" && doneMessage !== "") {
         setStatus({ text: doneMessage, tone: "" });
@@ -4297,6 +6424,8 @@
         if (level !== undefined && level.status === "ready" && dir !== dirPath) return Promise.resolve(null);
         return loadDir(dir, { force: true, silent: true });
       }));
+      revealSeqRef.current += 1;
+      setRevealTarget({ path: dirPath, seq: revealSeqRef.current });
       clearSearch();
     }
 
@@ -4315,7 +6444,7 @@
       var trimmed = search.query.trim();
       if (trimmed === "" || (search.groups || []).length === 0) return;
       setReplaceBusy(true);
-      setReplaceProgress(t("search.replacing"));
+      setReplaceProgress(t("search.replaceRunning"));
       setReplaceReport(null);
       replaceProgressAtRef.current = 0;
       var controller = new AbortController();
@@ -4575,7 +6704,15 @@
         );
       }
       var isDir = row.type === "directory";
+      var targetPath = isDir && Array.isArray(row.chainPaths) && row.chainPaths.length > 0
+        ? row.chainPaths[row.chainPaths.length - 1]
+        : row.path;
       var active = isDir === false && activeFilePath === row.path;
+      var selected = selectedPaths.indexOf(targetPath) !== -1;
+      var wasRevealed =
+        revealedPath !== null &&
+        (revealedPath === row.path ||
+          (Array.isArray(row.chainPaths) && row.chainPaths.indexOf(revealedPath) !== -1));
       var title = Array.isArray(row.chainPaths) && row.chainPaths.length > 0
         ? row.chainPaths[row.chainPaths.length - 1]
         : row.path;
@@ -4585,21 +6722,52 @@
           key: row.path,
           type: "button",
           className: "treeRow" + (active ? " active" : ""),
+          ref: function (node) {
+            var paths = [row.path].concat(Array.isArray(row.chainPaths) ? row.chainPaths : []);
+            if (node === null || node === undefined) {
+              for (var at = 0; at < paths.length; at += 1) rowNodesRef.current.delete(paths[at]);
+            } else {
+              for (var atAdd = 0; atAdd < paths.length; atAdd += 1) rowNodesRef.current.set(paths[atAdd], node);
+            }
+          },
           "data-chain": Array.isArray(row.chainPaths) && row.chainPaths.length > 1 ? "true" : undefined,
+          "data-revealed": wasRevealed ? "true" : undefined,
+          "data-selected": selected ? "true" : undefined,
           style: { paddingLeft: basePad + "px" },
           title: title,
           "data-entry-type": row.type,
           "aria-expanded": isDir ? (row.open ? "true" : "false") : undefined,
-          onClick: function () {
-            if (isDir === true) toggleDirectory(row.path, row.chainPaths);
-            else onOpenFile(row.path, 1);
-          },
+          onClick: function (event) { onTreeRowClick(row, targetPath, event); },
+          onContextMenu: function (event) { openTreeMenu(row, targetPath, event); },
         },
         h("span", { className: "wsr-treeChevron" }, isDir ? h(Icon, { name: row.open ? "chevronDown" : "chevronRight", size: 11 }) : null),
         h("span", { className: "wsr-treeIcon" }, h(Icon, { name: isDir ? "folder" : "file", size: 12 })),
         h("span", { className: "wsr-treeName" }, row.name),
       );
     });
+
+    useEffect(function () {
+      if (revealTarget === null) return undefined;
+      if (search.state !== "idle") return undefined;
+      var node = rowNodesRef.current.get(revealTarget.path);
+      if (node === undefined || node === null) return undefined;
+      var box = treeBoxRef.current;
+      if (box && typeof node.getBoundingClientRect === "function" && typeof box.getBoundingClientRect === "function") {
+        var rowRect = node.getBoundingClientRect();
+        var boxRect = box.getBoundingClientRect();
+        if (rowRect.top < boxRect.top) box.scrollTop -= boxRect.top - rowRect.top;
+        else if (rowRect.bottom > boxRect.bottom) box.scrollTop += rowRect.bottom - boxRect.bottom;
+      }
+      setRevealedPath(revealTarget.path);
+      setRevealTarget(null);
+      return undefined;
+    }, [revealTarget, search.state, treeNodes]);
+
+    useEffect(function () {
+      if (revealedPath === null) return undefined;
+      var timer = window.setTimeout(function () { setRevealedPath(null); }, 1800);
+      return function () { window.clearTimeout(timer); };
+    }, [revealedPath]);
 
     var showSearch = search.state !== "idle";
     var treeBody;
@@ -4617,9 +6785,10 @@
         onOpenFile: onOpenFile,
         onRevealDir: revealDirectory,
         onClear: clearSearch,
+        onStatus: setStatus,
       });
     } else {
-      treeBody = h("div", { id: "tree", className: "wsr-tree", "aria-label": t("tree.title") }, treeNodes);
+      treeBody = h("div", { id: "tree", className: "wsr-tree", "aria-label": t("tree.title"), ref: treeBoxRef }, treeNodes);
     }
 
     var filterPanel = filtersOpen === true
@@ -4705,7 +6874,21 @@
                 type: "button",
                 className: "wsr-inlineBtnGhost",
                 onClick: function () {
-                  applySearchSetup(State.DEFAULT_SEARCH_PREFS, t("search.preset.resetDone"));
+                  var defaults = State.DEFAULT_SEARCH_PREFS;
+                  updateSearchPref({
+                    include: defaults.include,
+                    exclude: defaults.exclude,
+                    caseSensitive: defaults.caseSensitive,
+                    wholeWord: defaults.wholeWord,
+                    regex: defaults.regex,
+                    includeHidden: defaults.includeHidden,
+                    respectGitignore: defaults.respectGitignore,
+                    excludeVcsDirs: defaults.excludeVcsDirs,
+                    excludeNodeModules: defaults.excludeNodeModules,
+                    excludeBinary: defaults.excludeBinary,
+                    noFollowSymlinks: defaults.noFollowSymlinks,
+                    respectDotIgnore: defaults.respectDotIgnore,
+                  });
                 },
               },
               t("search.filterReset"),
@@ -4748,33 +6931,370 @@
       h(Icon, { name: "bookmark", size: 12 }),
     );
 
-    return h(
-      "aside",
-      { className: "wsr-treePane" },
+    function showStatus(text, ok) {
+      if (typeof setStatus === "function") setStatus({ text: text, tone: ok === true ? "" : "error" });
+    }
+
+    function copyTreeText(text) {
+      void copiedText(text).then(function (ok) {
+        showStatus(ok ? t("file.copied") : t("file.copyFailed"), ok === true);
+      });
+    }
+
+    function treeRowsForSelection() {
+      var rows = visibleTreeRows();
+      if (prefs.treeCompact !== false) rows = compactTreeRows(rows);
+      var paths = [];
+      for (var index = 0; index < rows.length; index += 1) {
+        var item = rows[index];
+        if (item.kind !== "entry") continue;
+        var target = item.type === "directory" && Array.isArray(item.chainPaths) && item.chainPaths.length > 0
+          ? item.chainPaths[item.chainPaths.length - 1]
+          : item.path;
+        if (target !== "" && paths.indexOf(target) === -1) paths.push(target);
+      }
+      return paths;
+    }
+
+    function toggleSelectedPath(path) {
+      setSelectedPaths(function (prev) {
+        var list = Array.isArray(prev) ? prev.slice() : [];
+        var at = list.indexOf(path);
+        if (at === -1) list.push(path);
+        else list.splice(at, 1);
+        return list;
+      });
+    }
+
+    function selectTreeRange(path) {
+      var list = treeRowsForSelection();
+      var to = list.indexOf(path);
+      if (to === -1) return;
+      var from = anchorPathRef.current === null ? -1 : list.indexOf(anchorPathRef.current);
+      if (from === -1) {
+        anchorPathRef.current = path;
+        setSelectedPaths([path]);
+        return;
+      }
+      var low = Math.min(from, to);
+      var high = Math.max(from, to);
+      setSelectedPaths(list.slice(low, high + 1));
+    }
+
+    function onTreeRowClick(row, targetPath, event) {
+      var isDir = row.type === "directory";
+      var ctrl = event !== null && event !== undefined && (event.ctrlKey === true || event.metaKey === true);
+      var shift = event !== null && event !== undefined && event.shiftKey === true;
+      if (shift) {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        selectTreeRange(targetPath);
+        return;
+      }
+      if (ctrl) {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        anchorPathRef.current = targetPath;
+        toggleSelectedPath(targetPath);
+        if (isDir) setTargetDir(targetPath);
+        return;
+      }
+      anchorPathRef.current = targetPath;
+      setSelectedPaths([]);
+      if (isDir === true) {
+        setTargetDir(targetPath);
+        toggleDirectory(row.path, row.chainPaths);
+      } else {
+        setTargetDir(parentDirFor(pathOfTarget(targetPath)));
+        onOpenFile(row.path, 1, false);
+      }
+    }
+
+    function pathOfTarget(target) {
+      return typeof target === "string" ? target : "";
+    }
+
+    function parentDirFor(path) {
+      var value = String(path || "");
+      var at = value.lastIndexOf("/");
+      return at === -1 ? "" : value.slice(0, at);
+    }
+
+    function openTreeMenu(row, targetPath, event) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      if (targetPath !== "" && selectedPaths.indexOf(targetPath) === -1) {
+        anchorPathRef.current = targetPath;
+        setSelectedPaths([targetPath]);
+      }
+      var isDir = row.type === "directory";
+      setTreeMenu({
+        x: event && typeof event.clientX === "number" && event.clientX > 0 ? event.clientX : 80,
+        y: event && typeof event.clientY === "number" && event.clientY > 0 ? event.clientY : 80,
+        path: targetPath,
+        isDir: isDir,
+        rowPath: row.path,
+        chainPaths: Array.isArray(row.chainPaths) ? row.chainPaths.slice() : undefined,
+      });
+      setTreeMenuVcs(null);
+      var probeToken = ++menuProbeRef.current;
+      var dir = isDir ? targetPath : parentDirFor(targetPath);
+      void probeVcsRepo(client, sessionId, dir).then(function (result) {
+        if (menuProbeRef.current !== probeToken) return;
+        setTreeMenuVcs({
+          path: targetPath,
+          vcs: result !== null ? result.vcs : rootVcsOf(props.git),
+        });
+      });
+    }
+
+    function menuTargetInfo() {
+      if (treeMenu === null) return null;
+      return treeMenu;
+    }
+
+    function treeMenuItems() {
+      if (treeMenu === null) return [];
+      var isDir = treeMenu.isDir === true;
+      var path = treeMenu.path;
+      var multi = selectedPaths.length >= 2 && selectedPaths.indexOf(path) !== -1;
+      if (multi) {
+        return [
+          { id: "bulk:copy", label: tf(t, "file.selected.copy", { count: String(selectedPaths.length) }) },
+          { id: "bulk:copy-name", label: tf(t, "file.copy.nameMany", { count: String(selectedPaths.length) }) },
+          { id: "bulk:open", label: t("file.openExternal") },
+          { id: "bulk:sep", separator: true },
+          { id: "bulk:delete", label: t("file.removeSelected"), danger: true },
+          { id: "bulk:clear", label: t("file.select.clear") },
+        ];
+      }
+      var items = [{ id: "open", label: t("file.open") }];
+      if (!isDir) items.push({ id: "open-new", label: t("file.openNew") });
+      if (isDir) {
+        items.push({ id: "reveal", label: t("file.reveal") });
+        items.push({ id: "new-file", label: t("file.new.file") });
+        items.push({ id: "new-folder", label: t("file.new.folder") });
+      } else {
+        items.push({ id: "open-default", label: t("file.openDefault") });
+        items.push({ id: "reveal", label: t("file.reveal") });
+        if (treeApps !== null && treeApps.path === path && Array.isArray(treeApps.apps)) {
+          for (var appIndex = 0; appIndex < treeApps.apps.length; appIndex += 1) {
+            var app = treeApps.apps[appIndex];
+            if (!app || typeof app.id !== "string" || app.id === "" || typeof app.name !== "string" || app.name === "") continue;
+            items.push({ id: "open-app:" + app.id, label: app.name });
+          }
+        }
+      }
+      items.push({ id: "sep1", separator: true });
+      items.push({ id: "copy-relative", label: t("file.copy.relative") });
+      items.push({ id: "copy-absolute", label: t("file.copy.absolute") });
+      if (path !== "") items.push({ id: "copy-name", label: t("file.copy.name") });
+      if (!isDir) items.push({ id: "view-changes", label: t("file.viewChanges") });
+      var vcs = treeMenuVcs !== null && treeMenuVcs.path === path ? treeMenuVcs.vcs : null;
+      var tortoise = tortoiseMenuEntries(t, prefs.lang, vcs, vcsTools, prefs.tortoise, isDir);
+      if (tortoise.length > 0) {
+        items.push({ id: "sep-tortoise", separator: true });
+        for (var index = 0; index < tortoise.length; index += 1) items.push(tortoise[index]);
+      }
+      if (path !== "") {
+        items.push({ id: "sep2", separator: true });
+        items.push({ id: "rename", label: t("file.rename") });
+        items.push({ id: "delete", label: t("file.remove"), danger: true });
+      }
+      return items;
+    }
+
+    function promptCreate(kind, dir) {
+      setCreatePrompt({
+        kind: kind,
+        dir: typeof dir === "string" ? dir : targetDir,
+        title: kind === "folder" ? t("file.create.folderTitle") : t("file.create.fileTitle"),
+        placeholder: kind === "folder" ? t("file.create.placeholderFolder") : t("file.create.placeholder"),
+      });
+    }
+
+    function onTreeMenuSelect(id) {
+      var active = treeMenu;
+      setTreeMenu(null);
+      setTreeMenuVcs(null);
+      if (active === null) return;
+      var path = active.path;
+      var isDir = active.isDir === true;
+      if (id.indexOf("tortoise:") === 0) {
+        var parts = id.split(":");
+        if (parts.length === 3 && typeof props.onTortoise === "function") void props.onTortoise(parts[1], parts[2], path, undefined);
+        return;
+      }
+      if (id === "open") {
+        if (isDir) {
+          setTargetDir(path);
+          toggleDirectory(active.rowPath, active.chainPaths);
+        } else {
+          onOpenFile(path, 1, false);
+        }
+        return;
+      }
+      if (id === "open-new") {
+        onOpenFile(path, 1, true);
+        return;
+      }
+      if (id === "new-file" || id === "new-folder") {
+        setTargetDir(path);
+        promptCreate(id === "new-folder" ? "folder" : "file", path);
+        return;
+      }
+      if (id === "open-default") {
+        if (typeof props.onOpenExternal === "function") props.onOpenExternal(path, "open");
+        return;
+      }
+      if (id === "reveal") {
+        if (typeof props.onOpenExternal === "function") props.onOpenExternal(path, "reveal");
+        return;
+      }
+      if (id.indexOf("open-app:") === 0) {
+        if (typeof props.onOpenExternal === "function") props.onOpenExternal(path, "open", id.slice("open-app:".length));
+        return;
+      }
+      if (id === "copy-relative") {
+        copyTreeText(path);
+        return;
+      }
+      if (id === "copy-absolute") {
+        copyTreeText(absolutePathOf(workspace, path));
+        return;
+      }
+      if (id === "copy-name") {
+        copyTreeText(Api.baseName(path));
+        return;
+      }
+      if (id === "view-changes") {
+        if (typeof props.onViewChanges === "function") props.onViewChanges(path);
+        return;
+      }
+      if (id === "rename") {
+        setRenamePrompt({ path: path, name: Api.baseName(path) });
+        return;
+      }
+      if (id === "delete") {
+        setRemoveConfirm({ paths: [path] });
+        return;
+      }
+      if (id === "bulk:copy") {
+        copyTreeText(selectedPaths.join("\n"));
+        return;
+      }
+      if (id === "bulk:copy-name") {
+        copyTreeText(selectedPaths.map(function (item) { return Api.baseName(item); }).join("\n"));
+        return;
+      }
+      if (id === "bulk:open") {
+        if (typeof props.onOpenExternal === "function") {
+          for (var openIndex = 0; openIndex < selectedPaths.length; openIndex += 1) {
+            props.onOpenExternal(selectedPaths[openIndex], "open");
+          }
+        }
+        return;
+      }
+      if (id === "bulk:delete") {
+        setRemoveConfirm({ paths: selectedPaths.slice() });
+        return;
+      }
+      if (id === "bulk:clear") {
+        setSelectedPaths([]);
+      }
+    }
+
+    function submitCreatePrompt(name) {
+      if (createPrompt === null) return;
+      var kind = createPrompt.kind;
+      var dir = createPrompt.dir;
+      void Promise.resolve(props.onCreate(kind, dir, name)).then(function (result) {
+        if (result && result.ok === true) setCreatePrompt(null);
+      });
+    }
+
+    function submitRenamePrompt(name) {
+      if (renamePrompt === null) return;
+      var path = renamePrompt.path;
+      void Promise.resolve(props.onRename(path, name)).then(function (result) {
+        if (result && result.ok === true) setRenamePrompt(null);
+      });
+    }
+
+    function confirmRemoveNow() {
+      if (removeConfirm === null || removeBusy === true) return;
+      var paths = removeConfirm.paths.slice();
+      setRemoveBusy(true);
+      void Promise.resolve(props.onRemove(paths)).then(function (result) {
+        setRemoveBusy(false);
+        setRemoveConfirm(null);
+        if (result && result.ok === true) setSelectedPaths([]);
+      });
+    }
+
+    function moreItems() {
+      return [
+        { id: "more:new-file", label: t("file.new.file") },
+        { id: "more:new-folder", label: t("file.new.folder") },
+        { id: "more:refresh", label: t("tree.refresh") },
+        { id: "more:collapse", label: t("file.bar.collapse") },
+        { id: "more:sep", separator: true },
+        { id: "more:case", label: t("search.case"), checked: prefs.search.caseSensitive === true },
+        { id: "more:regex", label: t("search.regex"), checked: prefs.search.regex === true },
+      ];
+    }
+
+    function onMoreSelect(id) {
+      setMoreMenu(null);
+      if (id === "more:new-file") {
+        promptCreate("file", targetDir);
+        return;
+      }
+      if (id === "more:new-folder") {
+        promptCreate("folder", targetDir);
+        return;
+      }
+      if (id === "more:refresh") {
+        void refreshTree();
+        return;
+      }
+      if (id === "more:collapse") {
+        setTabs(function (prev) { return State.setFileBarCollapsed(prev, true); });
+        return;
+      }
+      if (id === "more:case") {
+        updateSearchPref({ caseSensitive: prefs.search.caseSensitive !== true });
+        return;
+      }
+      if (id === "more:regex") {
+        updateSearchPref({ regex: prefs.search.regex !== true });
+      }
+    }
+
+    var fileNameInput = h("input", {
+      id: "searchInput",
+      className: "wsr-input wsr-filebarInput",
+      type: "text",
+      ref: searchInputRef,
+      value: query,
+      placeholder: prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
+      "aria-label": prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
+      onChange: function (event) { changeQuery(event.target.value); },
+      onKeyDown: function (event) {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          runNow(query, prefs.search.mode, prefs.search);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          clearSearch();
+        }
+      },
+    });
+
+    var fileToolbar = h(
+      "div",
+      { className: "wsr-filebar", "data-mode": prefs.search.mode === "content" ? "content" : "name" },
       h(
         "div",
-        { className: "wsr-paneHead" },
-        h("span", { className: "wsr-paneTitle" }, h(Icon, { name: "folder", size: 13 }), t("tree.title")),
-        h(
-          Tooltip,
-          { label: t("tree.refresh") },
-          h(
-            Button,
-            {
-              id: "refresh",
-              variant: "ghost",
-              size: "sm",
-              "aria-label": t("tree.refresh"),
-              disabled: refreshing === true,
-              onClick: function () { void refreshTree(); },
-            },
-            h(Icon, { name: "refresh", size: 13 }),
-          ),
-        ),
-      ),
-      h(
-        "div",
-        { className: "wsr-searchBar" },
+        { className: "wsr-filebarSearch", "data-mode": prefs.search.mode === "content" ? "content" : "name" },
         h(
           "div",
           { className: "wsr-modeSwitch", role: "group", "aria-label": t("search.modeSwitch") },
@@ -4786,7 +7306,8 @@
               "data-active": (prefs.search.mode === "content" ? "content" : "name") === "name" ? "true" : undefined,
               onClick: function () { switchMode("name"); },
             },
-            t("search.modeName"),
+            h(Icon, { name: "file", size: 11 }),
+            h("span", { className: "wsr-searchModeText" }, t("search.modeName")),
           ),
           h(
             "button",
@@ -4796,37 +7317,61 @@
               "data-active": prefs.search.mode === "content" ? "true" : undefined,
               onClick: function () { switchMode("content"); },
             },
-            t("search.modeContent"),
+            h(Icon, { name: "changes", size: 11 }),
+            h("span", { className: "wsr-searchModeText" }, t("search.modeContent")),
           ),
         ),
         h(
           "div",
           { className: "wsr-searchInputRow" },
-          h("input", {
-            id: "searchInput",
-            className: "wsr-input",
-            type: "text",
-            value: query,
-            placeholder: prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
-            "aria-label": prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
-            onChange: function (event) { changeQuery(event.target.value); },
-            onKeyDown: function (event) {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void runSearch(query, prefs.search.mode);
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                clearSearch();
-              }
+          fileNameInput,
+          query !== ""
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "wsr-iconBtn wsr-searchClear",
+                  "aria-label": t("search.clear"),
+                  title: t("search.clear"),
+                  onClick: clearSearch,
+                },
+                h(Icon, { name: "close", size: 11 }),
+              )
+            : null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn wsr-findOpt",
+              "data-pressed": prefs.search.caseSensitive === true ? "true" : undefined,
+              "aria-pressed": prefs.search.caseSensitive === true,
+              "aria-label": t("file.find.matchCase"),
+              title: t("file.find.matchCase"),
+              onClick: function () { updateSearchPref({ caseSensitive: prefs.search.caseSensitive !== true }); },
             },
-          }),
+            "Aa",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn wsr-findOpt",
+              "data-pressed": prefs.search.regex === true ? "true" : undefined,
+              "aria-pressed": prefs.search.regex === true,
+              "aria-label": t("file.find.regex"),
+              title: t("file.find.regex"),
+              onClick: function () { updateSearchPref({ regex: prefs.search.regex !== true }); },
+            },
+            ".*",
+          ),
           h(
             Button,
             {
               variant: "subtle",
               size: "sm",
               "aria-label": t("search.submit"),
-              onClick: function () { void runSearch(query, prefs.search.mode); },
+              title: t("search.submit"),
+              onClick: function () { runNow(query, prefs.search.mode, prefs.search); },
             },
             h(Icon, { name: "search", size: 12 }),
           ),
@@ -4840,13 +7385,113 @@
               title: t("search.filter"),
               onClick: function () { setFiltersOpen(function (value) { return !value; }); },
             },
-            t("search.filter"),
+            h(Icon, { name: "filter", size: 12 }),
           ),
           presetButton,
         ),
-        filterPanel,
       ),
-      treeBody,
+      h(
+        "div",
+        { className: "wsr-filebarActions" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.new.file"),
+            title: t("file.new.file"),
+            onClick: function () { promptCreate("file", targetDir); },
+          },
+          h(Icon, { name: "plus", size: 13 }),
+        ),
+        h(
+          "div",
+          { className: "wsr-filebarSecondary" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn",
+              "aria-label": t("file.new.folder"),
+              title: t("file.new.folder"),
+              onClick: function () { promptCreate("folder", targetDir); },
+            },
+            h(Icon, { name: "folder", size: 13 }),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn",
+              "aria-label": t("tree.refresh"),
+              title: t("tree.refresh"),
+              disabled: refreshing === true,
+              onClick: function () { void refreshTree(); },
+            },
+            h(Icon, { name: "refresh", size: 13 }),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn wsr-filebarToggle",
+              "aria-label": t("file.bar.collapse"),
+              title: t("file.bar.collapse"),
+              "aria-expanded": "true",
+              onClick: function () { setTabs(function (prev) { return State.setFileBarCollapsed(prev, true); }); },
+            },
+            h(Icon, { name: "chevronUp", size: 13 }),
+          ),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn wsr-filebarMore",
+            "aria-label": t("file.more.label"),
+            title: t("file.more.label"),
+            "aria-haspopup": "menu",
+            onClick: function (event) {
+              var rect = event && event.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+                ? event.currentTarget.getBoundingClientRect()
+                : null;
+              setMoreMenu(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 80, y: 120 });
+            },
+          },
+          "⋯",
+        ),
+      ),
+    );
+
+    var collapsedBar = h(
+      "button",
+      {
+        type: "button",
+        className: "wsr-filebarHandle",
+        "aria-expanded": "false",
+        "aria-label": t("file.bar.expand"),
+        title: t("file.bar.expand"),
+        onClick: function () { setTabs(function (prev) { return State.setFileBarCollapsed(prev, false); }); },
+      },
+      h(Icon, { name: "chevronDown", size: 12 }),
+      h("span", null, t("file.bar.expandShort")),
+    );
+
+    return h(
+      React.Fragment,
+      null,
+      tabs.fileBarCollapsed === true ? collapsedBar : fileToolbar,
+      tabs.fileBarCollapsed === true ? null : filterPanel,
+      h(
+        "div",
+        { className: "wsr-main" },
+        h(
+          "aside",
+          { className: "wsr-treePane" },
+          treeBody,
+        ),
+        props.content || null,
+      ),
       replaceConfirm !== null
         ? h(Dialog, {
             t: t,
@@ -4863,6 +7508,26 @@
               { label: t("dialog.cancel"), onClick: function () { if (replaceBusy !== true) setReplaceConfirm(null); } },
               { tone: "danger", label: t("dialog.replace"), onClick: function () { void runWorkspaceReplace(); } },
             ],
+          })
+        : null,
+      moreMenu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: moreMenu.x,
+            y: moreMenu.y,
+            items: moreItems(),
+            onClose: function () { setMoreMenu(null); },
+            onSelect: onMoreSelect,
+          })
+        : null,
+      treeMenu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: treeMenu.x,
+            y: treeMenu.y,
+            items: treeMenuItems(),
+            onClose: function () { setTreeMenu(null); },
+            onSelect: onTreeMenuSelect,
           })
         : null,
       presetMenu !== null
@@ -4907,6 +7572,42 @@
             initialValue: presetPrompt.initialValue,
             onCancel: function () { setPresetPrompt(null); },
             onSubmit: savePreset,
+          })
+        : null,
+      createPrompt !== null
+        ? h(PromptDialog, {
+            t: t,
+            title: createPrompt.title,
+            placeholder: createPrompt.placeholder,
+            initialValue: "",
+            onCancel: function () { setCreatePrompt(null); },
+            onSubmit: submitCreatePrompt,
+          })
+        : null,
+      renamePrompt !== null
+        ? h(PromptDialog, {
+            t: t,
+            title: t("file.rename.title"),
+            placeholder: t("file.rename.placeholder"),
+            initialValue: renamePrompt.name,
+            onCancel: function () { setRenamePrompt(null); },
+            onSubmit: submitRenamePrompt,
+          })
+        : null,
+      removeConfirm !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: removeConfirm.paths.length > 1 ? t("file.removeMany.title") : t("file.remove.title"),
+            message: removeConfirm.paths.length > 1
+              ? tf(t, "file.removeMany.message", { count: String(removeConfirm.paths.length) })
+              : tf(t, "file.remove.message", { name: Api.baseName(removeConfirm.paths[0] || "") }),
+            busy: removeBusy === true,
+            onCancel: function () { if (removeBusy !== true) setRemoveConfirm(null); },
+            actions: [
+              { label: t("dialog.cancel"), onClick: function () { if (removeBusy !== true) setRemoveConfirm(null); } },
+              { tone: "danger", label: t("file.remove.confirm"), onClick: confirmRemoveNow },
+            ],
           })
         : null,
     );
@@ -5424,13 +8125,21 @@
     var shellContext = props.shellContext || null;
 
     var persisted = State.readPersisted(workspaceId);
+    var persistedTabs = persisted !== null ? persisted.tabs : State.normalizeTabs(null);
     var tabsPair = useState(function () {
-      return persisted !== null ? persisted.tabs : State.normalizeTabs(null);
+      var initial = Object.assign({}, persistedTabs);
+      delete initial.search;
+      return initial;
     });
     var tabs = tabsPair[0];
     var setTabs = tabsPair[1];
     var tabsRef = useRef(tabs);
     tabsRef.current = tabs;
+    var searchPair = useState(function () { return persistedTabs.search; });
+    var search = searchPair[0];
+    var setSearch = searchPair[1];
+    var searchRef = useRef(search);
+    searchRef.current = search;
 
     var levelsPair = useState({});
     var levels = levelsPair[0];
@@ -5487,6 +8196,34 @@
     var splitDragCleanupRef = useRef(null);
     var settingsOpenRef = useRef(settingsOpen);
     settingsOpenRef.current = settingsOpen;
+    var prefsRef = useRef(prefs);
+    prefsRef.current = prefs;
+    var gitRef = useRef(git);
+    gitRef.current = git;
+    var tabStripRef = useRef(null);
+    var tabStripMorePair = useState(null);
+    var tabStripMore = tabStripMorePair[0];
+    var setTabStripMore = tabStripMorePair[1];
+    var tabMenuVcsPair = useState(null);
+    var tabMenuVcs = tabMenuVcsPair[0];
+    var setTabMenuVcs = tabMenuVcsPair[1];
+    var tabMenuProbeRef = useRef(0);
+    var changesFocusPair = useState(null);
+    var changesFocus = changesFocusPair[0];
+    var setChangesFocus = changesFocusPair[1];
+    var changesFocusSeqRef = useRef(0);
+
+    useEffect(function () {
+      void loadVcsTools(client);
+    }, [client]);
+
+    var hiddenTypesKey = Array.isArray(prefs.hiddenTypes) ? prefs.hiddenTypes.join("\u0000") : "";
+    useEffect(function () {
+      var resolved = State.resolveActiveType(tabsRef.current.activeType, prefsRef.current);
+      if (resolved !== tabsRef.current.activeType) {
+        setTabs(function (prev) { return State.setActiveType(prev, resolved); });
+      }
+    }, [hiddenTypesKey]);
 
     useEffect(function () {
       if (!props.shellEvent || props.shellEvent.type !== "open-file") return;
@@ -5495,10 +8232,22 @@
       void openPathAsTab(payload.path);
     }, [props.shellEvent && props.shellEvent.seq]);
 
+    function persistWorkspaceSnapshot() {
+      var snapshot = Object.assign({}, tabsRef.current, { search: searchRef.current });
+      State.writePersisted(workspaceId, snapshot);
+      postToShell("wsr:persist-workspace", { workspaceId: workspaceId, tabs: snapshot });
+    }
+
     useEffect(function () {
-      State.writePersisted(workspaceId, tabs);
-      postToShell("wsr:persist-workspace", { workspaceId: workspaceId, tabs: tabs });
+      persistWorkspaceSnapshot();
     }, [workspaceId, tabs]);
+
+    // Persist search on query/mode transitions and when a run settles. While
+    // streaming, only groups/totalHits grow (the keys below stay unchanged),
+    // so a huge scan does not write the workspace on every flush.
+    useEffect(function () {
+      persistWorkspaceSnapshot();
+    }, [workspaceId, search.query, search.mode, search.state, search.running]);
 
     useEffect(function () {
       State.diagWrite({ workspaceId: workspaceId, bootAt: Date.now() });
@@ -5710,10 +8459,10 @@
       }
     }
 
-    function openFile(path, cursorLine) {
+    function openFile(path, cursorLine, newInstance) {
       var line = typeof cursorLine === "number" && cursorLine > 0 ? Math.floor(cursorLine) : 1;
       setTabs(function (prev) {
-        var next = State.openFileInstance(prev, path, { cursorLine: line });
+        var next = State.openFileInstance(prev, path, { cursorLine: line, newInstance: newInstance === true });
         return State.setActiveType(next, "file");
       });
     }
@@ -5736,6 +8485,187 @@
         setStatus({ text: message, tone: "error" });
         return false;
       }
+    }
+
+    function parentDirOfPath(path) {
+      var value = String(path || "");
+      var at = value.lastIndexOf("/");
+      return at === -1 ? "" : value.slice(0, at);
+    }
+
+    function expandAncestors(dir) {
+      var expanded = new Set(tabsRef.current.tree.expanded);
+      var cursor = typeof dir === "string" ? dir : "";
+      while (cursor !== "") {
+        expanded.add(cursor);
+        cursor = parentDirOfPath(cursor);
+      }
+      var next = Array.from(expanded);
+      if (next.length !== tabsRef.current.tree.expanded.length) {
+        setTabs(function (prev) { return State.setExpanded(prev, next); });
+      }
+    }
+
+    async function treeCreate(kind, dir, name) {
+      try {
+        var method = kind === "folder" ? "mkdir" : "createFile";
+        await client.fs(method, { sessionId: sessionId, path: dir || "", name: name, content: "" });
+        expandAncestors(dir || "");
+        await refreshTree();
+        if (dir && dir !== "") await loadDir(dir, { force: true, silent: true });
+        setStatus({ text: t("file.action.done"), tone: "" });
+        return { ok: true };
+      } catch (error) {
+        var message = Api.errorMessage(error);
+        setStatus({ text: tf(t, "file.action.failed", { message: message }), tone: "error" });
+        return { ok: false, error: message };
+      }
+    }
+
+    async function treeRename(path, name) {
+      try {
+        var before = tabsRef.current;
+        var result = await client.fs("rename", { sessionId: sessionId, path: path, name: name });
+        var newPath = typeof result.path === "string" && result.path !== ""
+          ? result.path
+          : (parentDirOfPath(path) === "" ? name : parentDirOfPath(path) + "/" + name);
+        var after = State.retargetInstances(before, path, newPath);
+        var keyPairs = [];
+        for (var index = 0; index < before.instances.length; index += 1) {
+          var oldRow = before.instances[index];
+          var newRow = after.instances[index];
+          if (oldRow && newRow && oldRow.key !== newRow.key) keyPairs.push([oldRow.key, newRow.key]);
+        }
+        var nextDirty = new Set(dirtyKeysRef.current);
+        for (var pairIndex = 0; pairIndex < keyPairs.length; pairIndex += 1) {
+          var oldKey = keyPairs[pairIndex][0];
+          var newKey = keyPairs[pairIndex][1];
+          var draft = draftStoreRef.current.get(oldKey);
+          if (draft !== undefined) {
+            draftStoreRef.current.set(newKey, draft);
+            draftStoreRef.current.delete(oldKey);
+          }
+          saveHandlersRef.current.delete(oldKey);
+          if (nextDirty.has(oldKey)) {
+            nextDirty.delete(oldKey);
+            nextDirty.add(newKey);
+          }
+        }
+        setDirtyKeys(nextDirty);
+        dirtyKeysRef.current = nextDirty;
+        tabsRef.current = after;
+        setTabs(after);
+        expandAncestors(parentDirOfPath(newPath));
+        await refreshTree();
+        scheduleGitRefresh();
+        setStatus({ text: t("file.action.done"), tone: "" });
+        return { ok: true, path: newPath };
+      } catch (error) {
+        var message = Api.errorMessage(error);
+        setStatus({ text: tf(t, "file.action.failed", { message: message }), tone: "error" });
+        return { ok: false, error: message };
+      }
+    }
+
+    async function treeRemove(paths) {
+      if (!Array.isArray(paths) || paths.length === 0) return { ok: true, removed: 0 };
+      var removed = 0;
+      var failure = "";
+      for (var index = 0; index < paths.length; index += 1) {
+        var path = paths[index];
+        try {
+          await client.fs("remove", { sessionId: sessionId, path: path });
+          var before = tabsRef.current;
+          var after = State.closeInstancesUnder(before, path);
+          var kept = new Set(after.instances.map(function (row) { return row.key; }));
+          var nextDirty = new Set(dirtyKeysRef.current);
+          for (var rowIndex = 0; rowIndex < before.instances.length; rowIndex += 1) {
+            var key = before.instances[rowIndex].key;
+            if (kept.has(key)) continue;
+            draftStoreRef.current.delete(key);
+            saveHandlersRef.current.delete(key);
+            nextDirty.delete(key);
+          }
+          setDirtyKeys(nextDirty);
+          dirtyKeysRef.current = nextDirty;
+          tabsRef.current = after;
+          setTabs(after);
+          removed += 1;
+        } catch (error) {
+          failure = Api.errorMessage(error);
+          break;
+        }
+      }
+      if (removed > 0) {
+        await refreshTree();
+        scheduleGitRefresh();
+      }
+      if (failure !== "") {
+        setStatus({ text: tf(t, "file.action.failed", { message: failure }), tone: "error" });
+        return { ok: false, removed: removed, error: failure };
+      }
+      setStatus({ text: tf(t, "file.removeMany.done", { count: String(removed) }), tone: "" });
+      return { ok: true, removed: removed };
+    }
+
+    function openExternalPath(path, action, application) {
+      var absolute = absolutePathOf(workspace, path);
+      return requestShellOpenExternal(absolute, action, application).then(function (result) {
+        if (result && result.ok === true) {
+          setStatus({ text: t(action === "reveal" ? "file.reveal.sent" : "file.openExternal.sent"), tone: "" });
+          return true;
+        }
+        var failure = result && typeof result.error === "string" ? result.error : "";
+        var key =
+          failure === "unavailable" || failure === "outside" || failure === "invalid"
+            ? "file.openExternal.unavailable"
+            : "file.openExternal.failed";
+        setStatus({ text: t(key), tone: "error" });
+        return false;
+      });
+    }
+
+    async function runTortoise(tool, command, path, token) {
+      try {
+        await launchTortoise(client, sessionId, tool, command, path, token);
+        scheduleGitRefresh();
+        setStatus({ text: t("file.action.done"), tone: "" });
+        return true;
+      } catch (error) {
+        var toolName = tool === "svn" ? "TortoiseSVN" : "TortoiseGit";
+        setStatus({
+          text: tf(t, "tortoise.failed", { tool: toolName, message: Api.errorMessage(error) }),
+          tone: "error",
+        });
+        return false;
+      }
+    }
+
+    function openChangesFor(path) {
+      changesFocusSeqRef.current += 1;
+      setChangesFocus({ path: path, seq: changesFocusSeqRef.current });
+      setTabs(function (prev) { return State.setActiveType(prev, "changes"); });
+      void refreshGit();
+    }
+
+    function duplicateTab(row) {
+      if (!row) return;
+      setTabs(function (prev) {
+        var next = State.openFileInstance(prev, row.path, {
+          newInstance: true,
+          cursorLine: row.cursorLine,
+          external: row.external === true,
+          token: row.token,
+          name: row.name,
+        });
+        return State.setActiveType(next, "file");
+      });
+    }
+
+    function copyTextWithStatus(text) {
+      void copiedText(text).then(function (ok) {
+        setStatus({ text: ok ? t("file.copied") : t("file.copyFailed"), tone: ok ? "" : "error" });
+      });
     }
 
     function handleFilesChanged() {
@@ -5868,6 +8798,25 @@
 
     function openTabMenuAt(row, x, y) {
       setTabMenu({ key: row.key, x: typeof x === "number" ? x : 12, y: typeof y === "number" ? y : 60 });
+      setTabMenuVcs(null);
+      var token = ++tabMenuProbeRef.current;
+      if (row.type !== "file") return;
+      if (row.external === true) {
+        if (typeof row.token !== "string" || row.token === "") return;
+        void probeVcsRepo(client, sessionId, "", row.token).then(function (result) {
+          if (tabMenuProbeRef.current !== token) return;
+          setTabMenuVcs({ key: row.key, vcs: result !== null ? result.vcs : null });
+        });
+        return;
+      }
+      var dir = parentDirOfPath(row.path);
+      void probeVcsRepo(client, sessionId, dir).then(function (result) {
+        if (tabMenuProbeRef.current !== token) return;
+        setTabMenuVcs({
+          key: row.key,
+          vcs: result !== null ? result.vcs : rootVcsOf(gitRef.current),
+        });
+      });
     }
 
     function openTabMenuFromEvent(row, event) {
@@ -5887,21 +8836,38 @@
       if (!row) return [];
       var rows = tabsRef.current.instances.filter(function (item) { return item.type === "file"; });
       var at = rows.findIndex(function (item) { return item.key === row.key; });
-      return [
+      var items = [
         { id: "open", label: t("tab.open") },
+        { id: "duplicate", label: t("tab.duplicate") },
+        { id: "open-with", label: t("tab.openWith") },
         { id: "split", label: t("tab.split") },
+        { id: "sep-file", separator: true },
+        { id: "copy-relative", label: t("tab.copyRelative") },
+        { id: "copy-absolute", label: t("tab.copyAbsolute") },
+        { id: "copy-name", label: t("tab.copyName") },
         { id: "copy", label: t("tab.copyPath") },
-        { id: "sep1", separator: true },
-        { id: "close", label: t("tab.close") },
-        { id: "close-others", label: t("tab.closeOthers"), disabled: rows.length <= 1 },
-        { id: "close-right", label: t("tab.closeRight"), disabled: at === -1 || at >= rows.length - 1 },
-        { id: "close-all", label: t("tab.closeAll"), disabled: rows.length === 0 },
+        { id: "reveal", label: t("tab.reveal") },
+        { id: "view-changes", label: t("tab.viewChanges") },
       ];
+      var tools = vcsToolsSource.getSnapshot();
+      var vcs = tabMenuVcs !== null && tabMenuVcs.key === row.key ? tabMenuVcs.vcs : null;
+      var tortoise = tortoiseMenuEntries(t, prefsRef.current.lang, vcs, tools, prefsRef.current.tortoise, false);
+      if (tortoise.length > 0) {
+        items.push({ id: "sep-tortoise", separator: true });
+        for (var index = 0; index < tortoise.length; index += 1) items.push(tortoise[index]);
+      }
+      items.push({ id: "sep1", separator: true });
+      items.push({ id: "close", label: t("tab.close") });
+      items.push({ id: "close-others", label: t("tab.closeOthers"), disabled: rows.length <= 1 });
+      items.push({ id: "close-right", label: t("tab.closeRight"), disabled: at === -1 || at >= rows.length - 1 });
+      items.push({ id: "close-all", label: t("tab.closeAll"), disabled: rows.length === 0 });
+      return items;
     }
 
     function onTabMenuSelect(id) {
       var key = tabMenu === null ? null : tabMenu.key;
       setTabMenu(null);
+      setTabMenuVcs(null);
       if (key === null) return;
       var current = tabsRef.current;
       var row = current.instances.find(function (item) { return item.key === key && item.type === "file"; });
@@ -5913,10 +8879,48 @@
         });
         return;
       }
+      if (id === "duplicate") {
+        duplicateTab(row);
+        return;
+      }
+      if (id === "open-with") {
+        openExternalPath(row.external === true ? row.path : row.path, "open");
+        return;
+      }
+      if (id === "copy-relative") {
+        copyTextWithStatus(row.path);
+        return;
+      }
+      if (id === "copy-absolute") {
+        copyTextWithStatus(absolutePathOf(workspace, row.path));
+        return;
+      }
+      if (id === "copy-name") {
+        copyTextWithStatus(Api.baseName(row.path));
+        return;
+      }
       if (id === "copy") {
-        void copiedText(row.path).then(function (ok) {
-          setStatus({ text: ok ? t("tab.copied") : t("tab.copyFailed"), tone: ok ? "" : "error" });
-        });
+        copyTextWithStatus(absolutePathOf(workspace, row.path));
+        return;
+      }
+      if (id === "reveal") {
+        openExternalPath(row.path, "reveal");
+        return;
+      }
+      if (id === "view-changes") {
+        if (row.external === true) {
+          setStatus({ text: t("file.openExternal.unavailable"), tone: "error" });
+          return;
+        }
+        openChangesFor(row.path);
+        return;
+      }
+      if (id.indexOf("tortoise:") === 0) {
+        var parts = id.split(":");
+        if (parts.length === 3) {
+          var token = row.external === true && typeof row.token === "string" ? row.token : undefined;
+          void runTortoise(parts[1], parts[2], row.path, token);
+        }
         return;
       }
       if (id === "close") {
@@ -5939,6 +8943,43 @@
 
     function openTabMenu(row, event) {
       openTabMenuFromEvent(row, event);
+    }
+
+    function tabStripMoreItems() {
+      var rows = tabsRef.current.instances.filter(function (row) { return row.type === "file"; });
+      var items = [];
+      for (var index = 0; index < rows.length; index += 1) {
+        var row = rows[index];
+        items.push({
+          id: "tab:" + row.key,
+          label: row.name || Api.baseName(row.path),
+          checked: row.key === tabsRef.current.activeFileKey,
+        });
+      }
+      if (rows.length > 0) items.push({ id: "more-sep1", separator: true });
+      items.push({ id: "rows:1", label: t("tab.rowsOne"), checked: prefsRef.current.instRows !== 2 });
+      items.push({ id: "rows:2", label: t("tab.rowsTwo"), checked: prefsRef.current.instRows === 2 });
+      if (rows.length > 0) {
+        items.push({ id: "more-sep2", separator: true });
+        items.push({ id: "close-all", label: t("tab.closeAll"), danger: true });
+      }
+      return items;
+    }
+
+    function onTabStripMoreSelect(id) {
+      setTabStripMore(null);
+      if (id === "rows:1" || id === "rows:2") {
+        commitPrefs({ instRows: id === "rows:2" ? 2 : 1 });
+        return;
+      }
+      if (id === "close-all") {
+        requestCloseKeys(tabsRef.current.instances.filter(function (row) { return row.type === "file"; }).map(function (row) { return row.key; }));
+        return;
+      }
+      if (id.indexOf("tab:") === 0) {
+        var key = id.slice(4);
+        setTabs(function (prev) { return State.activateInstance(prev, key); });
+      }
     }
 
     function startTabDrag(row, event) {
@@ -6161,47 +9202,90 @@
 
     useEffect(function () {
       function onShortcut(event) {
-        if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        if (event.defaultPrevented || event.isComposing === true) return;
         if (settingsOpenRef.current === true) return;
-        if (document.querySelector(".wsr-overlay")) return;
+        if (document.querySelector(".wsr-overlay") || document.querySelector(".wsr-menu") || document.querySelector('[data-wsr-recording="true"]')) return;
+        var shortcuts = prefsRef.current.shortcuts || State.DEFAULT_SHORTCUTS;
+        var isSearch = State.shortcutMatches(event, shortcuts.searchFiles);
+        var isFind = State.shortcutMatches(event, shortcuts.findInFile);
+        var isGo = State.shortcutMatches(event, shortcuts.goToLine);
+        if (!isSearch && !isFind && !isGo) return;
         var current = tabsRef.current;
         if (current.activeType !== "file") return;
-        var key = String(event.key || "").toLowerCase();
-        if (key !== "f" && key !== "g") return;
-        event.preventDefault();
-        var paneIndex = current.panes.length >= 2
+        var target = event.target;
+        var active = document.activeElement;
+        var paneElement = closestPaneElement(target) || closestPaneElement(active);
+        var activePaneIndex = current.panes.length >= 2
           ? Math.min(Math.max(0, typeof current.activePane === "number" ? current.activePane : 0), current.panes.length - 1)
           : 0;
-        var detail = { paneIndex: paneIndex, selection: "", handled: false };
-        if (key === "f") {
-          var active = document.activeElement;
-          if (
-            active &&
-            typeof active.value === "string" &&
-            typeof active.selectionStart === "number" &&
-            typeof active.selectionEnd === "number" &&
-            active.selectionEnd > active.selectionStart
-          ) {
-            detail.selection = active.value.slice(active.selectionStart, active.selectionEnd);
-          } else if (typeof window.getSelection === "function") {
-            var selection = window.getSelection();
-            if (selection && selection.rangeCount > 0 && !selection.isCollapsed) detail.selection = selection.toString();
+        if (isSearch) {
+          if (paneElement === null) paneElement = paneElementFromSelection();
+          var searchSelection = selectedTextInPane(paneElement, target);
+          if (searchSelection === "" && paneElement !== null) {
+            searchSelection =
+              findInputTextInPane(paneElement, active) || findInputTextInPane(paneElement, target);
           }
+          var searchDetail = { selection: searchSelection, handled: false };
+          window.dispatchEvent(new CustomEvent("wsr:focus-file-search", { detail: searchDetail }));
+          if (searchDetail.handled === true) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
         }
-        window.dispatchEvent(new CustomEvent(key === "f" ? "wsr:find-in-file" : "wsr:go-to-line", { detail: detail }));
+        if (isFind) {
+          if (paneElement === null) return;
+          var findDetail = {
+            paneIndex: paneIndexFromElement(paneElement, activePaneIndex),
+            selection: selectedTextInPane(paneElement, target),
+            handled: false,
+          };
+          window.dispatchEvent(new CustomEvent("wsr:find-in-file", { detail: findDetail }));
+          if (findDetail.handled === true) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        if (paneElement === null && (editableElement(active) || editableElement(target))) return;
+        var goDetail = {
+          paneIndex: paneElement === null ? activePaneIndex : paneIndexFromElement(paneElement, activePaneIndex),
+          handled: false,
+        };
+        window.dispatchEvent(new CustomEvent("wsr:go-to-line", { detail: goDetail }));
+        if (goDetail.handled === true) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       }
       window.addEventListener("keydown", onShortcut);
       return function () { window.removeEventListener("keydown", onShortcut); };
     }, []);
 
-    var visibleType = tabs.activeType;
+    useEffect(function () {
+      var box = tabStripRef.current;
+      if (!box || typeof box.querySelector !== "function") return;
+      var chip = box.querySelector(".wsr-tab.active");
+      if (!chip || typeof chip.getBoundingClientRect !== "function") return;
+      var chipRect = chip.getBoundingClientRect();
+      var boxRect = box.getBoundingClientRect();
+      if (chipRect.top < boxRect.top) box.scrollTop -= boxRect.top - chipRect.top;
+      else if (chipRect.bottom > boxRect.bottom) box.scrollTop += chipRect.bottom - boxRect.bottom;
+      if (chipRect.left < boxRect.left) box.scrollLeft -= boxRect.left - chipRect.left;
+      else if (chipRect.right > boxRect.right) box.scrollLeft += chipRect.right - boxRect.right;
+    }, [tabs.activeFileKey, fileRows.length, prefs.instRows, tabs.instances.length]);
+
+    var visibleTypeNames = State.visibleTypes(prefs);
+    var visibleType = State.resolveActiveType(tabs.activeType, prefs);
+    var typeBarSingle = visibleTypeNames.length <= 1;
+    var typeBarCollapsed = tabs.typeBarCollapsed === true || typeBarSingle;
     var typeDefs = [
       ["file", "tab.file", "file"],
       ["changes", "tab.changes", "changes"],
       ["git", "tab.git", "git"],
       ["tasks", "tab.tasks", "tasks"],
       ["terminal", "tab.terminal", "terminal"],
-    ];
+    ].filter(function (def) { return visibleTypeNames.indexOf(def[0]) !== -1; });
 
     var body;
     if (settingsOpen === true) {
@@ -6209,13 +9293,12 @@
         t: t,
         prefs: prefs,
         commitPrefs: commitPrefs,
+        tabs: tabs,
+        setTabs: setTabs,
         onClose: function () { setSettingsOpen(false); },
       });
     } else if (visibleType === "file") {
-      body = h(
-        "div",
-        { className: "wsr-main" },
-        h(TreePane, {
+      body = h(TreePane, {
           client: client,
           sessionId: sessionId,
           workspaceId: workspaceId,
@@ -6224,6 +9307,8 @@
           t: t,
           tabs: tabs,
           setTabs: setTabs,
+          search: search,
+          setSearch: setSearch,
           levels: levels,
           loadDir: loadDir,
           refreshTree: refreshTree,
@@ -6235,14 +9320,26 @@
           onFilesChanged: handleFilesChanged,
           activeFilePath: activeRow !== null && activeRow.external !== true ? activeRow.path : null,
           commitPrefs: commitPrefs,
-        }),
-        h(
+          git: git,
+          onCreate: treeCreate,
+          onRename: treeRename,
+          onRemove: treeRemove,
+          onOpenExternal: openExternalPath,
+          onTortoise: runTortoise,
+          onViewChanges: openChangesFor,
+          content: h(
           "section",
           { className: "wsr-contentPane" },
           tabs.instances.length > 0 && fileRows.length > 0
             ? h(
                 "div",
-                { className: "wsr-tabStrip", role: "tablist", "aria-label": t("tab.file") },
+                {
+                  ref: tabStripRef,
+                  className: "wsr-tabStrip",
+                  role: "tablist",
+                  "aria-label": t("tab.file"),
+                  "data-rows": prefs.instRows === 2 ? "2" : "1",
+                },
                 fileRows.map(function (row) {
                   var isActive = row.key === tabs.activeFileKey;
                   return h(
@@ -6301,6 +9398,23 @@
                     ),
                   );
                 }),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-tabStripMore",
+                    "aria-label": t("tab.moreMenu"),
+                    title: t("tab.moreMenu"),
+                    "aria-haspopup": "menu",
+                    onClick: function (event) {
+                      var rect = event && event.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+                        ? event.currentTarget.getBoundingClientRect()
+                        : null;
+                      setTabStripMore(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 60, y: 60 });
+                    },
+                  },
+                  "▾",
+                ),
               )
             : null,
           split === true
@@ -6359,8 +9473,8 @@
                       h("div", null, t("tree.empty")),
                     ),
               ),
-        ),
-      );
+          ),
+        });
     } else if (visibleType === "changes") {
       body = h(ChangesView, {
         client: client,
@@ -6371,6 +9485,8 @@
         t: t,
         setStatus: setStatus,
         embedded: false,
+        focusPath: changesFocus !== null ? changesFocus.path : null,
+        focusSeq: changesFocus !== null ? changesFocus.seq : 0,
       });
     } else if (visibleType === "git") {
       body = h(GitView, {
@@ -6431,6 +9547,27 @@
         ),
         h(
           Tooltip,
+          { label: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse") },
+          h(
+            Button,
+            {
+              id: "typeBarToggle",
+              variant: "ghost",
+              size: "sm",
+              "aria-label": typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
+              title: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
+              "data-pressed": typeBarCollapsed ? "true" : undefined,
+              disabled: typeBarSingle,
+              onClick: function () {
+                if (typeBarSingle) return;
+                setTabs(function (prev) { return State.setTypeBarCollapsed(prev, !(prev.typeBarCollapsed === true)); });
+              },
+            },
+            h(Icon, { name: typeBarCollapsed ? "chevronDown" : "chevronUp", size: 13 }),
+          ),
+        ),
+        h(
+          Tooltip,
           { label: t("app.settings") },
           h(
             Button,
@@ -6445,7 +9582,7 @@
           ),
         ),
       ),
-      h(
+      typeBarCollapsed === true ? null : h(
         "div",
         { className: "wsr-typeBar", role: "tablist", "aria-label": t("app.title") },
         typeDefs.map(function (def) {
@@ -6521,6 +9658,16 @@
             items: tabMenuItems(),
             onClose: function () { setTabMenu(null); },
             onSelect: onTabMenuSelect,
+          })
+        : null,
+      tabStripMore !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: tabStripMore.x,
+            y: tabStripMore.y,
+            items: tabStripMoreItems(),
+            onClose: function () { setTabStripMore(null); },
+            onSelect: onTabStripMoreSelect,
           })
         : null,
       closeManyConfirm !== null
@@ -6920,6 +10067,25 @@
     }
     if (data.type === "wsr:context") {
       applyShellContext(data.context);
+      return;
+    }
+    if (data.type === "wsr:open-external-result" && typeof data.requestId === "string" && data.requestId !== "") {
+      var openExternalWaiter = shellOpenExternalWaiters.get(data.requestId);
+      if (openExternalWaiter !== undefined) {
+        shellOpenExternalWaiters.delete(data.requestId);
+        openExternalWaiter({
+          ok: data.ok === true,
+          error: typeof data.error === "string" ? data.error : "",
+        });
+      }
+      return;
+    }
+    if (data.type === "wsr:list-applications-result" && typeof data.requestId === "string" && data.requestId !== "") {
+      var applicationsWaiter = shellApplicationsWaiters.get(data.requestId);
+      if (applicationsWaiter !== undefined) {
+        shellApplicationsWaiters.delete(data.requestId);
+        applicationsWaiter(data);
+      }
       return;
     }
     if (data.type === "wsr:open-file" && typeof data.path === "string" && data.path !== "") {

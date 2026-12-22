@@ -329,6 +329,14 @@
   - 崩溃回退真机：通过 CDP 使 guest 崩溃，薄壳自动释放 lease 切换 to iframe、写入 `webviewFallback`
     并由 iframe 正常启动独立 UI，2/2 PASS；证据 `tmp/evidence/l2-phase5/desktop-webview-fallback-result.json`。
 
+### 增量：独立 UI 旧版功能对齐（2026-12-22，已完成）
+
+- [x] 设置页/偏好对齐：`prefs.v2` 保留旧版全部字段——`hiddenTypes`、`instRows`、`treeSort`、`treeCompact`、`wrapLines`、`autoSave`、`autoEdit`、`mdPreview`、`mdToc`、`tortoise.enabled/hidden.{svn,git}`、`shortcuts {findInFile,searchFiles,goToLine}`；设置页复刻旧版分组与行为（最后可见页签不可隐藏、单页签自动收起类型行、隐藏当前类型回退、快捷键录制/Esc/恢复默认、Tortoise 指令全选/全不选）；薄壳 `writePrefsMerge` 同步允许这些字段。
+- [x] 右键菜单对齐：`ContextMenu` 支持嵌套子菜单；文件树行/目录行、文件页签的完整文件动作（打开/新页签/默认打开+宿主 `desktopFiles.applications` 应用列表/reveal/新建文件目录/重命名/删除/复制相对绝对路径与文件名/查看改动/TortoiseSVN/Git 子菜单）+ 多选批量复制/删除/清除；`TreePane` 通过 `PromptDialog`/`Dialog` 完成创建、重命名、删除并同步打开实例、草稿与树刷新；页签菜单含再开一个、分屏、关闭其他/右侧/全部；Tortoise 指令目录与 `vcs/tools|repo|launch` 接入最近仓库探测与缓存。
+- [x] 薄壳可选宿主外开桥：`inject` 增加 `remote.desktopFiles`；`wsr:open-external`/`wsr:list-applications` 请求带 `requestId` 并应答 `*-result`，校验路径规范化与工作区包含性、应用 id 长度/控制字符；Web/Desktop 可用 `desktopFiles.open/applications`，独立直开模式返回不可用；`phase3-smoke` VM 测试、`shell-ui-smoke` 桥接测试均覆盖。
+- [x] 文件工具栏折叠与窄栏：`.wsr-filebar` 全功能栏可收起为 `.wsr-filebarHandle` 并持久化 `tabs.fileBarCollapsed`；容器查询 500px 折叠次要按钮与模式文字进「⋯」更多菜单（新建/刷新/收起/大小写/正则），340px 再收行内选项；页签条 `data-rows=1|2` 与尾部「更多」菜单切换/全部关闭；宽栏恢复完整图标行。
+- [x] 自动验证与真机证据：`standalone-ui-smoke` 27 项、`phase3-smoke` 13 项、`shell-ui-smoke` 9 项全过（真实 headless Edge/CDP + VM）；隔离 DSH Web 真机 7/7：设置页渲染/持久化、树菜单+TortoiseGit 嵌套子菜单、外开越界拒绝、工具栏折叠持久化、autoEdit 自动编辑、页签菜单、零异常；证据 `tmp/evidence/l2-standalone-parity/` 与 `tmp/evidence/l2-phase2/`、`tmp/evidence/l2-phase3/`。
+
 ## 4. 验证门禁
 
 | 层 | 命令 | 覆盖 |
