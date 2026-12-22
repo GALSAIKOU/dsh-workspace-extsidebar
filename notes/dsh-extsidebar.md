@@ -2142,3 +2142,64 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   测试 home 与夹具按新规常驻保留。
 
 遗留：0.9.0 发版（NOTES 既有待办）；恢复终检报告待向用户确认（pass-2 完成后）。
+
+## 2026-12-21 物理行号复盘（用户反馈「折行仍占两个行号」）
+
+- 现象：用户反馈长行折行后仍占两个行号（看起来还是视觉行编号）。
+- 排查：工作区干净（`69affb1`，物理行号修复在批提交 `9f02a40` 内）；仓内 `test-home`
+  隔离实例全新加载（`diag.rev=0.9.0`）实测 `wrap.txt`：预览 8 个物理行号、第 3 行折行
+  162px 只占 1 个号；编辑态 8 个编号与独立逐行镜像 `maxDiff=0`；再用 CDP
+  `Emulation.setDeviceMetricsOverride` 模拟桌面 150% 缩放（DPR 1.5）同样正确——排除代码回归。
+- 根因：用户桌面窗口仍在跑**缓存的旧 client 模块**。桌面 profile bundle 是 Dev junction
+  直连本仓，经临时调试端口（§6 授权重启）取证：重启后样式表含 `.wsr-codeRow{` /
+  `.wsr-editorMirror{` / `.wsr-editorLineNo{` 且不含旧 `.wsr-codeLines{`——新代码已加载
+  （此前 20:09 启动的实例持有了旧模块，属速查表记载的「浏览器缓存」类问题）。
+- 处置：已按 §6 授权重启用户 DSH 桌面实例（先记录原命令行；取证用临时
+  `--remote-debugging-port=9339`，随后按原参数重启，确认端口关闭、进程无调试参数）。
+- 证据：`tmp/evidence/physical-lines/recheck-evidence.json`、`desktop-after-restart.png`、
+  `desktop-column-open.png`；`test-home` 已恢复原 workspace 注册并清理本次会话/夹具。
+- 待确认：请用户在重启后的窗口重新打开长行文件核对；若仍异常，请提供文件名与截图
+  （那将是需要继续排查的真实环境缺陷）。
+
+## 2026-12-22 搜索过滤面板开关合并为自适应多列
+
+- 需求（用户反馈 + 截图）：过滤面板里两块复选框区域（搜索选项 +「默认过滤规则」）太占地方，
+  要求合并并按宽度显示多列。
+- 根因：`flagRow` 为每个开关各自包了一层 `div.wsr-filterFlags`，而 CSS 虽已写
+  `display:flex;flex-wrap:wrap`，但一层只含一个标签，仍逐行堆叠；另加一块
+  `wsr-filterRulesHead` 标题与分隔线。合并前为 10 行 + 1 标题。
+- 改动（`client.js`）：
+  - 10 个开关放进同一个 `.wsr-filterFlags` 容器（`flex-wrap`，栏宽决定每行个数），
+    删除「默认过滤规则（勾选 = 生效）」标题/分隔线与 `file.search.filterRules` 词条；
+    CSS 增加 `align-items:center`、`.wsr-filterFlag{min-width:0}` 与
+    `.wsr-filterFlag input{flex:none}`，删除 `.wsr-filterRulesHead`。
+  - 校验值与语义不变（勾选 = 生效，默认全勾选）；「保存为配置… / 重置过滤 / 完成」保持原位。
+  - `verify/render-smoke.mjs` 的 `search-presets` 增加断言：过滤面板内仅 1 个
+    `.wsr-filterFlags` 容器、其中 10 个 `.wsr-filterFlag`、无 `wsr-filterRulesHead`。
+  - 文档同步：CHANGELOG `[Unreleased]`、`docs/USAGE.md`、`docs/DEVELOPMENT.md` §3.6、
+    `tests/ACCEPTANCE.md` §3.10（Q1 更新 + 新增 Q7 拉伸/缩窄栏宽检查）。
+- 门禁：`node --check`、`run-all.ps1` 5 步全过（静态 67 / PII 12 / 渲染 34 场景+附加项 /
+  host-smoke 全部 / 组合校验 rc.4）。
+- 真机复验（隔离 test-home Web 实例 + headless Edge/CDP，13/13 PASS）：默认 480px 栏宽下
+  10 个开关排成 4 行（每行 4/2/3/1 个），760px 宽栏排成 2 行（6/4 个），320px 窄栏排成
+  5 行（3/2/1/2/2 个）且均无横向溢出；默认勾选状态不变（6 勾 4 未勾）；点击「排除
+  node_modules 依赖目录」更新偏好、点「重置过滤」恢复；`diag.errors=[]`、无运行时异常。
+  证据 `tmp/evidence/filter-flags-layout/`（3 截图 + evidence.json + run.log）；隔离实例
+  已停、端口 64001 释放，AItmp 临时探针清理。
+
+## 2026-12-22 窄栏文件工具栏折叠为「⋯」菜单
+
+- 需求（用户反馈 + 截图）：工作区宽度太小时搜索栏按钮与新建文件等按钮重叠；讨论后用户选择方案 C（窄栏把次要按钮收进「⋯」菜单、工具栏保持单行）。
+- 根因：`.wsr-filebar` 是单行 flex，`.wsr-filebarSearch{flex:1;min-width:0}` 会被压到小于内部固定控件总宽（模式按钮 / 搜索图标 / Aa / .* / 过滤 / 书签 / 替换 / 清除均 `flex:none` 或固定宽），溢出内容直接盖到右侧按钮上；单行最低需要约 350px（名称模式）/ 450px+（内容模式），而 300–519px 正是第四栏主场景且最小栏宽 300px。
+- 改动（`client.js`）：
+  - `.wsr-filebar` 注册为 `container-name:filebar` / `container-type:inline-size` 查询容器；内容盒 ≤500px（约栏宽 ≤517px）时 `.wsr-filebarSecondary`（新建目录 / 文件树侧栏 / 刷新 / 收起）隐藏、`.wsr-iconBtn.wsr-filebarMore`（「⋯」）显示，内容模式 `.wsr-searchModeText` 隐藏、搜索框 padding/gap 收紧；内容盒 ≤340px（约栏宽 ≤357px）时行内 `.wsr-findOpt`（Aa / `.*`）隐藏。
+  - 右侧按钮包进 `.wsr-filebarActions` + `.wsr-filebarSecondary`；新增 `WsrMoreIcon` / `moreMenu` 状态 / `WsrMenu`：菜单项为新建目录、显示/隐藏文件树侧栏（按当前状态）、刷新文件树、收起文件搜索栏、分隔线、区分大小写（勾选）、使用正则表达式（勾选）；动作与宽栏按钮共用 `startCreate` / `toggleSidePane` / `refreshTree` / `setFileBarCollapsed`；新增 zh/en 词条 `file.more.label` / `file.more.treeShow` / `file.more.treeHide`。
+  - `.wsr-menu` 增加 `box-sizing:border-box`：190px 宽度与 `WsrMenu` 视口夹取一致，修贴右缘溢出 6px。
+  - `verify/render-smoke.mjs` 增 `filebar-more`（CSS 规则 + 菜单项 + 树侧栏 / 匹配大小写 / 新建目录 / 收起工具栏动作；expected 47→48）。
+  - 文档同步：CHANGELOG `[Unreleased]`、`docs/USAGE.md`、`docs/DEVELOPMENT.md` §3.1、`docs/DESIGN-files-interaction.md` §11、`tests/ACCEPTANCE.md` §3.13（W1–W3）。
+- 门禁：`node --check`、`run-all.ps1` 5 步全过（静态 / PII / 渲染 34 场景 + 48 附加项 / host-smoke 全部 / 组合校验 rc.4）。
+- 真机复验（隔离 test-home Web 实例 + headless Edge/CDP，33/33 PASS）：
+  - 300 / 320 / 355 / 356 / 357 / 400 / 480 / 515 / 516 / 517 / 520 / 760px，各测名称无查询 + 内容带查询（`needle`）；无任何 `wsr-filebarSearch` 子控件越界、无按钮出工具栏、搜索框与按钮组间距恒 6px；300px 内容带查询时输入框仍有 66px 宽；≤517px 右侧只显示「新建文件 + ⋯」，≥520px 恢复五个图标。
+  - ≤357px 时行内 Aa / `.*` 隐藏（过滤面板与 ⋯ 菜单保留）；≥520px 内容模式文字标签恢复；英文内容模式 480–600px 同样无溢出。
+  - ⋯ 菜单在 300px 下 6 个动作齐全、菜单矩形 right=1596（视口 1600）不越界；切换区分大小写写入偏好、收起工具栏后细条可重新展开；`diag.errors=[]`、运行时异常为空。
+  - 证据 `tmp/evidence/filebar-narrow/`（11 截图 + `evidence.json` + `run.log` + `run-all.log`）；隔离实例已停（端口 64021 释放、headless Edge 9361 已关闭），AItmp 临时探针 / Edge profile 已清理。

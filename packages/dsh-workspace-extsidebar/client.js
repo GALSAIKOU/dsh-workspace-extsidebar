@@ -212,6 +212,9 @@ window.__ModuleLoader__.load({
       "file.layout.toggle": "切换文件树侧栏",
       "file.layout.toggleOn": "显示文件树侧栏（≥520px）",
       "file.layout.toggleOff": "隐藏文件树侧栏",
+      "file.more.label": "更多文件操作",
+      "file.more.treeShow": "显示文件树侧栏",
+      "file.more.treeHide": "隐藏文件树侧栏",
       "file.preview.tooLarge": "文件过大，无法预览。",
       "file.openNew": "在新页签中打开",
       "tab.duplicate": "再开一个相同页签",
@@ -237,7 +240,6 @@ window.__ModuleLoader__.load({
       "file.search.excludeBinary": "排除二进制文件",
       "file.search.noFollowSymlinks": "不跟随符号链接",
       "file.search.respectDotIgnore": "尊重 .ignore / .rgignore",
-      "file.search.filterRules": "默认过滤规则（勾选 = 生效）",
       "file.search.modeName": "文件名搜索",
       "file.search.modeContent": "内容搜索",
       "file.search.placeholderContent": "搜索工作区文件内容…",
@@ -590,6 +592,9 @@ window.__ModuleLoader__.load({
       "file.layout.toggle": "Toggle the file tree pane",
       "file.layout.toggleOn": "Show the file tree pane (>=520px)",
       "file.layout.toggleOff": "Hide the file tree pane",
+      "file.more.label": "More file actions",
+      "file.more.treeShow": "Show the file tree pane",
+      "file.more.treeHide": "Hide the file tree pane",
       "file.preview.tooLarge": "This file is too large to preview.",
       "file.openNew": "Open in new tab",
       "tab.duplicate": "Open another tab for this file",
@@ -615,7 +620,6 @@ window.__ModuleLoader__.load({
       "file.search.excludeBinary": "Exclude binary files",
       "file.search.noFollowSymlinks": "Do not follow symbolic links",
       "file.search.respectDotIgnore": "Respect .ignore / .rgignore",
-      "file.search.filterRules": "Default filter rules (checked = active)",
       "file.search.modeName": "Search file names",
       "file.search.modeContent": "Search contents",
       "file.search.placeholderContent": "Search workspace file contents…",
@@ -2826,7 +2830,7 @@ window.__ModuleLoader__.load({
         ".wsr-instRowsOpt:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-instRowsOpt[data-active='true']{color:var(--dsw-alias-state-business-primary,#2563eb);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 40%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-business-primary,#2563eb) 10%,transparent)}",
         ".wsr-body{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}",
-        ".wsr-filebar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);flex:none;min-width:0}",
+        ".wsr-filebar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:.5px solid var(--dsw-alias-border-l2);flex:none;min-width:0;container-type:inline-size;container-name:filebar}",
         // The re-open affordance of a folded toolbar: a slim full-width strip,
         // NOT a toolbar-shaped band (a row that folds away must give its space
         // back, so what replaces it stays minimal and clearly a handle).
@@ -2861,9 +2865,9 @@ window.__ModuleLoader__.load({
         ".wsr-filterLabel{font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary)}",
         ".wsr-filterInput{resize:vertical;min-height:22px;max-height:72px;padding:3px 6px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm);background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;outline:none}",
         ".wsr-filterInput:focus{border-color:var(--dsw-alias-state-business-primary,#2563eb)}",
-        ".wsr-filterFlags{display:flex;flex-wrap:wrap;gap:4px 12px}",
-        ".wsr-filterFlag{display:flex;align-items:center;gap:4px;font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);cursor:pointer}",
-        ".wsr-filterRulesHead{margin-top:4px;padding-top:6px;border-top:.5px solid var(--dsw-alias-border-l2)}",
+        ".wsr-filterFlags{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px}",
+        ".wsr-filterFlag{display:flex;align-items:center;gap:4px;min-width:0;font-size:11px;line-height:14px;color:var(--dsw-alias-label-secondary);cursor:pointer}",
+        ".wsr-filterFlag input{flex:none}",
         ".wsr-filterFoot{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding-top:2px}",
         // ---- content-search result rows ---------------------------------
         ".wsr-hunkRow{display:flex;align-items:baseline;gap:6px;padding:1px 8px 1px 0;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;overflow:hidden}",
@@ -2931,6 +2935,17 @@ window.__ModuleLoader__.load({
         ".wsr-iconBtn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}",
         ".wsr-iconBtn[data-pressed='true']{color:var(--dsw-alias-state-business-primary,#2563eb)}",
         ".wsr-iconBtn svg{width:13px;height:13px}",
+        // ---- narrow toolbar: secondary actions fold into a More menu -----
+        ".wsr-filebarActions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}",
+        ".wsr-filebarSecondary{display:flex;align-items:center;gap:6px}",
+        ".wsr-iconBtn.wsr-filebarMore{display:none}",
+        // Queries are against the toolbar's content box (column width minus
+        // 16px padding and the panel border), so 500px content ~= 517px column.
+        "@container filebar (max-width:500px){.wsr-filebarSearch{gap:4px;padding:0 6px}.wsr-filebarSearch[data-mode='content'] .wsr-searchModeText{display:none}.wsr-filebarSecondary{display:none}.wsr-iconBtn.wsr-filebarMore{display:flex}}",
+        // At the narrowest columns the two inline search flags move into the
+        // More menu + filter panel so the input keeps a usable width
+        // (340px content ~= 357px column).
+        "@container filebar (max-width:340px){.wsr-filebarSearch .wsr-findOpt{display:none}}",
         ".wsr-tree{flex:1;min-height:0;overflow:auto;padding:2px 0}",
         ".wsr-filebody{flex:1;min-height:0;display:flex;overflow:hidden;position:relative}",
         ".wsr-filetreePane{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}",
@@ -3119,7 +3134,7 @@ window.__ModuleLoader__.load({
         ".wsr-inlineBtnGhost:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}",
         ".wsr-notice{padding:6px 10px;font-size:12px;line-height:16px;color:var(--dsw-alias-label-secondary);border-bottom:.5px solid var(--dsw-alias-border-l2)}",
         ".wsr-noticeError{color:var(--dsw-alias-label-danger,#dc2626)}",
-        ".wsr-menu{position:fixed;z-index:50;min-width:170px;padding:4px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 8px 24px rgba(0,0,0,.22)}",
+        ".wsr-menu{position:fixed;z-index:50;min-width:170px;box-sizing:border-box;padding:4px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);box-shadow:0 8px 24px rgba(0,0,0,.22)}",
         ".wsr-menu::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;pointer-events:none;background:var(--dsw-specific-menu,rgba(48,49,54,.82));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%));backdrop-filter:var(--dsw-menu-backdrop-filter,blur(24px) saturate(150%))}",
         ".wsr-menuRow{display:block;width:100%;border:0;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:16px;text-align:left;padding:6px 8px;border-radius:var(--dsw-radius-sm);cursor:pointer;box-sizing:border-box}",
         ".wsr-menuRow:hover{background:var(--dsw-alias-interactive-bg-hover)}",
@@ -3301,6 +3316,17 @@ window.__ModuleLoader__.load({
         "svg",
         { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
         h("path", { d: "M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3", stroke: "currentColor", "stroke-width": "1.4", "stroke-linecap": "round", "stroke-linejoin": "round" }),
+      );
+    }
+
+    function WsrMoreIcon(props) {
+      const size = props && props.size ? props.size : 13;
+      return h(
+        "svg",
+        { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
+        h("circle", { cx: "3.5", cy: "8", r: "1.25", fill: "currentColor" }),
+        h("circle", { cx: "8", cy: "8", r: "1.25", fill: "currentColor" }),
+        h("circle", { cx: "12.5", cy: "8", r: "1.25", fill: "currentColor" }),
       );
     }
 
@@ -10078,6 +10104,7 @@ window.__ModuleLoader__.load({
       // re-run counter (Enter), and a local name prompt for saving a setup.
       const [filterOpen, setFilterOpen] = useState(false);
       const [presetMenu, setPresetMenu] = useState(null); // { x, y }
+      const [moreMenu, setMoreMenu] = useState(null); // { x, y } narrow toolbar menu
       const [presetDelete, setPresetDelete] = useState(null); // preset name pending confirm
       const [searchEpoch, setSearchEpoch] = useState(0);
       const [namePrompt, setNamePrompt] = useState(null); // { title, value, resolve }
@@ -11479,13 +11506,16 @@ window.__ModuleLoader__.load({
               "exclude",
               "*.min.js\ndist/*",
             ),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.case", "区分大小写", "Match case"), "caseSensitive")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.word", "全字匹配", "Whole word"), "wholeWord")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.regex", "使用正则表达式", "Use regex"), "regex")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.hidden", "包含隐藏文件", "Include hidden"), "includeHidden")),
+            // All flags (search options + the formerly separate default filter
+            // rules) share one wrapping row: checked = active, and the column
+            // width decides how many fit per line instead of one per row.
             h(
               "div",
               { className: "wsr-filterFlags" },
+              flagRow(localized(t, "file.search.case", "区分大小写", "Match case"), "caseSensitive"),
+              flagRow(localized(t, "file.search.word", "全字匹配", "Whole word"), "wholeWord"),
+              flagRow(localized(t, "file.search.regex", "使用正则表达式", "Use regex"), "regex"),
+              flagRow(localized(t, "file.search.hidden", "包含隐藏文件", "Include hidden"), "includeHidden"),
               h(
                 "label",
                 { className: "wsr-filterFlag" },
@@ -11496,16 +11526,12 @@ window.__ModuleLoader__.load({
                 }),
                 h("span", null, localized(t, "file.search.gitignore", "尊重 .gitignore", "Respect .gitignore")),
               ),
+              flagRow(localized(t, "file.search.excludeVcs", "排除版本控制目录（.git / .svn / …）", "Exclude VCS metadata dirs (.git / .svn / …)"), "excludeVcsDirs"),
+              flagRow(localized(t, "file.search.excludeNodeModules", "排除 node_modules 依赖目录", "Exclude node_modules dependency dirs"), "excludeNodeModules"),
+              flagRow(localized(t, "file.search.excludeBinary", "排除二进制文件", "Exclude binary files"), "excludeBinary"),
+              flagRow(localized(t, "file.search.noFollowSymlinks", "不跟随符号链接", "Do not follow symbolic links"), "noFollowSymlinks"),
+              flagRow(localized(t, "file.search.respectDotIgnore", "尊重 .ignore / .rgignore", "Respect .ignore / .rgignore"), "respectDotIgnore"),
             ),
-            // Hidden defaults are now explicit, uniform switches: every row
-            // below is a FILTER, checked = that filter is active, and the
-            // default checked state mirrors the behaviour users already had.
-            h("div", { className: "wsr-filterHead wsr-filterRulesHead" }, localized(t, "file.search.filterRules", "默认过滤规则（勾选 = 生效）", "Default filter rules (checked = active)")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeVcs", "排除版本控制目录（.git / .svn / …）", "Exclude VCS metadata dirs (.git / .svn / …)"), "excludeVcsDirs")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeNodeModules", "排除 node_modules 依赖目录", "Exclude node_modules dependency dirs"), "excludeNodeModules")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.excludeBinary", "排除二进制文件", "Exclude binary files"), "excludeBinary")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.noFollowSymlinks", "不跟随符号链接", "Do not follow symbolic links"), "noFollowSymlinks")),
-            h("div", { className: "wsr-filterFlags" }, flagRow(localized(t, "file.search.respectDotIgnore", "尊重 .ignore / .rgignore", "Respect .ignore / .rgignore"), "respectDotIgnore")),
             h(
               "div",
               { className: "wsr-filterFoot" },
@@ -11644,77 +11670,154 @@ window.__ModuleLoader__.load({
       // can be open with the tree hidden, and toggling the tree must not touch
       // the panes.
       const sideOn = tabs.layout === "side";
+      // Wide layout and the narrow More menu call the same handlers so folding
+      // a button never changes what it does.
+      const toggleSidePane = () => {
+        const current = tabsSource.getSnapshot();
+        // One switch, one concern: flip the tree pane and leave the content
+        // panes exactly as they are (a split stays a split).
+        const next = current.layout === "side" ? "stacked" : "side";
+        // Bringing the tree back while a file tab is open lands it on that
+        // file: expand its directory chain and reveal the row.
+        if (next === "side") revealActiveFileInTree();
+        props.setLayout(next);
+      };
+      const moreItems = () => [
+        { id: "more:new-folder", label: localized(t, "file.new.folder", "新建目录", "New folder") },
+        {
+          id: "more:toggle-tree",
+          label: sideOn
+            ? localized(t, "file.more.treeHide", "隐藏文件树侧栏", "Hide the file tree pane")
+            : localized(t, "file.more.treeShow", "显示文件树侧栏", "Show the file tree pane"),
+        },
+        { id: "more:refresh", label: localized(t, "file.refresh", "刷新文件树", "Refresh the file tree") },
+        { id: "more:sep1", separator: true },
+        { id: "more:collapse", label: localized(t, "file.bar.collapse", "收起文件搜索栏", "Collapse the file toolbar") },
+        { id: "more:sep2", separator: true },
+        {
+          id: "more:case",
+          label: localized(t, "file.find.matchCase", "区分大小写", "Match case"),
+          checked: searchPrefs.caseSensitive === true,
+        },
+        {
+          id: "more:regex",
+          label: localized(t, "file.find.regex", "使用正则表达式", "Use regular expression"),
+          checked: searchPrefs.regex === true,
+        },
+      ];
+      const onMoreSelect = (id) => {
+        setMoreMenu(null);
+        if (id === "more:new-folder") {
+          startCreate("folder");
+          return;
+        }
+        if (id === "more:toggle-tree") {
+          toggleSidePane();
+          return;
+        }
+        if (id === "more:refresh") {
+          refreshTree();
+          return;
+        }
+        if (id === "more:collapse") {
+          props.commitTabs(setFileBarCollapsed(tabsSource.getSnapshot(), true));
+          return;
+        }
+        if (id === "more:case") {
+          props.updateSearchPrefs({ caseSensitive: searchPrefs.caseSensitive !== true });
+          return;
+        }
+        if (id === "more:regex") {
+          props.updateSearchPrefs({ regex: searchPrefs.regex !== true });
+        }
+      };
+      const moreLabel = localized(t, "file.more.label", "更多文件操作", "More file actions");
+      const moreButton = h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-iconBtn wsr-filebarMore",
+          "aria-label": moreLabel,
+          title: moreLabel,
+          "aria-haspopup": "menu",
+          "aria-expanded": moreMenu !== null,
+          onClick: (event) => {
+            const rect =
+              event && event.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+                ? event.currentTarget.getBoundingClientRect()
+                : null;
+            setMoreMenu(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 80, y: 120 });
+          },
+        },
+        h(WsrMoreIcon, { size: 13 }),
+      );
       const toolbar = h(
         "div",
         { className: "wsr-filebar" },
         searchField,
         h(
-          "button",
-          {
-            type: "button",
-            className: "wsr-iconBtn",
-            "aria-label": localized(t, "file.new.file", "新建文件", "New file"),
-            title: localized(t, "file.new.file", "新建文件", "New file"),
-            onClick: () => startCreate("file"),
-          },
-          h(WsrPlusIcon, { size: 13 }),
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            className: "wsr-iconBtn",
-            "aria-label": localized(t, "file.new.folder", "新建目录", "New folder"),
-            title: localized(t, "file.new.folder", "新建目录", "New folder"),
-            onClick: () => startCreate("folder"),
-          },
-          h(WsrFolderIcon, { size: 13 }),
-        ),
-        // Compact mode and the tree sort order moved to the SETTINGS sheet
-        // (feedback: they are preferences, not per-view actions).
-        h(
-          "button",
-          {
-            type: "button",
-            className: "wsr-iconBtn",
-            "data-pressed": sideOn || undefined,
-            "aria-pressed": sideOn,
-            "aria-label": localized(t, "file.layout.toggle", "切换文件树侧栏", "Toggle the file tree pane"),
-            title: sideOn
-              ? localized(t, "file.layout.toggleOff", "隐藏文件树侧栏", "Hide the file tree pane")
-              : localized(t, "file.layout.toggleOn", "显示文件树侧栏（≥520px）", "Show the file tree pane (>=520px)"),
-            onClick: () => {
-              const current = tabsSource.getSnapshot();
-              // One switch, one concern: flip the tree pane and leave the
-              // content panes exactly as they are (a split stays a split).
-              const next = current.layout === "side" ? "stacked" : "side";
-              // Bringing the tree back while a file tab is open lands it on
-              // that file: expand its directory chain and reveal the row.
-              if (next === "side") revealActiveFileInTree();
-              props.setLayout(next);
+          "div",
+          { className: "wsr-filebarActions" },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn",
+              "aria-label": localized(t, "file.new.file", "新建文件", "New file"),
+              title: localized(t, "file.new.file", "新建文件", "New file"),
+              onClick: () => startCreate("file"),
             },
-          },
-          h(WsrSideIcon, { size: 13 }),
+            h(WsrPlusIcon, { size: 13 }),
+          ),
+          // Compact mode and the tree sort order moved to the SETTINGS sheet
+          // (feedback: they are preferences, not per-view actions).
+          // Secondary buttons disappear in a narrow column; the same actions
+          // stay one click away inside the More menu (CSS container query).
+          h(
+            "div",
+            { className: "wsr-filebarSecondary" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-iconBtn",
+                "aria-label": localized(t, "file.new.folder", "新建目录", "New folder"),
+                title: localized(t, "file.new.folder", "新建目录", "New folder"),
+                onClick: () => startCreate("folder"),
+              },
+              h(WsrFolderIcon, { size: 13 }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-iconBtn",
+                "data-pressed": sideOn || undefined,
+                "aria-pressed": sideOn,
+                "aria-label": localized(t, "file.layout.toggle", "切换文件树侧栏", "Toggle the file tree pane"),
+                title: sideOn
+                  ? localized(t, "file.layout.toggleOff", "隐藏文件树侧栏", "Hide the file tree pane")
+                  : localized(t, "file.layout.toggleOn", "显示文件树侧栏（≥520px）", "Show the file tree pane (>=520px)"),
+                onClick: toggleSidePane,
+              },
+              h(WsrSideIcon, { size: 13 }),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-iconBtn",
+                "aria-label": localized(t, "file.refresh", "刷新文件树", "Refresh the file tree"),
+                title: localized(t, "file.refresh", "刷新文件树", "Refresh the file tree"),
+                onClick: refreshTree,
+              },
+              h(WsrRefreshIcon, { size: 13 }),
+            ),
+            // The row's own fold switch, as its last item. It folds ONLY this row.
+            barToggle,
+          ),
+          moreButton,
         ),
-        h(
-          "button",
-          {
-            type: "button",
-            className: "wsr-iconBtn",
-            "aria-label": localized(t, "file.refresh", "刷新文件树", "Refresh the file tree"),
-            title: localized(t, "file.refresh", "刷新文件树", "Refresh the file tree"),
-            onClick: () => {
-              if (refreshAbortRef.current !== null) refreshAbortRef.current.abort();
-              const controller = new AbortController();
-              refreshAbortRef.current = controller;
-              const dirs = tree.expanded.includes("") ? tree.expanded : ["", ...tree.expanded];
-              for (const dir of dirs) loadDir(props.ctx, carrier, dir, controller.signal);
-            },
-          },
-          h(WsrRefreshIcon, { size: 13 }),
-        ),
-        // The row's own fold switch, as its last item. It folds ONLY this row.
-        barToggle,
       );
 
       // When the row is folded it disappears completely (full height returned
@@ -12396,6 +12499,14 @@ window.__ModuleLoader__.load({
           items: presetItems(),
           onClose: () => setPresetMenu(null),
           onSelect: onPresetSelect,
+        }),
+        h(WsrMenu, {
+          open: moreMenu !== null,
+          x: moreMenu === null ? 0 : moreMenu.x,
+          y: moreMenu === null ? 0 : moreMenu.y,
+          items: moreMenu === null ? [] : moreItems(),
+          onClose: () => setMoreMenu(null),
+          onSelect: onMoreSelect,
         }),
         // A local, dependency-free name prompt for saving a search setup.
         namePrompt !== null

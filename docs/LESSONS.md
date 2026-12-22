@@ -230,15 +230,19 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
   `.zcode` 后续配置改动等）。全局 `AGENTS.md` 已按会话上下文重写并追加教训条款。
   后续任务若发现机器数据停在 12-18 时点，属本次事故结果，不是本仓缺陷。
 - **守卫钩子**：已在本机配置全局 PreToolUse 守卫（`~/.zcode/cli/config.json` 的
-  `hooks.events.PreToolUse` + `~/.zcode/hooks/guard-destructive.cjs`）：Bash /
-  node_repl 命令文本中「删除类动词 +（用户主目录 / 机器配置目录 / `$HOME` 类变量）」
-  组合、`Write`/`Edit`/`NotebookEdit` 直接写配置目录、卷级破坏（`Format-Volume` /
-  `Clear-Disk` / `diskpart`）、注册表删除（`reg delete` / 删 `HKLM`/`HKU`/`HKCU` 键）、
-  `git clean -x`，一律返回 `permissionDecision: ask` 交人工审核，fail-open；
-  `SessionStart` 另有自检钩子（`guard-selfcheck.cjs`），守卫缺失/未启用时在会话启动
-  时告警。配置文件钩子需 `hooks.enabled: true` 才会运行；不要移除或绕过该钩子。
-  **测试钩子不要用 Git Bash 内联 JSON**（printf 会吃掉 `\\`，JSON 解析失败走
-  fail-open，假「放行」），要用真实进程 + spawn 喂 stdin。
+  `hooks.events.PreToolUse` + `~/.zcode/hooks/guard-destructive.cjs`），两段式：
+  Stage 1 规则初筛——Bash / node_repl 命令文本中「删除类动词 +（用户主目录 / 机器
+  配置目录 / `$HOME` 类变量）」组合、`Write`/`Edit`/`NotebookEdit` 直接写配置目录、
+  卷级破坏（`Format-Volume` / `Clear-Disk` / `diskpart`）、注册表删除（`reg delete` /
+  删 `HKLM`/`HKU`/`HKCU` 键）、`git clean -x`，未命中零开销放行；命中后进 Stage 2
+  AI 审查（`deepseek-flash`，从 `~/.zcode/v2/provider_config.json` 读 deepseek
+  provider 的 baseUrl/apiKey，返回 `needsReview` → `allow`/`ask` 附原因；AI 不可用
+  回退规则 ask；24h 缓存 + 审计日志 `~/.zcode/hooks/ai-review.log`；
+  `ZCODE_GUARD_AI_OFF=1` 关闭 AI 审查）。ZCode 权限模式同步设为 `guarded`
+  （内置危险命令暂停）。`SessionStart` 另有自检钩子（`guard-selfcheck.cjs`），守卫
+  缺失/未启用时在会话启动时告警。配置文件钩子需 `hooks.enabled: true` 才会运行；
+  不要移除或绕过该钩子。**测试钩子不要用 Git Bash 内联 JSON**（printf 会吃掉 `\\`，
+  JSON 解析失败走 fail-open，假「放行」），要用真实进程 + spawn 喂 stdin。
 
 ## 已知边界
 

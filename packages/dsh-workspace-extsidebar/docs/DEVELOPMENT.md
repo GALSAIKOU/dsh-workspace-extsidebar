@@ -261,6 +261,15 @@ AbortController，卸载时取消。
   刷新）作为一个整体收起。紧凑模式与排序已迁移到设置面板（§3.7）。
   展开时收起按钮是行内最后一个图标；收起后只留一条 16px 高的
   `.wsr-filebarHandle` 细条用于重新展开（不是工具条高度的横带，否则等于没让出空间）。
+- **窄栏工具栏折叠（2026-12-22）**：`.wsr-filebar` 是 `container-name:filebar` /
+  `container-type:inline-size` 查询容器。内容盒 ≤500px（约栏宽 ≤517px）时
+  `.wsr-filebarSecondary` 隐藏、`.wsr-iconBtn.wsr-filebarMore` 显示，内容模式的
+  `.wsr-searchModeText` 隐藏，搜索框 padding/gap 收紧；≤340px（约栏宽 ≤357px）时
+  `.wsr-filebarSearch .wsr-findOpt` 隐藏。更多菜单复用 `WsrMenu`，与宽栏按钮共用
+  `startCreate` / `toggleSidePane` / `refreshTree` / `setFileBarCollapsed`，并包含
+  `caseSensitive` / `regex` 勾选项；`.wsr-menu` 增加 `box-sizing:border-box` 使
+  190px 宽度与 `WsrMenu` 的视口夹取一致，贴右缘不再溢出。回归见 `render-smoke` 的
+  `filebar-more`。
 - **两条搜索必须完全独立**（明确需求）：
   - 「文件搜索栏」= `FileTabBody` 的工具条，受 `tabs.fileBarCollapsed` 控制；
   - 「文件内查找」= `FindBar`，查找状态由查看器自己持有：编辑器与代码预览共用
@@ -476,7 +485,9 @@ AbortController，卸载时取消。
   `excludeVcsDirs` / `excludeNodeModules` / `excludeBinary` / `noFollowSymlinks` /
   `respectDotIgnore`，全部持久化。过滤面板里所有开关**统一为「勾选 = 过滤生效」**
   （默认勾选状态 = 原行为；取消勾选才放宽），`filterActive` 在任意项偏离默认时为真、
-  漏斗按钮高亮。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
+  漏斗按钮高亮。10 个复选框（搜索选项 5 个 + 默认规则 5 个）渲染在同一个
+  `.wsr-filterFlags` 自动换行区域里（`flex-wrap`，栏宽决定列数），不再分「默认过滤规则」
+  小节，也不再用每项一个 wrapper 导致逐行堆叠。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
   `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，最多 24 条；末尾的
   `!VCS` 与 `!node_modules` 现在由 `excludeVcs` / `excludeNodeModules` 两个开关控制，
   默认仍追加以保证「硬跳过」优先级，取消后不再追加，且 include glob 才允许点名 VCS 目录）。

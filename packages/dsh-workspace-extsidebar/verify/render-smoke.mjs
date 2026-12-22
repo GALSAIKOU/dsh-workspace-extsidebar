@@ -4136,6 +4136,21 @@ await (async () => {
     const saveShort = propsOf((entry) => entry.props && entry.props.children === "保存为配置…");
     if (saveShort === undefined) throw new Error("the filter panel is missing its save-as-setup action");
 
+    // All flags share one wrapping group (the column width picks how many fit
+    // per line) instead of one full-width row each plus a second section.
+    const panelHosts = hostElements();
+    const flagGroups = panelHosts.filter((el) => el.props && el.props.className === "wsr-filterFlags");
+    if (flagGroups.length !== 1) {
+      throw new Error(`expected one merged filter-flags group, got ${flagGroups.length}`);
+    }
+    const flagLabels = panelHosts.filter((el) => el.props && el.props.className === "wsr-filterFlag");
+    if (flagLabels.length !== 10) {
+      throw new Error(`expected 10 flags in the merged group, got ${flagLabels.length}`);
+    }
+    if (panelHosts.some((el) => el.props && String(el.props.className || "").includes("wsr-filterRulesHead"))) {
+      throw new Error("the separate default-rules heading is still rendered");
+    }
+
     // Delete goes through the centered confirm dialog; cancel keeps the setup.
     render();
     openSetupMenu();
@@ -4187,6 +4202,125 @@ await (async () => {
   }
 })();
 
+// Narrow file toolbar: below the container breakpoint the secondary action
+// buttons fold into a single More menu (and the two inline search flags move
+// into that menu / the filter panel), so the toolbar stays one row without
+// overlapping the search box.
+let filebarMoreOk = false;
+try {
+  for (const needle of [
+    "container-type:inline-size;container-name:filebar",
+    ".wsr-filebarActions{",
+    ".wsr-filebarSecondary{display:flex",
+    ".wsr-iconBtn.wsr-filebarMore{display:none}",
+    "@container filebar (max-width:500px){",
+    ".wsr-searchModeText{display:none}",
+    ".wsr-filebarSecondary{display:none}",
+    ".wsr-iconBtn.wsr-filebarMore{display:flex}",
+    "@container filebar (max-width:340px){.wsr-filebarSearch .wsr-findOpt{display:none}}",
+  ]) {
+    if (!source.includes(needle)) throw new Error(`client.css lost narrow-toolbar rule: ${needle}`);
+  }
+  const savedPrefs = internals.prefsSource.getSnapshot();
+  try {
+    base(undefined, { instances: [file("a.md")], active: activeFile("a.md"), layout: "stacked" });
+    internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+    render();
+    const propsOf = (predicate) => {
+      const found = walkActions().find(predicate);
+      return found === undefined ? undefined : found.props;
+    };
+    const labelOf = (children) => {
+      if (!Array.isArray(children)) return children;
+      const first = children[0];
+      if (typeof first === "string") return first;
+      if (first && first.props) return labelOf(first.props.children);
+      return undefined;
+    };
+    const clickAction = (props) =>
+      props.onClick({
+        currentTarget: { getBoundingClientRect: () => ({ left: 120, top: 30, bottom: 50, right: 146 }) },
+        preventDefault: NOOP,
+        stopPropagation: NOOP,
+      });
+    const moreButton = () => {
+      const props = propsOf((entry) => entry.props && entry.props["aria-label"] === "更多文件操作");
+      if (props === undefined) throw new Error("the narrow toolbar More button is missing");
+      return props;
+    };
+    const openMore = () => {
+      clickAction(moreButton());
+      render();
+    };
+    const menuProps = (label) => {
+      const props = propsOf(
+        (entry) =>
+          entry.props &&
+          entry.props.role === "menuitem" &&
+          labelOf(entry.props.children) === label,
+      );
+      if (props === undefined) {
+        const labels = walkActions()
+          .filter((entry) => entry.props && entry.props.role === "menuitem")
+          .map((entry) => labelOf(entry.props.children));
+        throw new Error(`More menu is missing "${label}" (have ${JSON.stringify(labels)})`);
+      }
+      return props;
+    };
+
+    openMore();
+    for (const label of ["新建目录", "显示文件树侧栏", "刷新文件树", "收起文件搜索栏", "区分大小写", "使用正则表达式"]) {
+      menuProps(label);
+    }
+    // The tree toggle goes through the same handler as the wide button.
+    lastCommit = null;
+    clickAction(menuProps("显示文件树侧栏"));
+    if (lastCommit === null || lastCommit.layout !== "side") {
+      throw new Error("the More menu did not toggle the tree pane");
+    }
+    // Search flags stay reachable as checked toggles from the same menu.
+    render();
+    openMore();
+    clickAction(menuProps("区分大小写"));
+    render();
+    if (internals.prefsSource.getSnapshot().search.caseSensitive !== true) {
+      throw new Error("the More menu did not toggle match case");
+    }
+    openMore();
+    if (menuProps("区分大小写")["aria-checked"] !== true) {
+      throw new Error("the More menu did not mark the active match-case flag");
+    }
+    // New folder opens the inline creator (the wide button's behaviour).
+    base();
+    internals.treeSource.set({ ...internals.treeSource.getSnapshot(), levels: TREE_LEVELS, expanded: [] });
+    render();
+    openMore();
+    clickAction(menuProps("新建目录"));
+    render();
+    const creatorRows = hostElements().filter(
+      (el) => el.props && el.props.className === "wsr-rowInput",
+    );
+    if (creatorRows.length !== 1) {
+      throw new Error(`the More menu new-folder action rendered ${creatorRows.length} creator(s)`);
+    }
+    // Collapsing the whole toolbar is available from the menu as well.
+    base(undefined, { instances: [file("a.md")], active: activeFile("a.md"), layout: "side" });
+    render();
+    openMore();
+    lastCommit = null;
+    clickAction(menuProps("收起文件搜索栏"));
+    if (lastCommit === null || lastCommit.fileBarCollapsed !== true) {
+      throw new Error("the More menu did not fold the file toolbar");
+    }
+    filebarMoreOk = true;
+    console.log("PASS  narrow file toolbar folds secondary actions into the More menu");
+  } finally {
+    internals.prefsSource.set(savedPrefs);
+  }
+} catch (error) {
+  console.log(`FAIL  narrow file toolbar :: ${error && error.message}`);
+}
+
 const total =
   passed +
   (settingsOk ? 1 : 0) +
@@ -4235,7 +4369,8 @@ const total =
   (instRowsOk ? 1 : 0) +
   (largeFilePerfOk ? 1 : 0) +
   (physicalLinesOk ? 1 : 0) +
-  (searchPresetsOk ? 1 : 0);
-const expected = scenarios.length + 47;
-console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, go-to-line ${goToLineOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, path-split ${pathSplitOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, copy-name ${copyNameOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}, inst-rows ${instRowsOk ? "ok" : "FAILED"}, large-file ${largeFilePerfOk ? "ok" : "FAILED"}, physical-lines ${physicalLinesOk ? "ok" : "FAILED"}, search-presets ${searchPresetsOk ? "ok" : "FAILED"}`);
+  (searchPresetsOk ? 1 : 0) +
+  (filebarMoreOk ? 1 : 0);
+const expected = scenarios.length + 48;
+console.log(`\nrender smoke: ${passed}/${scenarios.length} scenarios, settings ${settingsOk ? "ok" : "FAILED"}, types ${typeBarOk ? "ok" : "FAILED"}, integrity ${integrityOk ? "ok" : "FAILED"}, drop ${dropOk ? "ok" : "FAILED"}, creation ${creatorOk ? "ok" : "FAILED"}, menu ${menuOk ? "ok" : "FAILED"}, pane-layout ${paneLayoutOk ? "ok" : "FAILED"}, layout-switch ${layoutSwitchOk ? "ok" : "FAILED"}, tree-reveal ${treeRevealOk ? "ok" : "FAILED"}, hook-order ${hookOrderOk ? "ok" : "FAILED"}, concession ${concessionHookOk ? "ok" : "FAILED"}, conceded-null ${concededNullOk ? "ok" : "FAILED"}, boundary ${boundaryRecoverOk ? "ok" : "FAILED"}, shortcuts ${shortcutOk ? "ok" : "FAILED"}, go-to-line ${goToLineOk ? "ok" : "FAILED"}, selection-prefill ${selectionPrefillOk ? "ok" : "FAILED"}, crlf-find ${crlfFindOk ? "ok" : "FAILED"}, highlight ${highlightOk ? "ok" : "FAILED"}, content ${contentStreamOk ? "ok" : "FAILED"}, content-run ${contentRunOk ? "ok" : "FAILED"}, name-run ${nameRunOk ? "ok" : "FAILED"}, filter-flags ${filterFlagsOk ? "ok" : "FAILED"}, persist ${searchPersistOk ? "ok" : "FAILED"}, path-open ${externalOpenOk ? "ok" : "FAILED"}, path-split ${pathSplitOk ? "ok" : "FAILED"}, autosave ${autoSaveOk ? "ok" : "FAILED"}, empty-edit ${emptyEditOk ? "ok" : "FAILED"}, compact-chain ${compactChainOk ? "ok" : "FAILED"}, tortoise-menu ${tortoiseMenuOk ? "ok" : "FAILED"}, tortoise-tab ${tortoiseTabOk ? "ok" : "FAILED"}, tortoise-tab-extra ${tortoiseTabExtraOk ? "ok" : "FAILED"}, tortoise-nested ${tortoiseNestedOk ? "ok" : "FAILED"}, terminal-close ${terminalCloseOk ? "ok" : "FAILED"}, confirm-dialogs ${confirmDialogsOk ? "ok" : "FAILED"}, pane-compact ${paneCompactOk ? "ok" : "FAILED"}, tree-pane-guard ${treePaneGuardOk ? "ok" : "FAILED"}, find-replace ${findReplaceOk ? "ok" : "FAILED"}, gear-icon ${gearIconOk ? "ok" : "FAILED"}, name-opts ${nameSearchOptsOk ? "ok" : "FAILED"}, search-path ${searchPathLabelOk ? "ok" : "FAILED"}, gutter-scroll ${gutterScrollOk ? "ok" : "FAILED"}, desktop-reveal ${desktopRevealOk ? "ok" : "FAILED"}, copy-name ${copyNameOk ? "ok" : "FAILED"}, html-autoedit ${htmlAutoEditOk ? "ok" : "FAILED"}, inst-rows ${instRowsOk ? "ok" : "FAILED"}, large-file ${largeFilePerfOk ? "ok" : "FAILED"}, physical-lines ${physicalLinesOk ? "ok" : "FAILED"}, search-presets ${searchPresetsOk ? "ok" : "FAILED"}, filebar-more ${filebarMoreOk ? "ok" : "FAILED"}`);
 process.exit(total === expected ? 0 : 1);
