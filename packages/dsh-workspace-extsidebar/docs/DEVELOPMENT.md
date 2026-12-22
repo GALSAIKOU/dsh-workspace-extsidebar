@@ -1,5 +1,12 @@
 # 开发文档：dsh-workspace-extsidebar
 
+> **L2 独立进程现状（2026-12-22）**：当前默认入口是薄壳 `shell-client.js`（跨源 iframe / 可选 Desktop
+> webview + 自动回退 / 远程同源代理与独立窗口降级 + 上下文/终端/持久化桥），工作台 UI 与数据路由运行在
+> 独立 Workbench Daemon 进程，Host 仅注册 `/workspace-region/daemon` 生命周期与代理薄路由；高级视图
+> 已全部迁入 `standalone/`，旧 `client.js` 与 `verify/render-smoke.mjs` 已从仓库删除。Phase 3/4 架构、
+> 容器与安全策略、终端桥、迁移同步与真机证据见 `docs/DESIGN-l2-standalone.md`。下文 §1 架构图与
+> `client.js` 相关说明为历史完整 UI 的维护参考（当前实现以 `standalone/app.js` / `state.js` 为准）。
+
 面向本仓库维护者与二次开发者。阅读顺序：本文件 → `DESIGN.md`（设计定稿与证据链）→
 `../../docs/LESSONS.md`（交付期踩坑机制总结）。
 

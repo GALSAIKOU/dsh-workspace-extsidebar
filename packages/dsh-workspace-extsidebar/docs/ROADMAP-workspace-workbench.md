@@ -1,5 +1,11 @@
 # 第四栏 = 工作区版 Better-Sidebar：完整能力规划
 
+> **L2 独立进程现状（2026-12-22）**：架构已切换为 DSH 薄壳 + 独立 Workbench Daemon + 独立 UI
+> （`docs/DESIGN-l2-standalone.md`）；Phase 2 高级视图已全部迁入（分屏/页签菜单/批量关闭、HTML 沙箱/
+> JSONL/Markdown TOC/Mermaid、文件内查找/行跳转/替换、搜索预设、紧凑目录链），终端经可选 DSH 桥
+> 提供，任务页无公开数据源保持占位；旧 `client.js` 与 `verify/render-smoke.mjs` 已删除。
+> 本文件保留完整能力路线图与历史决策参考。
+>
 > 目标：把 `dsh-workspace-extsidebar`（第四栏）建成**工作区作用域的完整工作台**，
 > 功能集合对标 better-sidebar，全部能力均纳入规划，按批次推进。
 >

@@ -246,8 +246,37 @@ git -c http.sslBackend=schannel -c http.curloptResolve=github.com:443:140.82.113
 
 ## 已知边界
 
-- `verify/render-smoke.mjs` 是插件作者提供的渲染矩阵测试，随插件一起分发；本仓将其纳入
-  自动门禁，但**不修改其断言**，除非确认为真实缺陷。
+- 旧 `client.js` 与 `verify/render-smoke.mjs` 已于 2026-12-22 删除（L2 独立进程改造完成后）；独立 UI 的
+  自动门禁改为 `standalone-ui-smoke.mjs`、`daemon-smoke.mjs`、`phase3-smoke.mjs`、`shell-ui-smoke.mjs`、
+  `phase4-smoke.mjs`，真实浏览器项无 Chromium/IPv6 loopback 时 SKIP，真机容器/远程/Desktop 以隔离
+  DSH 实例 + CDP 证据验收（见 `packages/dsh-workspace-extsidebar/docs/DESIGN-l2-standalone.md`）。
 - 真机 UI 的 Electron 窗口自动化不在自动门禁内（宿主无稳定测试接口），但**每次改动的
   真机复验是强制项**，以 `tests/ACCEPTANCE.md` 清单 + 手动 / CDP 操作 +
   `tests/capture-screen.ps1` 取证代替。
+
+## 2026-12-22 L2 独立进程：连接池、webview 桥与代理经验
+
+- **同源连接池 6 连接陷阱**：每展开目录开一条长连接 NDJSON watch，在第 7 个目录时耗尽 Chromium
+  对同源 HTTP/1.1 的 6 连接配额，后续 fetch（stat/save/搜索）全挂、界面像假死。改为每工作区
+  单连接 `POST /workspace-region/daemon/watch {sessionId, paths}` 多路径流（帧带 `path`），并保留
+  `root ""` 路径处理；新增测试必须覆盖多目录 + 根目录变更。
+- **webview guest 不是 iframe**：Desktop `<webview>` guest 里 `window.parent === window`，
+  `window.parent.postMessage` 不会到达宿主；宿主→guest 用 `webview.contentWindow.postMessage`，
+  guest→宿主用 `console.log` 前缀消息由宿主监听 `webview` 的 `console-message`。这类桥必须带
+  每租约随机 bridge id（HTML 沙箱预览等子内容也能 console.log，仅按前缀会可伪造），限制消息大小，
+  避免 console 格式化改写 payload（`%` 编码为 JSON `\u0025`）。CSP `script-src 'self'` 会拦
+  `contentWindow.eval`，CDP 验证要 attach 子 frame/executionContext 而不是 eval。
+- **`dom-ready` 不是一次性的**：webview 每次导航都会触发 `dom-ready`；只挂监听而不加
+  `urlRequested` 守卫会在回调里再次 `loadURL`，形成重载循环并最终 `ERR_ABORTED` 误触发回退。
+  `loadURL` 的 Promise 拒绝需按 `ERR_ABORTED` 忽略，但首轮失败之外的可重试错误走回退。
+- **回退容错**：webview 租约 API 属 Desktop 内部 preload 且对象冻结（不可 monkey-patch 测试），
+  所有失败路径（acquire 拒绝、加载失败、异常 origin 导航、guest `render-process-gone`/`destroyed`、
+  15s 未 ready）统一释放 lease、写 `diag.webviewFallback` 并切换回同 daemon 的跨源 iframe；真实
+  Desktop 用 CDP `Page.crash` 触发 guest 崩溃验证回退。
+- **远程 Web 同源代理**：Host 代理只转发白名单请求头，剥离 DSH cookie/Origin/Referer，从
+  `Authorization: Bearer` 或同源 `wsr_token` cookie 翻译为 daemon bearer；代理路径必须保持
+  `/workspace-region/daemon/proxy` 前缀（独立 UI 用 `currentScript.src` 推导 base path，全部资源
+  相对/前缀化）。顶层独立窗口直开同样经代理 + `#access_token`，启动后 `history.replaceState` 清 hash。
+- **验证用 DSH 远程模式**：用 `--trusted-host remote.test` + 浏览器 `--host-resolver-rules=MAP remote.test`
+  指向本机回环，可在不碰真实网络的前提下验证非 loopback 页面的 proxy 策略；注意 DSH 连接围栏会
+  拒绝未列入 trustedHosts 的非 loopback Host，先加 `--trusted-host` 否则请求只返回 `forbidden`。

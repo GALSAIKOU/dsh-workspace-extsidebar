@@ -1,5 +1,12 @@
 # 工作区侧边栏（第四布局区域）设计方案
 
+> **L2 独立进程现状（2026-12-22）**：Phase 2–5 已全部落地——默认 `./client` 入口为
+> 薄壳 `shell-client.js`（跨源 iframe / 可选 Desktop webview + 回退 / 远程同源代理 + 独立窗口降级），
+> 工作台 UI 在 daemon 独立进程的 `standalone/` 运行，Host 仅注册 `/workspace-region/daemon` 生命周期与
+> 代理薄路由；新架构、容器与安全策略、终端桥、持久化迁移/同步与阶段证据见
+> `docs/DESIGN-l2-standalone.md`。本文件保留历史完整 UI 的设计定稿与产品契约参考；旧 `client.js` 与
+> `verify/render-smoke.mjs` 已从仓库删除。
+>
 > 插件名（显示名）：**工作区侧边栏**
 > 目标布局：`|左侧会话列表|会话区域|右侧会话绑定侧边栏|右侧工作区绑定侧边栏|`
 > 文档状态：v1 实现完成并经 B1 工作台化（两层页签 + 只读文件页）；fork + 插件均已构建并链接进 profile

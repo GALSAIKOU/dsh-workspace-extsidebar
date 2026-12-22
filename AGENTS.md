@@ -21,14 +21,15 @@
 
 | 路径 | 角色 | 关键点 |
 |---|---|---|
-| `插件根/client.js` | 客户端半：第四栏全部 UI、状态、交互（约 8.8k 行） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；改前先定位相关段落 |
-| `插件根/index.js` | Host 半入口：`inject` + `apply` + 路由表 | 实现在 `插件根/host/`（共享层 log/wire/router/workspace/chunks/ripgrep/search-globs + `routes/` 按路由组一文件）；Node ESM；含连接围栏、工作区包含性检查、原子写；改动需重建 fiber 或重启 DSH |
+| `插件根/shell-client.js` | 默认 `./client` 薄壳：DSH 页面唯一加载的客户端插件（workspacebar 座位容器 = 跨源 iframe 或可选 Desktop webview + 回退、入口/设置/快捷键、postMessage/console 桥、持久化迁移同步） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；token 只经 postMessage，不进 iframe URL/日志；Desktop webview 失败/崩溃自动回退 iframe |
+| `插件根/standalone/` | 独立工作台 UI（vendor React 18、自有 CSS/词典/静态壳）：`app.js`（视图）、`state.js`（状态/持久化）、`api.js`（daemon 客户端/代理 base）、`i18n.js`（zh/en）、`style.css`、`index.html`、`primitives.js` | 由 daemon 静态托管；所有 UI/交互/高级查看器/终端页在此；改文案同步 `i18n.js` zh/en |
+| `插件根/daemon/` | 独立 Workbench Daemon 进程（`main.js` CLI/生命周期/`--token-stdin`、`server.js` HTTP 路由/loopback token 围栏/静态壳/chunk） | Node ESM；与 DSH 进程隔离；Host 懒拉起、经 stdin 收 token；数据路由 `host/routes/*` 仅由 daemon 复用 |
+| `插件根/index.js` + `插件根/host/` | Host 入口 + 共享层 + `host/routes/*`：`index.js` 仅注册 `daemon-shell.js` 生命周期/代理薄路由；`host/daemon-manager.js` 拉起/重启/回收 daemon；`host/daemon-proxy.js` 同源代理；`host/routes/daemon.js` list/watch；`host/routes/{fs,git,vcs,raw,res,...}` 仅 daemon 挂载 | Node ESM；连接 `isTrustedRequest` 围栏、工作区包含性检查、8 MB JSON 上限、原子写；Host 半改动需重建 fiber 或重启 DSH |
 | `插件根/vcs.js` | 纯 SVN 文本解析 | `tests/host-smoke.mjs` 按路径直接 import，保持在插件根不移动 |
-| `插件根/chunks/markdown.js` | 自绘 markdown 渲染器（懒加载 chunk） | 首开 markdown 才注入；不要内联进 `client.js` |
+| `插件根/chunks/markdown.js` | 自绘 markdown 渲染器（懒加载 chunk） | 独立 UI 首开 markdown 才注入；不要内联进 `app.js` |
 | `插件根/chunks/mermaid.min.js` | Mermaid 浏览器构建（第三方） | 不手改 |
-| `插件根/locale/{zh,en}.json` | 插件市场元数据（`meta.title` / `meta.description`） | **UI 词典不在这里**，在 `client.js` 顶部 `zh` / `en` 两个对象 |
-| `插件根/verify/render-smoke.mjs` | 34 场景 + 附加项渲染冒烟 | 门禁用；不改断言（除非确认为真实缺陷） |
-| `插件根/docs/*.md` | DEVELOPMENT / DETAIL / USAGE / ROADMAP / 文件页交互设计 | 改行为前先读对应章节；设计定稿在顶层 `插件根/DESIGN.md` |
+| `插件根/locale/{zh,en}.json` | 插件市场元数据（`meta.title` / `meta.description`） | **UI 词典不在这里**，在 `standalone/i18n.js` 的 zh/en 词典 |
+| `插件根/docs/*.md` | L2 设计 / DEVELOPMENT / DETAIL / USAGE / ROADMAP / 文件页交互设计 | 改行为前先读对应章节；L2 正本 `插件根/docs/DESIGN-l2-standalone.md`；历史设计稿 `插件根/DESIGN.md` |
 | `forks/dsh-client-ui-layout-4col/lib/client.js` | 四栏布局：第四轨道 + `workspacebar` 座位 + 第三个拖柄 | 与上游差异保持**只增不改**；宿主升级需重基线 |
 | `forks/dsh-client-ui-layout-4col/lib/index.js` | fork 的 Host 半（空 `apply`） | 与上游一致，通常不动 |
 | `vendor/ripgrep/@vscode/` | 内容搜索 ripgrep 兜底（win32-x64） | 第三方二进制，不修改、不擅自升级 |
@@ -45,10 +46,12 @@
 
 改动生效方式：
 
-- 客户端半（`client.js`）→ HMR 即时生效。
-- Host 半（`index.js`）→ 需重建 fiber（`plugin_manager set_bundle <name> false` 再 `true`）或重启 DSH。
+- 薄壳（`shell-client.js`）→ DSH 客户端 HMR / 刷新页面。
+- 独立 UI（`standalone/*`）→ 刷新页面或重开独立窗口；静态资源由 daemon 每次请求读取。
+- daemon / 共享路由（`daemon/*`、`host/routes/*`）→ `POST /workspace-region/daemon/restart` 或重建 fiber/重启 DSH。
+- Host 生命周期/代理（`index.js`、`host/daemon-manager.js`、`host/daemon-proxy.js`）→ 重建 fiber 或重启 DSH。
 - fork 侧 → 需重启页面（bootstrap 批模块）。
-- `chunks/*` → 刷新页面。
+- `chunks/*` → 刷新页面（浏览器缓存由版本/hash 失效）。
 
 ## 2. 硬约束（违反即事故）
 
@@ -108,22 +111,32 @@
 ### 2.6 工程约束
 
 - 两个 bundle **无 npm 运行时依赖**，不做构建、不加 TS / 打包器；新增依赖必须先问。
-- `client.js`、fork 的 `lib/client.js` 是浏览器 classic script；`index.js` 是 Node ESM。
-  保持文件既有风格，不做全文件格式化。
+- `shell-client.js`、fork 的 `lib/client.js` 是浏览器 classic script；`standalone/*` 为浏览器脚本；
+  `index.js` / `daemon/*` / `host/*` 是 Node ESM。保持文件既有风格，不做全文件格式化。
 - 所有 `.ps1` 必须 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码会报假语法错误；
   `check-static.ps1` 有断言）。
-- `client.js` 的 UI 文案必须同时加到 `zh` 与 `en` 词典；`locale/*.json` 只放插件元数据。
+- `standalone/i18n.js` 的 UI 文案必须同时加到 zh/en 词典；`shell-client.js` 壳文案同时在自身 `zh`/`en`；
+  `locale/*.json` 只放插件元数据。
 - `chunks/mermaid.min.js`、`vendor/` 为第三方产物，不手改。
-- `verify/render-smoke.mjs` 纳入门禁，但不修改其断言（除非用户确认是真实缺陷）。
+- 独立 UI 测试以 `tests/standalone-ui-smoke.mjs` / `tests/daemon-smoke.mjs` / `tests/shell-ui-smoke.mjs` /
+  `tests/phase3-smoke.mjs` / `tests/phase4-smoke.mjs` 为准；旧 `client.js` 与 `verify/render-smoke.mjs`
+  已删除，不要重新引入。
+- 安全不变量：token 只经 stdin 进入 daemon、经已认证 Host bootstrap/postMessage 交付；iframe URL/
+  location 与 webview `getURL` 不含 token；Webview 容器只使用 Desktop 官方 `dshDesktop.browser` lease
+  API，并保留自动回退 iframe；远程 Web 通过同源代理 `/workspace-region/daemon/proxy/*`，代理必须
+  剥离 DSH cookie/Origin/Referer 并翻译 bearer/`wsr_token`；webview guest→壳 console 桥带 per-lease
+  bridge id，只接受当前 guest 且限制 4MB，防止 HTML 预览等子内容伪造。
 
 ## 3. 任务路由：改什么，跑什么
 
 | 改动类型 | 主要文件 | 最低验证 |
 |---|---|---|
-| 第四栏 UI / 交互 / 状态 | `插件根/client.js` | `node --check` + `render-smoke.mjs`；改 `WorkspaceBarRoot` / `FileTabBody` / 查看器后渲染冒烟**必须**跑 |
-| Host 路由 / 文件读写 / Git | `插件根/index.js` + `插件根/host/**` | `.\tests\run-all.ps1`；涉及安装/profile 再加 `-WithInstallTempProfile`；真机验证对应页 |
+| 独立 UI / 交互 / 状态 / 高级查看器 | `standalone/{app,state,api,i18n,style}.*` | `node --check` + `standalone-ui-smoke.mjs`；改查看器/分屏/终端/查找/代理时该冒烟**必须**跑 |
+| 薄壳容器 / 桥 / 桌面 webview / 代理客户端 | `shell-client.js` | `node --check` + `phase3-smoke.mjs` + `shell-ui-smoke.mjs` + `phase4-smoke.mjs`；真机验证对应容器（隔离 DSH Web/Desktop） |
+| daemon / 共享路由 / 文件读写 / Git | `daemon/*` + `host/routes/*` | `.\tests\run-all.ps1`；涉及安装/profile 再加 `-WithInstallTempProfile`；真机验证对应页 |
+| Host 生命周期/代理/安全围栏 | `index.js` + `host/daemon-manager.js` + `host/daemon-proxy.js` + `host/routes/daemon-shell.js` | `phase3-smoke.mjs` + `run-all.ps1`；真机验证远程代理/重启/退出清理 |
 | 四栏布局 / 座位 / 拖拽 | `forks/dsh-client-ui-layout-4col/lib/client.js` | `.\tests\run-all.ps1 -WithInstallTempProfile` + 真机 R1–R3；页面重启 |
-| 文案 / 本地化 | `插件根/client.js` 的 `zh`/`en`（必要时 `locale/*.json` meta） | `.\tests\check-static.ps1` + `render-smoke.mjs` |
+| 文案 / 本地化 | `standalone/i18n.js`（zh/en）与 `shell-client.js` 词典（必要时 `locale/*.json` meta） | `.\tests\check-static.ps1` + `standalone-ui-smoke.mjs` |
 | 安装 / 打包 | `tools/*.ps1` | `.\tests\run-all.ps1 -WithInstallTempProfile` + `.\tools\build-offline.ps1 -Zip` + SHA256 回验 |
 | 文档 / 记忆 | `*.md`、`notes/` | `.\tests\check-pii.ps1`；结构调整后同步 `README.md` 与本文件 |
 | 发版 | 版本 + `CHANGELOG.md` + tag + 离线包；流程见 `docs/RELEASE.md` | 全部门禁 + 真机三层（`tests/ACCEPTANCE.md`）+ 产物 SHA256 回验 |
@@ -134,24 +147,25 @@
 |---|---|---|
 | 静态 | `.\tests\check-static.ps1` | JS 语法、JSON、包元数据、旧名残留、PS1 BOM |
 | 隐私 | `.\tests\check-pii.ps1` | 绝对用户路径、邮箱、内网 IP、密钥/私钥、赋值口令、手机号、本机机器名 |
-| 渲染 | `node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs` | 组件体执行期错误（TDZ、未声明标识符、自检误判）；`node --check` 抓不到 |
 | 组合 | `.\tests\verify-composition.ps1` | `--dump-config`：两个 bundle 是否进入组合、是否可解析、loader 行 |
 | 隔离安装 | `.\tests\install-temp-profile.ps1` | 临时 DSH home 安装 → 断言 → 卸载复原，不碰真实 profile |
-| 真机 UI | `tests/ACCEPTANCE.md` + `.\tests\capture-window.ps1` | 第四栏、窄窗让位、持久化、右侧栏回归 R1–R5 |
+| Host/Daemon | `node .\tests\host-smoke.mjs`、`node .\tests\daemon-smoke.mjs` | 共享路由、生命周期、token/围栏、流式搜索/替换/读取/背压、静态壳、单实例、stdin 握手 |
+| 独立 UI | `node .\tests\standalone-ui-smoke.mjs` | 真实 headless Edge/CDP：树/搜索/替换/编辑保存/高级查看器/分屏/代理挂载/零异常（无浏览器时 SKIP） |
+| 薄壳/桥 | `node .\tests\phase3-smoke.mjs`、`node .\tests\shell-ui-smoke.mjs`、`node .\tests\phase4-smoke.mjs` | Host 生命周期/围栏/代理、跨源 iframe OOPIF 与 postMessage/终端桥、迁移/同步、可选 Desktop webview 与独立窗口标记 |
+| 真机 UI | `tests/ACCEPTANCE.md` + `.\tests\capture-window.ps1` | 隔离 DSH Web/Desktop 真机容器/代理/webview、第四栏、窄窗让位、持久化、右侧栏回归 R1–R5 |
 
 - 默认全量：`.\tests\run-all.ps1`；**涉及安装 / 卸载 / profile 路径必须加
   `-WithInstallTempProfile`**。
-- **每次改动后必须真机复验（强制）**：门禁全绿不等于完成。客户端半改完必须在
-  运行中的 DSH 第四栏实际操作改动路径；Host 半改完必须重建 fiber 或重启 DSH 后再操作。
-  真机复验必须有证据（截图 / 录屏 / CDP 断言输出），放 `tmp/evidence/`，并在汇报中写明
+- **每次改动后必须真机复验（强制）**：门禁全绿不等于完成。客户端/薄壳/独立 UI 改完必须在
+  隔离 DSH Web 或 Desktop 真机实际操作改动路径；Host/daemon 改完必须重启 daemon/重建 fiber 或重启 DSH
+  后再操作。真机复验必须有证据（截图 / 录屏 / CDP 断言输出），放 `tmp/evidence/`，并在汇报中写明
   复验了哪条路径。只有本机没有 DSH 且无法启动时才允许跳过，且必须在汇报中说明。
 - **宿主 DSH 升级后必须重跑三层验收**（`run-all.ps1 -WithInstallTempProfile` + 真机表 +
   fork 重基线评估），三层全过才算完成。
 - 只改文档 / 纯前端且本机没有 DSH 时，可 `-SkipComposition`；汇报中必须写明跳过了哪层。
 - 真机按 `tests/ACCEPTANCE.md` 编号执行并截图 / 录屏；证据放 `tmp/evidence/`，不入库。
-- **不要为了让测试变绿而修改 `render-smoke.mjs` 的断言**。确认误报也要先和用户确认。
-- 第四栏空白先跑渲染冒烟，不要只做 `node --check`；诊断判读见
-  `插件根/docs/DEVELOPMENT.md` §6.1–§6.2。
+- 第四栏空白先跑 `standalone-ui-smoke.mjs` / `phase3-smoke.mjs`，不要只做 `node --check`；
+  诊断判读见 `插件根/docs/DEVELOPMENT.md` §6–§7。
 
 ## 5. 常用命令
 
@@ -174,7 +188,12 @@ $env:DSH_HOME = '<repo 绝对路径>\test-home'
 .\tests\run-all.ps1 -SkipComposition
 .\tests\check-static.ps1
 .\tests\check-pii.ps1
-node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
+node .\tests\host-smoke.mjs
+node .\tests\daemon-smoke.mjs
+node .\tests\standalone-ui-smoke.mjs
+node .\tests\phase3-smoke.mjs
+node .\tests\shell-ui-smoke.mjs
+node .\tests\phase4-smoke.mjs
 .\tests\verify-composition.ps1
 .\tests\install-temp-profile.ps1 [-Dev] [-Keep]
 
@@ -188,15 +207,16 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 
 ## 6. 工作方式
 
-- **先读后改**：涉及 UI 先读 `插件根/client.js` 对应段落 +
-  `插件根/docs/DESIGN-files-interaction.md`；涉及架构先读 `插件根/DESIGN.md` 与
+- **先读后改**：涉及 UI 先读 `插件根/standalone/app.js` 对应段落 +
+  `插件根/docs/DESIGN-files-interaction.md`；涉及薄壳/容器先读 `shell-client.js` +
+  `插件根/docs/DESIGN-l2-standalone.md`；涉及架构先读 `插件根/DESIGN.md` 与
   `插件根/docs/DEVELOPMENT.md`；涉及维护决策先读 `docs/LESSONS.md`。
 - **最小改动**：不做无关重构、不顺手升级依赖、不批量格式化；保持与周围代码一致的命名与写法。
 - **不伪造验证**：没跑的命令不要声称通过；真机项没有截图 / 录屏不算签收。无法执行时明确
   说明原因与影响。
 - **每次改动后自行真机复验（强制）**：用户已授权 agent 自行退出并重启 DSH 客户端，
   不必逐次确认。改完必须按 §4 真机层在运行中的界面实际操作改动路径并留证，**不得**
-  用 `render-smoke` / 单元测试 / 代码走查代替；无法复验时明确说明原因与影响。
+  用 `standalone-ui-smoke` / 单元测试 / 代码走查代替；无法复验时明确说明原因与影响。
   **取证优先按 `docs/TEMP-VERIFICATION-HOME.md` 用隔离 home / 隔离实例**；只有隔离环境
   确实覆盖不了被测路径时才动主实例。若动主实例：重启前记录主进程命令行与窗口矩形；
   临时参数（如 `--remote-debugging-port=<port>`）只用于取证，收尾必须去掉并按原参数重启，
@@ -221,7 +241,7 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 
 | 症状 | 先查 |
 |---|---|
-| 第四栏整片空白 | 先跑 `render-smoke.mjs`；再读 `localStorage[dsh.workspace-region.diag.v1]`：无 `boot` = 客户端没加载；`rev` 旧 = 缓存；`gate` 某项为假 = 闸门；`errors` = 渲染抛错。详见 `DEVELOPMENT.md` §6–§7 |
+| 第四栏整片空白 / 远程 Web 失败 | 先跑 `standalone-ui-smoke.mjs` / `phase3-smoke.mjs`；读 `localStorage[dsh.workspace-region.diag.v1]`：无 `boot` = 客户端没加载；`rev` 旧 = 缓存；`webviewFallback` = Desktop webview 已回退 iframe；远程 Web 检查 `/workspace-region/daemon/proxy` 与功能 `remoteHint`；详见 `DEVELOPMENT.md` §6–§7 |
 | 设置 → 插件没有条目 / 第四栏不出现 | `verify-composition.ps1`；检查 profile 的 `dsh.profile.bundles`、`node_modules` junction、`--dump-config` 的 `cannot resolve` |
 | 脚本中文乱码 / 报假语法错误 | `.ps1` 缺少 UTF-8 BOM |
 | 安装被拒绝 | DSH Desktop 正在运行；先完全退出 |
@@ -235,8 +255,8 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 - 维护经验正史：`docs/LESSONS.md`
 - 临时验证工作区规范（任何需要启动 DSH / 写 profile / 有界面复验的任务先读）：
   `docs/TEMP-VERIFICATION-HOME.md`
-- 架构与契约：`插件根/DESIGN.md` → `插件根/docs/DEVELOPMENT.md`
-  （§2 契约、§3 交互决策、§6 调试、§7 速查）
+- 架构与契约：`插件根/docs/DESIGN-l2-standalone.md`（L2 正本）→ `插件根/DESIGN.md` →
+  `插件根/docs/DEVELOPMENT.md`（§2 契约、§3 交互决策、§6 调试、§7 速查）
 - 文件页交互：`插件根/docs/DESIGN-files-interaction.md`
 - 能力规划：`插件根/docs/ROADMAP-workspace-workbench.md`
 - 使用说明：`插件根/docs/USAGE.md`、`插件根/docs/DETAIL.md`

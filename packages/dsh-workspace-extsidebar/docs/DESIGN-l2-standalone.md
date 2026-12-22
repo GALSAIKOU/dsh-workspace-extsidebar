@@ -1,0 +1,365 @@
+# L2 独立进程方案与推进计划（daemon + 独立 UI）
+
+> 状态：已完成（2026-12-22 立项；Phase 0/1 容器与 daemon 落地；Phase 2 核心视图、高级视图（分屏/页签菜单/
+> 搜索预设/紧凑目录链/批量关闭、HTML 沙箱/JSONL/Markdown TOC/Mermaid、文件内查找/行跳转/替换）全部迁入
+> 独立 UI；Phase 3 薄壳/上下文桥/生命周期；Phase 4 可选 DSH 终端桥、任务诚实占位、旧持久化迁移/同步、
+> Host 仅保留 daemon 生命周期薄路由；Phase 5 删除仓库内旧 `client.js` 与 `verify/render-smoke.mjs`、远程 Web
+> 同源代理与独立窗口降级、Desktop 可选 `<webview>` 容器与自动回退、单连接多路径 watch 修复，并完成隔离
+> DSH Web/Desktop 真机复验）
+> 范围：`packages/dsh-workspace-extsidebar`（第四栏工作台）
+> 关联讨论稿：仓库外任务记录 `AItmp/2026-12-22-extsidebar-perf-isolation/discussion.md`
+> 分支：`feat/l2-standalone-process`（基于 `feat/remove-functional-limits` HEAD `bab383c`）
+
+## 1. 目标与非目标
+
+**目标（L2）**
+
+1. 把第四栏的后端重活从 DSH 后端进程搬出，成为独立的 **Workbench Daemon** 进程：
+   自有事件循环、内存、文件/搜索/替换/Git/VCS 子进程与状态，可独立限流、取消、重启。
+2. 把第四栏 UI 从 DSH renderer 搬出，成为独立的 **Standalone UI** 渲染进程：
+   独立 origin/文档/主线程，不再把大文件渲染、搜索结果挂载、Markdown/Mermaid 解析压在 DSH 页面主线程。
+3. DSH 侧收敛为 **薄壳**：第四栏 `workspacebar` 座位只承载容器（iframe / Desktop webview / 窗口入口）
+   与上下文桥（工作区路径、主题、宽度/显隐、可选 DSH 专属能力），不再在 DSH 页面加载 790 KB 的完整 UI 与重业务代码。
+4. 保持现有产品语义与安全边界：工作区包含性检查、连接/令牌围栏（由 DSH 围栏转为 daemon 自有围栏或壳侧代理）、
+   8 MB JSON body 上限、原子写、持久化按工作区隔离、绝不复用会话侧边栏键域。
+
+**非目标（本阶段不做）**
+
+- L3 完全独立产品（自带运行时/安装器/更新器、脱离 DSH 安装）——保留为后续可选形态。
+- 重写全部编辑器/终端能力——先保证架构可推进、现有能力逐步迁移；终端 PTY 自建方案单独评估。
+- 修改 DSH 安装包（`app.asar` 完整性校验禁止重打包）；Desktop 原生 `WebContentsView` 容器需上游支持。
+
+## 2. 目标架构
+
+```
+┌─ DSH 薄壳（仍在 DSH 进程/页面内，保持轻量）────────────────────────────┐
+│ Host: index.js 只做启动/探测 daemon + 返回 bootstrap（后续阶段）           │
+│ Client: workspacebar 座位容器（iframe / Desktop webview / 打开独立窗口）  │
+│         转发 workspace/theme/尺寸/显隐上下文，不再承载业务与重 UI           │
+└────────────────────────────────────────────────────────────────────────┘
+                 │ bootstrap: url + token + workspace context
+                 ▼
+┌─ Workbench Daemon（独立 Node 进程，自有事件循环/内存）──────────────────┐
+│ daemon/server.js   仅 loopback 临时端口 HTTP + 静态 UI                    │
+│   ├─ 认证围栏      随机 token（Authorization / 可选 cookie）+ Host/Origin 校验 │
+│   ├─ 工作区注册表  id/title/root；合成 sessionId 映射（供既有路由复用）     │
+│   ├─ daemon 专属    bootstrap / list / watch（替代 DSH workspaceFiles）     │
+│   └─ 复用 host/    fs/*、res/*、raw、git/*、vcs/*、bundle/*、clientlog     │
+│       （routes 保持原有协议；通过 ctx 适配层提供 workspaceRootOf）          │
+│ 资源治理：并发池/背压/取消/内存上限（后续增量逐步补齐）                     │
+└────────────────────────────────────────────────────────────────────────┘
+                 │ 同源 HTTP（Authorization Bearer / 静态资源）
+                 ▼
+┌─ Standalone UI（独立渲染进程）──────────────────────────────────────────┐
+│ standalone/index.html + app.js + style.css（当前阶段为最小引导工作台）     │
+│ 自有文档/全局样式/状态与存储；后续迁入现有 UI 组件、Worker 与虚拟化         │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### 2.1 进程与端口
+
+- daemon 只绑定 loopback 地址（IPv4 或 IPv6 loopback，拒绝非 loopback host 参数），端口默认 `0` 由系统分配；
+  Host 管理器按 DSH 页面 loopback 家族反向选择 daemon 绑定地址（页面 IPv4 → daemon `::1`，页面
+  IPv6/`localhost` → daemon IPv4）确保跨 site OOPIF，失败回退另一家族。
+- HTTP 服务使用 Node 内置 `node:http`，无新增 npm 依赖、无构建步骤。
+- 静态资源：
+  - `/` → `standalone/index.html`；
+  - `/assets/<name>` → `standalone/` 下允许的静态文件（`app.js`、`style.css` 等）；
+  - `/workspace-region/bundle/*` → 复用 `host/chunks.js`（现有 markdown/mermaid/xterm chunk）。
+- 现有 `/workspace-region/{fs,res,raw,git,vcs,clientlog}/*` 路由全部复用 `host/` 实现；
+  daemon 提供轻量 `ctx` 适配：
+  - `ctx.sessions.get(sessionId)` → `{ header: { cwd: root } }`，让既有 `workspaceRootOf` 直接工作；
+  - 工作区 `id` 与合成 `sessionId` 一一对应（当前阶段直接以 workspace id 作为 sessionId）；
+  - 不访问 DSH `sessions/sessionPersistence/sandboxPolicy/connection/webServer`。
+- **渲染进程隔离要点（Phase 0 实测）**：Chromium 按 site（scheme + eTLD+1，端口不算）分配渲染进程。
+  本地 Web 若 DSH 与 daemon 都绑定 IPv4 loopback 的不同端口，iframe 会共享 DSH 渲染进程；daemon 换绑
+  IPv6 loopback（或与 DSH 页面 host 不同 site 的 loopback 名称）即可成为 OOPIF 独立进程。Desktop 的
+  `dsh-app://app` 与 loopback 天然跨 site，普通跨源 iframe 已是 OOPIF。
+- 日志：daemon 使用自有日志目录（`--log-dir` / `config.logDir`，默认系统临时目录下
+  `dsh-workspace-extsidebar-daemon/logs`），不写 `~/.dsh`。
+
+### 2.2 认证与安全契约（daemon 自有围栏）
+
+- 启动时生成 256-bit 随机 token（可通过 launcher 传入/配置覆盖以便测试；不落日志、不写路径参数）。
+- 入口 URL 约定：`http://<loopback>:<port>/#access_token=<token>`（fragment 不发送给服务器/不进入 Referer；
+  页面脚本读取后立刻 `history.replaceState` 清掉 fragment，并只保存在页面内存/会话存储）。
+- API 认证：`Authorization: Bearer <token>` 或 `x-wsr-token` 头；也支持由页面设置的 cookie 作为降级
+  （跨源 iframe 的第三方 cookie 可能被拦截，因此 UI 请求统一用 Header）。
+- 静态壳 `/` 与 `/assets/*` 不含用户数据，可无 token 获取（仍需通过 Host/Origin 校验）；
+  所有数据路由（`/workspace-region/*` 除静态 `bundle/*` 外）必须通过 token 围栏。
+- 请求校验：
+  - `Host` 只允许 loopback 名称（IPv4/IPv6 loopback / `localhost`），防 DNS rebinding；
+  - 带 `Origin` 时要求与当前请求 Host 同源；拒绝跨源读取/写入；
+  - 路径仍经 `containedPath` 词法包含性检查；外部路径仍走 token 句柄；
+  - JSON body 继续受 `wire.readJsonBody` 8 MB 上限；写操作继续使用 `atomicWrite`；
+  - 响应默认 `cache-control: no-store`；静态 HTML 设置 CSP（self、禁止内联脚本、frame-ancestors 后续按容器确定）。
+- 后续（Phase 2/3）：为 daemon 增加 token 轮换、壳侧 bootstrap 与地址下发；
+  shell 通过 stdin 管道把 token 交给 daemon（`--token-stdin`），不在 argv/日志中暴露；
+  资源治理（并发池/背压/取消/分页流读）已在 Phase 1 落地（见 §3 Phase 1）。
+
+### 2.3 新增/复用接口清单
+
+| 方法/路径 | 来源 | 说明 |
+|---|---|---|
+| `GET /`、`GET /assets/*` | 新增（daemon） | 独立 UI 壳与静态资源 |
+| `GET /workspace-region/bundle/*` | 复用 `host/chunks.js` | 静态 chunk（markdown/mermaid/xterm） |
+| `GET /workspace-region/daemon/bootstrap` | 新增（daemon） | 返回 `{ok, version, workspaces:[{id,title,rootPath,sessionId}]}` |
+| `GET /workspace-region/daemon/health` | 新增（daemon） | 鉴权后返回 `{ok, name, version, protocol, pid, uptimeMs, workspaces}` |
+| `POST /workspace-region/daemon/list` | 新增（`host/routes/daemon.js`） | `{sessionId, path}` → `{ok, entries:[{path,name,type}], truncated:false}`；替代 DSH `workspaceFiles.list` |
+| `GET/POST /workspace-region/daemon/watch` | 新增（`host/routes/daemon.js`） | 单连接多路径 NDJSON 监听（旧 GET `path` 与 POST `{sessionId, paths:[...]}`；`ready`/`change`/`error`，`fs.watch` + 60ms 合并，断开清理），替代 DSH `workspaceFiles.changes`；>6 展开目录不再耗尽 Chromium per-origin 连接池 |
+| `POST /workspace-region/res/read`、`/res/open`、`/res/stat`、`/res/content`、`/res/names`、`/res/raw` | 复用 `host/routes/res.js` | 分页读取、外部路径 token、搜索（NDJSON） |
+| `POST /workspace-region/fs/*`（含 `replace`） | 复用 `host/routes/fs.js`/`replace.js` | 新建/重命名/删除/保存/分块保存/替换 |
+| `POST /workspace-region/git/*` | 复用 `host/routes/git.js` | Git/SVN 状态、diff、log、写操作 |
+| `POST/GET /workspace-region/vcs/*` | 复用 `host/routes/tortoise.js` | Tortoise 探测/启动 |
+| `GET /workspace-region/raw` | 复用 `host/routes/files.js` | 工作区文件字节流（图片等） |
+| `POST /workspace-region/clientlog` | 复用 `host/routes/clientlog.js` | 客户端错误日志 |
+
+> 兼容约束：现有 `/workspace-region/*` 路由前缀、locale 命名空间、快捷键 id、持久化键契约未改；
+> Host 薄路由与远程代理（`host/routes/daemon-shell.js` / `host/daemon-proxy.js`）仅转发 daemon 数据面，
+> 不改变键域与客户端语义。
+
+## 3. 推进计划（分阶段）
+
+### Phase 0：容器路线验证（已完成，实测结论见下）
+
+- [x] 隔离 Web 实例（DSH `0.3.0-rc.4`，temp home + verify profile + 独立端口，headless Edge/CDP）：
+  - 认证后的 `http://<IPv4-loopback>:<dshPort>/` 响应无 `Content-Security-Policy` 头、页面无 CSP meta；
+    未认证 401 页有 `frame-ancestors 'none'`，不影响登录后的应用页。
+  - 同站 IPv4 loopback 不同端口 iframe 可加载独立 UI，但 `Target.getTargets` 无 iframe 目标
+    （共享 DSH renderer 进程，不满足 L2 主线程隔离）。
+  - 跨站 IPv6 loopback（daemon `--host ::1`）iframe 加载成功且为独立 target（type `iframe`，
+    OOPIF），独立 UI 的 bootstrap/list/文件预览正常。
+- [x] 隔离 Desktop 实例（temp `DSH_HOME` + temp `--user-data-dir` + CDP；不触碰主实例）：
+  - `dsh-app://app/` 主页面无 CSP meta；跨源 iframe 到 loopback daemon（IPv4/IPv6 均测）加载成功
+    且为目标 type `iframe` 的独立 OOPIF。
+  - `window.dshDesktop.browser.acquire(workspace)` 返回 `{lease, partition}`；按
+    `name/partition/allowpopups/src=about:blank#<lease>` 创建 `<webview>`，`dom-ready` 后
+    `webview.loadURL(daemonUrl#access_token=…)` 成功加载独立 UI（CDP target type `webview`）。
+    guest 策略：sandbox/contextIsolation/no nodeIntegration、权限/下载拒绝、禁止导航到 DSH 应用
+    host 端口；partition 为进程内非持久 session（storage 不跨重启）且 `acquire` 属内部 preload API。
+- [x] 容器选型：**默认跨源 iframe OOPIF**（Desktop 天然跨 site；本地 Web 让 daemon 绑定与 DSH 页面
+  不同 site 的 loopback 地址，如 DSH 页面在 IPv4 loopback 时 daemon 绑 IPv6 loopback）。Desktop 的 webview lease
+  留作可选增强/降级，不把内部 API 当唯一入口；远程 Web 无法访问本机 daemon 时降级旧 UI 或独立窗口。
+- [x] 主题/文案/快捷键/焦点：跨源 iframe 不继承父文档与 CSS 变量；实测 iframe→parent 的
+  `postMessage` 可跨 `dsh-app://app` 与 loopback 送达，父→子用 iframe `contentWindow.postMessage`；
+  上下文（主题/语言/列宽/显隐/工作区）走显式 bridge。剪贴板、快捷键与焦点在 Phase 3 嵌入实现时
+  逐项真机验收（当前已确认无容器层面阻断）。
+
+### Phase 1：独立 daemon 进程（已完成）
+
+- [x] 新增 `daemon/server.js`：loopback HTTP、token 围栏、Host/Origin 校验、静态 UI 托管、既有 `host/` 路由复用。
+- [x] 新增 `daemon/main.js` CLI：`--workspace <id>=<root>` / `--config <json>`、`--port`、`--host`、`--token`；
+  stdout 输出 ready JSON（url/port/token/pid/version/workspaces/logDir）。
+- [x] 新增 `host/routes/daemon.js`：`daemon/list`（目录列举）与 `daemon/watch`（`fs.watch` NDJSON）。
+- [x] 新增最小 `standalone/` 引导页（独立渲染表面）：读取 fragment token、bootstrap、懒加载文件树、
+  分页预览文件（验证 daemon 协议与进程边界）。
+- [x] 新增 `tests/daemon-smoke.mjs`：独立进程 spawn + 认证拒绝 + bootstrap + list/read/save/search/git + watch；
+  接入 `tests/run-all.ps1` 门禁（现 18 项，含多路径 POST watch）。
+- [x] `package.json files` 白名单加入 `daemon/*.js`、`standalone/*`；离线包 / 静态检查兼容。
+- [x] 资源治理：
+  - `fs/replace` 文件处理并发池（4）+ 队列 + rg stdout 背压暂停/恢复 + 客户端断开取消（排队清空、
+    子进程终止、写入前取消检查）；in-flight 文件完成后不再写回响应。
+  - 内容/名称搜索 NDJSON 背压：`createNdjsonWriter` + `waitForDrain`；rg stdout 在 socket 缓冲满时
+    暂停，drain 后续传；`done` 帧只在 stdout 与子进程完成且残留行全部处理完后发送。
+  - `res/read`：≤8 MB 走快照缓存；>8 MB 用 `createReadStream` 流式分页扫描（不整文件读入内存），
+    按 `res` abort signal 取消；`res/open` 缓存读取也接 signal。
+  - 写路径仍受 8 MB JSON body 上限与分块保存约束；`fs/replace` 大文件逐文件原子写。
+- [x] daemon 自有日志目录：`logPluginError(scope, error, {logDir})`、`handleClientLog(..., {logDir})`，
+  daemon 路由未预期异常与客户端错误写入 daemon logDir（默认 OS temp 下的 daemon 日志目录，不写 `~/.dsh`）。
+- [x] 启动/生命周期：`--token-stdin`（stdin 首行 JSON `{token}` 或裸 token，避免 argv 暴露）、
+  `--exit-on-stdin-end`（父进程管道关闭即退出并清理锁）、`--instance-file` 单实例锁（含存活 PID 检查、
+  陈旧锁回收、退出删除、不写 token）、`GET /workspace-region/daemon/health` 鉴权健康检查。
+- [ ] DSH Host 侧自动拉起 daemon / 失败重试与降级（并入 Phase 3 薄壳生命周期）。
+
+### Phase 2：Standalone UI 抽取（已完成：核心 + 高级视图 + 终端页）
+
+- [x] 运行时决策（用户确认）：Vendor React 18.3.1 生产运行时（`react.production.min.js` /
+  `react-dom.production.min.js`，MIT + `vendor/react/LICENSE` + `README.md` 记录来源与 tarball
+  integrity），无构建步骤、无 npm 安装；`package.json files` 白名单加入 vendor；daemon 新增
+  `/assets/vendor/*` 白名单静态托管（仍无鉴权但 Host/Origin/路径包含性校验，CSP `script-src 'self'`）。
+- [x] 独立 UI 入口/运行时（`standalone/index.html` + `primitives.js` + `api.js` + `state.js` +
+  `i18n.js` + `app.js` + `style.css`）：不再依赖 DSH module loader/slots/theme/localStorage 服务/
+  locale/shortcuts；主题（system/light/dark）、中英词典、设置、存储均由独立 UI 自有；fragment token
+  读取后 `history.replaceState` 清除并写 sessionStorage 与同源 `wsr_token` cookie（供 `<img>` 等
+  raw 子资源），HTML 保持 `script-src 'self'` 无内联脚本 CSP。
+- [x] 自建 primitives 替身：`Button` / `Tooltip` / `Switch`（无 DSH primitives 依赖，基本 aria/键盘语义）。
+- [x] 适配层 `standalone/api.js`：daemon bootstrap/list/watchDirs、res open/stat/read/raw/content/names、
+  fs save + 分块保存（saveBegin/saveChunk/saveCommit/saveAbort）+ replace、fs stat、git、clientlog；
+  JSON 请求 Bearer 鉴权，NDJSON 流读取带 AbortSignal（替代 `remote.workspaceFiles` 等 DSH 服务；
+  不调用 `webTerminals`/`desktopFiles`/`layout`）；支持代理挂载 base path（按 `currentScript.src`
+  推导 `/assets/` 前缀，静态资源/API/raw/bundle 全走同源前缀）。
+- [x] 核心视图迁移：
+  - 文件树：懒加载目录 + 单连接多路径 `daemon/watch` 实时刷新 + 名称/内容 NDJSON 流式搜索（UTF-8 字节
+    range 高亮、命中分组/展开、include/exclude/开关过滤）+ 绝对路径直接 `res/open` 为外部页签 +
+    紧凑目录链（单目录链折叠/多段 `chainPaths` 展开）；
+  - 工作区替换：确认弹窗 + 流式进度 + 跳过（dirty 页签）/失败报告，完成后刷新树/缓存/Git；
+  - 文件页签/查看器/编辑器：页签按 workspace 持久化（`dsh.workspace-region.v1.<id>`）；文本/代码
+    渐进分页读取（>8 MB 也走流式分页），>1500 行或 >400KB 启虚拟化窗口（仅渲染视口行）；换行开关；
+    编辑/自动保存/手动保存（≤1M 字符单次、更大走分块原子保存）、mtime 冲突提示/重载、脏页签关闭
+    三选确认；图片查看（raw + cookie 鉴权）；Markdown 懒加载 `bundle/markdown.js` 渲染、链接 scheme
+    清洗、预览/源码切换；外部路径 token 保存；文件内查找/Go-to-line/编辑态替换；
+  - 更改视图：git status 已暂存/未暂存分组、diff、stage/unstage、discard 确认、commit（SVN 只读
+    diff 降级）；Git 视图：变更/历史分页/commit 详情/提交图分页；
+  - 设置：主题、语言、长行换行、自动保存、紧凑目录链、Markdown TOC、恢复默认；偏好仍用
+    `dsh.workspace-region.v1.prefs.v2`，诊断 `dsh.workspace-region.diag.v1`，不读写会话侧边栏键域；
+  - 任务/终端：任务诚实占位；终端页 Phase 4 经可选 DSH 桥提供（xterm 独立 UI 渲染）。
+- [x] 高级视图/交互续迁：
+  - 分屏/多窗格拖拽（拖页签创建左右分屏、分隔条指针拖动/键盘调整、比例归一化/窗格关闭/active 回退）；
+    页签右键与「⋯」菜单（在右侧分屏显示、关闭页签/右侧/其他/全部、复制文件名等）；脏页签批量关闭
+    居中确认（未保存数量与丢弃/保存并关闭）；
+  - Markdown TOC（`mdToc` 偏好）+ Mermaid 运行时懒 chunk（`data-mermaid`/严格安全模式）+ 文档内查找
+    （CSS Highlight API 或 `<mark>` 回退）；HTML 沙箱预览（`sandbox="allow-scripts allow-popups
+    allow-modals"`，无 same-origin/top-navigation）+ 源码切换；JSONL 查看器（行/解析错误/查找/编辑，
+    >1000 行虚拟化）；
+  - 文件内查找（增量扫描、区分大小写/正则、全部命中高亮/计数/导航）、物理行快速跳转（文本/代码/
+    Markdown/JSONL/编辑态）、编辑态替换；搜索预设持久化（`prefs.searchPresets` 保存/切换/删除，
+    ≤64 项）；紧凑目录链开关；
+  - 大文件/虚拟化/性能治理沿用并修复连接池问题：每个展开目录不再各开一条 `GET daemon/watch`
+    （Chromium 同源 HTTP/1.1 仅 6 连接，>6 展开目录会饿死 fetch）；改为每工作区单连接
+    `POST /workspace-region/daemon/watch {sessionId, paths}`，消息带 `frame.path` 刷新对应目录。
+- [x] 验证扩展：`tests/standalone-ui-smoke.mjs` 扩到 19 项（真实 headless Edge/Chrome + CDP：boot/树/
+  搜索/替换/编辑保存/图片/外部路径/Markdown TOC/Mermaid/文档内查找/HTML 沙箱/JSONL/文件内查找/
+  行跳转/编辑替换/搜索预设/紧凑目录链/分屏/页签菜单/批量关闭/同源代理挂载/零异常；无 Chromium 浏览器时
+  SKIP）；`tests/daemon-smoke.mjs` 静态壳断言覆盖全部 standalone 资源与多路径 watch；证据
+  `tmp/evidence/l2-phase2/`（含 `standalone-ui-smoke-{markdown,jsonl,proxy}.png`）。
+- [x] 运行环境收尾：daemon 新增显式 `--rg <file>`（校验存在后设置既有解析钩子），Host 管理器在
+  拉起时解析打包 ripgrep 并传入 `--rg`（不依赖环境变量）；直接独立启动仍可用
+  `DSH_WORKSPACE_REGION_RG` 或 `--rg`。
+- [x] Phase 3 薄壳嵌入/上下文桥/生命周期与降级（见下）。
+
+### Phase 3：DSH 薄壳嵌入与容器落地（已完成，2026-12-22）
+
+- [x] `workspacebar` 壳只渲染容器：`shell-client.js`（默认 `./client` 导出）在 `workspacebar` 座位渲染
+  容器。结论落定：Desktop（`dsh-app://app`）与本地 Web 默认用 **跨源 iframe OOPIF**；本地 Web 由 Boot
+  manager 反向选择 loopback 家族（页面 IPv4 → daemon `::1`，页面 IPv6/`localhost` → daemon IPv4）保证
+  跨 site；Desktop 在检测到 `window.dshDesktop.browser` 租约 API 时自动启用可选 `<webview>`（Phase 5
+  落地）并保留自动回退 iframe。远程 Web 在 Phase 5 通过同源代理 + 独立窗口降级解决。
+- [x] 上下文桥：postMessage 协议 `wsr:ui-ready`（UI→壳，匿名就绪）→ `wsr:init`（壳→UI，token + context）
+  → `wsr:context`（工作区/标题/路径/会话/主题/语言/宽度/显隐更新）与 `wsr:open-file`（壳→UI 打开文件）
+  / `wsr:open-session`（UI→壳，仅允许当前工作区会话）；壳侧校验 `event.source === iframe.contentWindow`
+  与 daemon origin，UI 校验 `event.source === window.parent` 并固定父 origin。token 只经
+  postMessage 交付，iframe URL/`location` 不含 token；直接打开独立页仍保留 fragment token 兼容。
+- [x] Host 薄路由与生命周期：`host/daemon-manager.js` 在首次 bootstrap 懒启动独立 daemon 子进程
+  （`--token-stdin --exit-on-stdin-end`，token 走 stdin/不进 argv；按工作区注册表指纹变更重启）；
+  `host/routes/daemon-shell.js` 提供 `GET bootstrap`（url/token/workspaces）、`GET status`（无 token）、
+  `POST restart`、`POST shutdown`，全部走既有连接围栏/方法/404 校验；插件销毁与 Host 进程退出时
+  stdin 关闭触发 daemon 退出（实测回收子进程）。
+- [x] 移除/禁用 DSH 页面重 UI 入口：`package.json exports["./client"]` 指向 `shell-client.js`，
+  默认 DSH 页面只加载小壳，不再加载旧 790 KB `client.js` 与重型 chunk；壳保留底部开关行、设置开关
+  （状态含 conceded/no-workspace）、`sidebar.workspace.toggle` 快捷键与既有
+  `dsh.workspace-region.v1.<id>` 的 `shown/width` 持久化（保留旧 `tabs` 字段不覆盖），并保证当前会话
+  无工作区时显示旧版语义的无工作区提示；旧 `client.js`/`verify/render-smoke.mjs` 已在 Phase 5 删除。
+- [x] 验证：`tests/phase3-smoke.mjs`（现 12 项：入口/注册表转换/围栏与方法/bootstrap 起独立进程/
+  工作区变化重启/restart+shutdown/销毁清理/token 不进 argv 与 `--rg` 转发/CLI `--rg` 搜索与缺失拒绝/
+  远程同源代理策略）
+  与 `tests/shell-ui-smoke.mjs`（6 项真实 headless Edge/CDP：跨源 iframe OOPIF、postMessage 握手
+  URL 无 token、context 切换工作区/主题/语言、`wsr:open-file`、重复 init 幂等、零异常）；
+  `tests/run-all.ps1` 增至 9 步全过。隔离 DSH Web 真机（AItmp 独立 verify home + dev-link + 独立端口 +
+  headless Edge/CDP）：DSH 页面只加载薄壳（插件组合包内无旧 UI 标记）、点击入口打开第四栏并绑定
+  IPv6 daemon iframe OOPIF、握手后独立 UI 载入工作区树、`wsr:open-file` 打开 `hello.txt`、刷新后
+  持久化自动重开且复用同一 daemon、零运行时异常；关闭 DSH Host 后 daemon 子进程随之退出（stdin EOF）。
+  证据：`tmp/evidence/l2-phase3/{dsh-shell-open.png,dsh-shell-reload.png,dsh-shell-smoke-result.json,shell-bridge-smoke.png,shell-bridge-smoke.json}`。
+
+### Phase 4：功能收尾、迁移与清理（已完成，2026-12-22）
+
+- [x] 终端策略定案与实现：**可选 DSH 桥**。独立 UI 内懒加载 xterm 6 + addon-fit 渲染终端，经薄壳
+  postMessage 桥（`wsr:term-open/release/ack/write/resize/connect/refresh/close/recover` ↔
+  `wsr:term-state/recovered`）调用 DSH `webTerminals`（不注入服务、结构化探测）；会话限定当前工作区；
+  帧回执在 UI 写完快照/输出后 ack，壳把 DSH 模型的渲染帧节流背压原样转发；关闭页签居中确认后
+  `host.close` 终止宿主进程，切走页签只 detach；可接入终端列表来自 `host.recover`。独立直开模式
+  明确显示不支持终端（不启动本地 PTY，不自建原生 helper）；薄壳不承载 xterm 代码。
+  任务页数据源定案：当前插件/DSH 公开面没有可桥接的跨会话子代理/后台任务数据接口，保持诚实占位
+  （不伪造数据；旧版任务页本身亦为占位）。
+- [x] 持久化迁移与同步：薄壳 `buildContext` 读取 DSH-origin `dsh.workspace-region.v1.prefs.v2` 与当前
+  `dsh.workspace-region.v1.<workspaceId>`，随 `wsr:init`/`wsr:context` 的 `legacy` 字段交给独立 UI；
+  `State.importLegacy` 仅在独立 origin 对应键不存在时导入（幂等、不覆盖用户后续修改），映射旧
+  `active`/`tabs` 形状（文件/终端实例、tree.expanded）与核心偏好；独立 UI 再经
+  `wsr:persist-workspace`（校验当前工作区、tabs 实例数组上限）与 `wsr:persist-prefs`（字段白名单合并）
+  同步回 DSH-origin 键域，薄壳 `shown/width` 合并写入不丢 `tabs`。daemon 重启更换 origin 端口后
+  新 origin 重新导入即可恢复页签/偏好（隔离 DSH 真机验证）。路由前缀、键名、快捷键契约未改。
+- [x] 清理旧 DSH host 业务路由与包分发：`index.js` 只注册 `/workspace-region/daemon` 生命周期薄路由
+  （围栏/方法/404 保留），旧 `/workspace-region/{bundle,fs,git,vcs,raw,res,clientlog}` 不再挂到 DSH Host；
+  `host/routes/*` 共享实现仅由 `daemon/server.js` 与 `host-smoke` 复用。`package.json files` 移除
+  `client.js`（不再随离线包/安装分发）；仓库内旧 `client.js` + `verify/render-smoke.mjs` 已在 Phase 5 删除。
+- [x] 验证与证据：`tests/phase4-smoke.mjs` 扩到 6 项（包入口/不随包分发 legacy、薄壳终端桥与 legacy
+  读取标记、`State.importLegacy`/终端页签持久化/幂等与分屏状态模型、i18n/chunk 白名单、可选 Desktop
+  webview/代理独立窗口标记、Host 仅生命周期路由）；`tests/shell-ui-smoke.mjs` 扩至 8 项（旧数据迁移 +
+  持久化同步消息 + 终端假壳桥全流程）。隔离 DSH Web 真机（AItmp 独立 verify home + dev-link + 独立端口 +
+  headless Edge/CDP）8/8 PASS：薄壳启动/无旧 UI、旧 Host 路由已 405 未处理而 daemon 生命周期正常、
+  旧 DSH-origin 页签/偏好导入独立 origin（树展开/文件页签/hello 预览）、`wsr:open-file` 与相对页签
+  同步回 DSH-origin、真实 DSH 终端创建 PTY/xterm 渲染/`dir` 输入执行/确认关闭、daemon restart 更换
+  origin 后从 DSH-origin 重新导入页签与偏好、零运行时异常；证据
+  `tmp/evidence/l2-phase4/{dsh-terminal.png,dsh-shell-restart-reimport.png,dsh-shell-phase4-result.json}`。
+
+### Phase 5：旧 UI 清理、远程代理/独立窗口与 Desktop 可选 webview（已完成，2026-12-22）
+
+- [x] 删除仓库内旧 `client.js`（约 806 KB）与 `verify/render-smoke.mjs`；`tests/run-all.ps1` 移除渲染冒烟
+  步骤（默认 9 步，`-WithInstallTempProfile` 10 步）；`tools/build-offline.ps1` bundle 只按 `package.json`
+  `files` 白名单复制（不再带 render-smoke）；`tests/phase3-smoke.mjs`/`phase4-smoke.mjs` 断言旧文件不存在。
+- [x] 远程 Web 同源代理：`host/daemon-proxy.js`（loopback target、转发白名单、剥离 DSH cookie/Origin/
+  Referer、`Authorization: Bearer`/`wsr_token` cookie 翻译为 daemon bearer、流式转发、HEAD/错误/502）；
+  `host/routes/daemon-shell.js` 增加 `/workspace-region/daemon/proxy/*`（308 补尾斜杠、只允许 GET/HEAD/POST、
+  走连接围栏与 daemon 状态检查），bootstrap/restart 根据 `x-wsr-strategy`（direct/proxy）或非 loopback
+  Host 返回 `{container:"proxy", url:"/workspace-region/daemon/proxy"}`；`shell-client.js` 按页面
+  loopback 判定发送策略、`originOf`/`frameUrlOf` 支持相对代理 URL；`standalone/api.js` 按当前脚本
+  路径推导 base path，静态资源/API/raw/bundle 全部加代理前缀。
+- [x] 独立窗口降级：薄壳错误卡在已取得 bootstrap 时提供「在新窗口打开」（`data-wsr-popout`），目标为
+  容器 URL（远程为同源代理根，本地为 daemon 根）+ `#access_token` fragment；顶层 standalone 读取
+  fragment 后立即 `history.replaceState` 清除并改用 Bearer/sessionStorage（独立代理页实测通过）。
+- [x] Desktop webview 可选增强：`shell-client.js` 检测到 `window.dshDesktop.browser.acquire/release` 且为
+  direct/本地页面时，按工作区 `acquire` lease，在容器内创建 `<webview name partition src=about:blank#lease>`，
+  `dom-ready`（一次性）后 `loadURL(daemon/?wsr_embed=desktop)`；guest 以 `wsr_embed=desktop` 进入嵌入式
+  模式，等待 `dsh-app://app` 来源的 `wsr:init`（token 不经 URL），宿主→guest 用
+  `webview.contentWindow.postMessage`，guest→宿主用 `console-message` 前缀 `__WSR_WEBVIEW__:` + 每租约
+  随机 bridge id（拒绝伪造消息与 HTML 预览等子内容冒泡，限制 4MB；`%` 转 `\u0025` 防止 console 格式化）；
+  退出/切换工作区/重载释放 lease，`webviewFallback` 自动回退 iframe（acquire 失败、加载失败、异常导航、
+  guest 崩溃/销毁、启动超时）；shell 的 `shown=true` 合并写入修复启动竞态。
+- [x] 验证与证据：
+  - 自动门禁：`tests/phase3-smoke.mjs` 12 项（含代理策略/认证/NDJSON/308/405）、`tests/phase4-smoke.mjs`
+    6 项、`tests/standalone-ui-smoke.mjs` 19 项（含代理挂载/高级视图/分屏/预设/紧凑链）、
+    `tests/daemon-smoke.mjs` 18 项、`tests/shell-ui-smoke.mjs` 8 项；`tests/run-all.ps1` 9 步。
+  - 隔离 DSH Web 远程模式（`remote.test` 经 Edge `--host-resolver-rules` 指向本机回环、
+    DSH `--trusted-host remote.test`；独立 home/profile/fixture）：9/9 PASS —— proxy bootstrap/容器、
+    资源全部走代理且无直连 loopback、高级视图（Markdown TOC/Mermaid/查找/HTML 沙箱/JSONL/文件查找/
+    行跳转/替换/图片）、搜索预设、紧凑目录链、分屏拖拽/调整/关闭、批量关闭确认、真实终端桥、刷新持久化、
+    独立窗口代理直开（fragment 清理/资源前缀）、零异常；证据 `tmp/evidence/l2-phase5/remote-proxy-*.{png,json}`。
+  - 隔离 Desktop（独立 DSH home/user-data-dir，dev-link 两 bundle）：7/7 PASS —— 自动选择 webview 容器、
+    lease/partition/无 token URL、guest 握手与 embedded diag、打开文件与持久化回写、伪造 bridge 消息被拒、
+    真实终端桥双向通信、刷新更换 lease 并恢复页签、零异常；证据 `tmp/evidence/l2-phase5/desktop-webview-*.png/json`。
+  - 崩溃回退真机：通过 CDP 使 guest 崩溃，薄壳自动释放 lease 切换 to iframe、写入 `webviewFallback`
+    并由 iframe 正常启动独立 UI，2/2 PASS；证据 `tmp/evidence/l2-phase5/desktop-webview-fallback-result.json`。
+
+## 4. 验证门禁
+
+| 层 | 命令 | 覆盖 |
+|---|---|---|
+| 静态 | `.\tests\check-static.ps1` | JS 语法、package.json files 存在性、离线白名单、旧文件不存在 |
+| PII | `.\tests\check-pii.ps1` | 文档/代码无个人信息/凭证（含 loopback 字面量规避规则） |
+| Host 冒烟 | `node .\tests\host-smoke.mjs` | 共享路由与 Host 围栏/仅生命周期路由 |
+| Daemon 冒烟 | `node .\tests\daemon-smoke.mjs` | 独立进程生命周期、认证、bootstrap、list/read/save/search/git/watch（含多路径 POST）、背压/大文件流读/日志目录/health/stdin 握手/单实例、静态壳全部 standalone 资源 |
+| 独立 UI 冒烟 | `node .\tests\standalone-ui-smoke.mjs` | 真实 headless Edge/Chrome + CDP：boot/树/查看编辑保存/流式搜索替换/watch/图片/外部路径/Markdown TOC+Mermaid/HTML 沙箱/JSONL/查找跳转替换/搜索预设/紧凑目录链/分屏/批量关闭/代理挂载/零 console error（无浏览器时 SKIP） |
+| 薄壳生命周期冒烟 | `node .\tests\phase3-smoke.mjs` | Host 薄路由围栏/方法/懒启动/bootstrap/工作区变更重启/restart/shutdown/销毁回收/token 不入 argv/`--rg`；远程代理 bootstrap/静态/Bearer/​cookie/NDJSON/308/405 |
+| 薄壳桥接浏览器冒烟 | `node .\tests\shell-ui-smoke.mjs` | 真实 headless Edge/Chrome + CDP：跨源 iframe OOPIF、postMessage 握手 URL 无 token、context 切换、open-file、重复 init、旧数据迁移、持久化同步、终端假壳桥全流程、零异常（无浏览器/IPv6 loopback 时 SKIP） |
+| Phase 4 功能/容器/迁移冒烟 | `node .\tests\phase4-smoke.mjs` | 包入口/不随包分发 legacy、终端/持久化桥、`State.importLegacy`/分屏模型、i18n/chunk 白名单、Desktop webview/代理独立窗口标记、Host 仅生命周期路由 |
+| 组合/安装 | `.\tests\run-all.ps1 [-WithInstallTempProfile]` | 全量门禁（默认 9 步，含隔离安装 10 步） |
+| 真机 | `tests/ACCEPTANCE.md` + 隔离实例 | 隔离 DSH Web/Desktop：薄壳/终端桥/迁移/路由回收/远程代理/独立窗口/Desktop webview + 崩溃回退；证据 `tmp/evidence/l2-phase{2,3,4,5}/` |
+
+## 5. 风险与边界
+
+- **容器路线（已实测并落地）**：跨源 iframe 在 Desktop（`dsh-app://app` → loopback）天然 OOPIF；本地 Web 必须
+  让 daemon 与 DSH 页面不同 site（如 DSH 页面走 IPv4 loopback + daemon 走 IPv6 loopback）才是独立渲染进程，
+  同站不同端口会共享 DSH 渲染进程。远程 Web 使用 Host 同源代理（`/workspace-region/daemon/proxy/*`），
+  错误卡可经代理独立窗口直开；Desktop 可选 `<webview>` 租约属内部 preload API（partition 非持久，
+  由 `legacy`/`persist-*` 同步恢复），任何失败/崩溃自动回退 iframe，默认 iframe 路线仍保留。
+  隔离 DSH Web/Desktop 真机已确认 OOPIF、握手/桥接、代理/独立窗口、webview 与回退、Host 退出子进程回收。
+- **旧 UI 已清理**：旧 `client.js`（约 806 KB）与 `verify/render-smoke.mjs` 已删除；独立 UI 全量承接原
+  核心/高级能力（终端经可选 DSH 桥、任务保持诚实占位）。
+- **终端（已定案为可选 DSH 桥）**：xterm 留在独立 UI，薄壳只转发 `webTerminals` 协议；独立直开模式明确
+  不支持；自建 PTY 需平台 helper/原生依赖，留作 L3 独立产品选项。任务数据源无可用接口，保持诚实占位。
+- **契约与迁移（已落地）**：持久化键/路由前缀/快捷键 id 未改；旧 DSH-origin 数据经 `legacy` 幂等导入并
+  由 `wsr:persist-*` 同步回写，daemon 重启更换 origin 端口后可恢复；文档/门禁已同步。
+- **安全**：daemon 是新的本地 HTTP 服务面，必须保持 token/loopback/Host/Origin/包含性/body 上限/无任意命令执行；
+  远程代理必须保留连接围栏、剥离 DSH cookie/Origin/Referer、只转发必要头；独立 UI 的媒体/下载/外部打开能力
+  走受校验桥，不直接开放文件系统；webview guest→host console 通道必须保留 per-lease bridge id 校验。
+- **性能**：进程隔离保护 DSH，但独立 UI 仍需虚拟化/Worker/字节上限；daemon 仍需并发池/背压/取消；树 watch
+  必须保持单连接多路径流，避免耗尽 Chromium 同源连接池。

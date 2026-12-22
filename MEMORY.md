@@ -22,26 +22,28 @@
 
 - 主插件版本 `0.9.0`；fork `0.3.0-rc.4.4col.1`（版本规则 `<宿主版本>.4col.N`；0.3.0-rc.4 上游 ui-layout 与 rc.2 字节一致，无新增移植项；workspacebar 偏好仍归插件；含 inertProps、拖拽守卫、宽度持久化、ThemePresenter、转移式拖拽）
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
-- 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`
+- 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`；薄壳经 `legacy` 把旧 DSH-origin 数据一次性幂等导入独立 origin，UI 经 `wsr:persist-*` 同步回原键域（daemon 换端口后重导入）
 - 页签条行数：`prefs.instRows`（1 / 2，默认 1）；设置页「页签条」下拉与页签条「▾（更多）」底部快捷按钮共用；两行时 `.wsr-instbar[data-rows='2']` 换行并在条内纵向滚动；打开 / 切换 / 恢复页签后 `revealInScrollBox()` 自动把当前页签滚入可视区（单行横向 / 两行纵向，不滚动祖先）
-- Host 路由前缀：`/workspace-region/{bundle,fs,git,vcs,raw,res,clientlog}`（改名时有意保留，见 docs/LESSONS.md；upload/archive/download 已随下载/上传能力整体移除，见 docs/CLEANUP-legacy-compat.md）
-- Host 半布局：`index.js` 仅入口（inject/apply/路由表），实现拆在 `host/`（共享层 log/wire/router/workspace/chunks/ripgrep/search-globs + `routes/` 按路由组一文件）；纯 SVN 解析留插件根 `vcs.js`（host-smoke 按路径 import）；`package.json` files 白名单含 `host/*.js` + `host/routes/*.js`
+- Host 路由：DSH Host 仅注册 `/workspace-region/daemon` 生命周期与代理薄路由（bootstrap/status/restart/shutdown + `/workspace-region/daemon/proxy/*`）；数据路由 `/workspace-region/{bundle,fs,git,vcs,raw,res,clientlog}` 仅由 daemon 进程提供（共享 host/routes 实现；旧 Host 业务路由已下线）
+- Host 半布局：`index.js` 仅入口（inject/apply/daemon 生命周期路由）；`host/` 共享层 + `routes/` 模块由 daemon 复用；`host/daemon-manager.js` 懒启动/重启/回收 daemon；`host/daemon-proxy.js` 同源代理（剥离 DSH cookie/Origin/Referer，翻译 bearer/`wsr_token`）；纯 SVN 解析留插件根 `vcs.js`；`package.json` files 白名单含 shell-client/standalone/daemon/host；旧 `client.js` 与 `verify/render-smoke.mjs` 已从仓库删除
+- 容器与远程：Desktop 默认跨源 iframe OOPIF；检测到冻结的 `window.dshDesktop.browser` 租约 API 时自动启用可选 `<webview>`（lease+非持久 partition；`about:blank#<lease>` dom-ready 后 `loadURL(daemon/?wsr_embed=desktop)`；host→guest `contentWindow.postMessage`、guest→host 带 per-lease bridge id 的 `console-message` 前缀通道；失败/崩溃/超时自动回退 iframe 并写 `diag.webviewFallback`；退出/隐藏释放 lease）。远程 Web 经 Host 同源代理 `/workspace-region/daemon/proxy/`；错误卡提供 `data-wsr-popout` 独立窗口直开（代理路径 + `#access_token` fragment）
+- 独立 UI 高级视图：分屏/页签菜单/批量关闭、搜索预设、紧凑目录链、Markdown TOC+Mermaid 懒 chunk+文档内查找、HTML 沙箱（allow-scripts allow-popups allow-modals）、JSONL（>1000 行虚拟化）、文件内查找/行跳转/替换均已在 `standalone/app.js`；树 watch 改为单连接多路径 `POST /workspace-region/daemon/watch {sessionId,paths}`，避免 >6 展开目录耗尽 per-origin HTTP/1.1 连接
 - Tortoise 集成（Windows）：Host 探测注册表 `HKLM\SOFTWARE\TortoiseSVN|TortoiseGit`（含 WOW6432Node）与 Program Files 回退；`/vcs/tools` 返回可用性与命令白名单；`/vcs/repo` 按目标路径向上找最近有效 `.git`/`.svn`（支持 `{sessionId,token}` 外部路径）；`/vcs/launch` 启动 `TortoiseProc.exe` / `TortoiseGitProc.exe`（支持 token；`path` 仅工作区内+白名单）；客户端页签右键走 `tabTortoiseTarget(row)`
 - 快捷键：`sidebar.workspace.toggle`（桌面 `Ctrl+Alt+W`，浏览器 `Ctrl+Shift+W`）；栏内快捷键插件本地配置（默认 `Ctrl+F` 文件内查找 / `Ctrl+Shift+F` 文件树搜索 / `Ctrl+G` 物理行跳转，仅焦点在第四栏生效）；物理行跳转覆盖文本/代码/编辑/Markdown/JSONL，HTML 仅编辑态；内容区选区预填查询（Ctrl+Shift+F 切内容模式并同步 `tabs.search.mode`；空白折叠单空格、不设长度上限；查找框自身/HTML iframe 不参与；先 Ctrl+F 再 Ctrl+Shift+F 用查找框当前值；查找条打开时 Ctrl+F 重新聚焦全选）
 - 内容搜索：无 deadline、无条数/文件大小上限，流式跑到 rg 结束；命中高亮按 rg 的 UTF-8 字节偏移转换；每文件全部命中保留（预览 50 行可展开）；参数编码 >6000 字符改 POST JSON；`done.partial`（rg exit 2）在计数旁显示警告
 - 名称搜索：插件路由 `/workspace-region/res/names`（GET，长参数 POST），流式 NDJSON（256 条 / 120ms 一帧）；ripgrep 列文件 + BFS 补目录，无总量/查询长度上限、含空目录；ignore/hidden 语义不变；符号链接/目录联接不跟随
 - 上限清理：编辑无行数上限、>1M 字符分块原子写（saveBegin/Chunk/Commit）；读遇宿主 2MiB byte cap 回退 `/res/read`；替换无 5MiB 跳过并出 skip 报告；实例无 20 上限；Git 历史/图分页；glob 无 24/选区无 1000 字符上限（详见 CHANGELOG 2026-12-22）
-- 终端页（B5）：宿主 `webTerminals` 服务（`view/close/recover`，结构化探测、不 inject）+ vendor xterm 6.0.0/addon-fit（`chunks/xterm.js` 等，懒加载）；实例键 `terminal:<sessionId>:<contentId>`，`contentId` = 宿主 `dsh.terminal.binding.v1.*` 恢复绑定；切页签只 detach、关页签确认后终止进程；xterm 快照帧 `reset`+写入、写后 `acknowledge`
+- 终端（Phase 4 可选 DSH 桥）：独立 UI 懒加载 vendor xterm 6.0.0/addon-fit（chunks/xterm.js 等），薄壳 postMessage 桥调用 DSH `webTerminals`（`view/close/recover`，结构化探测、不 inject；`wsr:term-*` 帧 ack 背压）；实例键 `terminal:<sessionId>:<contentId>`，切页签只 detach、关页签确认后终止进程；独立直开不支持终端；任务页保持诚实占位
 - 改动页：Git 与 SVN 只读（`git status/diff`；`svn info/status/diff`），SVN 无暂存/提交/拉取
 - 插件日志：`~/.dsh/logs/dsh-workspace-extsidebar.log`（宿主初始化/路由与客户端错误共用）
 - 仓库安装形态：`profile\bundles\<name>`（复制或 junction） + `profile\node_modules\<name>` junction + `dsh.profile.bundles` 登记 + `link:./bundles/<name>` 依赖
 - 依赖形态：两 bundle 均无 npm 依赖；`@vscode/ripgrep` 仅作兜底；`git`/`tar` 为可选系统依赖
-- 分发形态：不发布 npm；源码与 tag 在 GitHub，安装包作为 GitHub Release 附件。发版流程见 `docs/RELEASE.md`，变更摘要见 `CHANGELOG.md`；离线包 bundle 内容 = 各自 `package.json` 的 `files` 白名单（主插件另带 `verify/render-smoke.mjs`）
+- 分发形态：不发布 npm；源码与 tag 在 GitHub，安装包作为 GitHub Release 附件。发版流程见 `docs/RELEASE.md`，变更摘要见 `CHANGELOG.md`；离线包 bundle 内容 = 各自 `package.json` 的 `files` 白名单（主插件含 shell-client/standalone/daemon/host；不再含旧 client.js 或 verify/render-smoke.mjs）
 
 ## 测试与验收
 
 - 一键：`.\tests\run-all.ps1`；加隔离安装：`-WithInstallTempProfile`
-- 渲染冒烟：`node packages\dsh-workspace-extsidebar\verify\render-smoke.mjs`（34 场景 + 48 项）
+- 冒烟：`node .\tests\daemon-smoke.mjs`（18 项）/ `standalone-ui-smoke.mjs`（19 项）/ `phase3-smoke.mjs`（12 项）/ `shell-ui-smoke.mjs`（8 项）/ `phase4-smoke.mjs`（6 项）；真实浏览器项无 Edge/Chrome 或 IPv6 时 SKIP；全量 `run-all.ps1`（默认 9 步，带 `-WithInstallTempProfile` 10 步）
 - 组合校验：临时 DSH home + junction 指向真实 profile，跑 `--dump-config`，断言 `# == <bundle>` 与 loader 行
 - 真机 UI 清单：`tests/ACCEPTANCE.md`；取证 `.\tests\capture-screen.ps1`
 - `.ps1` 一律 UTF-8 BOM（PS 5.1 编码坑，`check-static.ps1` 有断言）

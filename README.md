@@ -16,7 +16,7 @@ Git / 任务 / 终端工作台与只读查看器。
 
 ```text
 ├── CHANGELOG.md                         # 版本变更摘要（发版时更新）
-├── packages/dsh-workspace-extsidebar/   # 主插件（client.js / index.js / chunks / locale / docs / verify）
+├── packages/dsh-workspace-extsidebar/   # 主插件（shell-client.js / standalone/ / daemon/ / host/ / index.js / chunks / locale / docs）
 ├── forks/dsh-client-ui-layout-4col/     # 四栏布局 fork（lib/client.js 无构建）
 ├── vendor/ripgrep/@vscode/              # 内容搜索兜底（win32-x64）
 ├── tools/
@@ -61,13 +61,19 @@ Git / 任务 / 终端工作台与只读查看器。
 ## 测试与验收
 
 ```powershell
-# 一键全量（静态检查 + PII 扫描 + 渲染冒烟 + 组合校验）
+# 一键全量（静态检查 + PII 扫描 + Host/Daemon/Standalone/薄壳冒烟 + 组合校验）
 .\tests\run-all.ps1
+.\tests\run-all.ps1 -WithInstallTempProfile   # 追加隔离安装/卸载临时 profile
 
 # 单项
 .\tests\check-static.ps1        # node --check / JSON / 包元数据一致性
 .\tests\check-pii.ps1           # 个人信息与凭证泄漏扫描
-node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
+node .\tests\host-smoke.mjs      # Host/共享路由冒烟
+node .\tests\daemon-smoke.mjs    # 独立 daemon 生命周期/鉴权/流式路由/静态壳
+node .\tests\standalone-ui-smoke.mjs  # 真实 headless Edge/CDP 独立 UI（无浏览器 SKIP）
+node .\tests\phase3-smoke.mjs    # 薄壳生命周期/围栏/代理策略
+node .\tests\shell-ui-smoke.mjs  # 跨源 iframe 桥接（无浏览器/IPv6 时 SKIP）
+node .\tests\phase4-smoke.mjs    # 终端桥/迁移/可选 Desktop webview/代理/弹窗标记
 .\tests\verify-composition.ps1  # 临时 DSH home 内 --dump-config 组合校验
 .\tests\install-temp-profile.ps1 -Keep   # 在临时 home 完整安装并断言，不碰真实 profile
 ```
@@ -86,8 +92,7 @@ node .\packages\dsh-workspace-extsidebar\verify\render-smoke.mjs
 - 发版流程（版本号、tag、分支策略、门禁、干净 worktree 打包、SHA256 回验、
   发布说明）见 [`docs/RELEASE.md`](docs/RELEASE.md)；变更摘要按版本记录在
   [`CHANGELOG.md`](CHANGELOG.md)。
-- 离线包内两个 bundle 只复制各自 `package.json` 的 `files` 白名单（主插件额外带
-  `verify/render-smoke.mjs`），设计稿与开发文档不会进入产物。
+- 离线包内两个 bundle 只复制各自 `package.json` 的 `files` 白名单（主插件含薄壳、独立 UI、daemon 与宿主路由源码；不含已删除的旧 `client.js` / `verify/render-smoke.mjs`），设计稿与开发文档不会进入产物。
 - fork 随 DSH 升级而重基线；宿主升级后必须重跑 `tests/run-all.ps1` 与真机 UI 验收。
 
 ## 许可证

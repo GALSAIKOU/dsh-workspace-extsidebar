@@ -13,9 +13,9 @@
 
 | 层 | 需要什么 | 首选做法 | 何时使用 |
 |---|---|---|---|
-| A. 静态 / 组合 | 文件与可解析性 | `run-all.ps1`；内部用临时 home + `dsh --dump-config` | 每次改动必跑；不启动 GUI |
-| B. 组件渲染 | React 组件体执行，不需要真实 DSH | `node verify/render-smoke.mjs` | 客户端半改动必跑；发现渲染期错误 |
-| C. 有界面真机 | 真实 Remote / 原生窗口 / 布局 | **隔离实例**：独立 DSH home + 独立 profile + 独立端口 | 只有 A/B 覆盖不到时；本规范重点 |
+| A. 静态 / 组合 | 文件与可解析性 | `run-all.ps1`（静态/PII/host/daemon/standalone UI/薄壳/组合）；内部用临时 home + `dsh --dump-config` | 每次改动必跑；不启动主 GUI |
+| B. 组件/桥接冒烟 | 真实 headless Chromium + daemon/薄壳测试 | `node .\tests\standalone-ui-smoke.mjs`、`phase3-smoke.mjs`、`shell-ui-smoke.mjs`、`phase4-smoke.mjs` | 独立 UI/薄壳/桥接/代理改动必跑；无浏览器或 IPv6 loopback 时 SKIP |
+| C. 有界面真机 | 真实 Remote / 原生 Desktop / 布局 | **隔离实例**：独立 DSH home + 独立 profile + 独立端口/用户数据目录 | 只有 A/B 覆盖不到时（如真实 DSH Web 远程策略、Desktop webview 租约/崩溃回退）；本规范重点 |
 
 能从 A/B 得到结论时**不要**升级到 C；必须做 C 时不要在主实例上做。
 

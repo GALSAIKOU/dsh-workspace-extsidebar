@@ -74,13 +74,13 @@
    ```
 
    构建脚本会断言：两个 bundle 的 `files` 条目全部命中、`SHA256SUMS.txt` 逐文件
-   回验通过。bundle 内容只含白名单文件，主插件额外带
-   `verify/render-smoke.mjs`（离线包 README 的校验步骤要用）。
+   回验通过。bundle 内容只含白名单文件；旧 `client.js` 与 `verify/render-smoke.mjs` 已从仓库删除，
+   不再进入离线包。
 7. **回验产物**（不要只看脚本退出码）：
 
    ```powershell
    Expand-Archive .\dist\dsh-workspace-extsidebar-complete-offline.zip -DestinationPath .\tmp\pkg-check
-   # 按 SHA256SUMS.txt 逐文件校验；再在临时 DSH home 安装并跑 render-smoke
+   # 按 SHA256SUMS.txt 逐文件校验；在临时 DSH home 安装并跑 --dump-config / 隔离实例冒烟
    ```
 
 8. **发布**：把 zip 上传到 Release，正文取 `CHANGELOG.md` 对应版本段；标注
@@ -95,8 +95,7 @@
 - 离线包额外包含：`install.ps1`、`README-安装说明.md`、`MANIFEST.json`、
   `SHA256SUMS.txt`、`bundles/*`、`vendor/ripgrep/@vscode/*`。
 - 不进入产物的仓库文件：`DESIGN.md`、`docs/DEVELOPMENT.md`、`docs/USAGE.md`、
-  `docs/DESIGN-files-interaction.md`、`docs/ROADMAP-*.md`、`verify/` 其余文件、
-  `tests/`、`notes/`、`dist/`、`tmp/`。
+  `docs/DESIGN-files-interaction.md`、`docs/ROADMAP-*.md`、`tests/`、`notes/`、`dist/`、`tmp/`。
 - `dist/`、`tmp/`、`*.zip` 不提交。
 
 ## 6. 发布说明（Release notes）

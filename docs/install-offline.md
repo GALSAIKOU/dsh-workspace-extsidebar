@@ -28,7 +28,7 @@ dsh-workspace-extsidebar-complete-offline/
 ├── install.ps1                      # 离线安装 / 卸载（不联网、不跑 pnpm）
 ├── bundles/
 │   ├── dsh-client-ui-layout-4col/   # 必需依赖：四栏布局 fork
-│   └── dsh-workspace-extsidebar/    # 主插件：client.js / index.js / chunks / locale / docs
+│   └── dsh-workspace-extsidebar/    # 主插件：shell-client.js / standalone / daemon / host / chunks / locale / docs
 └── vendor/
     └── ripgrep/@vscode/             # 内容搜索兜底（win32-x64 的 rg.exe）
 ```
@@ -39,14 +39,15 @@ dsh-workspace-extsidebar-complete-offline/
 |---|---|---|
 | `dsh-client-ui-layout-4col` | **是**（必需） | 第四栏的 `workspacebar` 轨道与根插槽由它提供。缺席时主插件按设计零渲染。 |
 | `@vscode/ripgrep` + `ripgrep-win32-x64` | **是**（兜底） | 文件页内容搜索。本机验证的 DSH `0.3.0-rc.4` 安装自带该平台包；包内再带一份，宿主不带时也能工作。 |
-| `react`、`@deepseek-ai/dsh-client-ui-primitives` | 否 | 由 DSH 客户端模块系统提供。 |
+| `react`、`react-dom` | 否（已内置） | 独立工作台 UI 自带 vendor React 18.3.1（`vendor/react/`），不依赖宿主 React 注入。 |
 | `@deepseek-ai/dsh-client-locale` / `renderer` / `session` / `theme` / `shortcuts` | 否 | fork 的 `dsh.client.inject` 声明，由 DSH 安装目录提供。 |
 | `workspaceFiles` / `connection` / `webServer` 等 | 否 | DSH 宿主服务。 |
 | `git` | 否（系统） | 「改动」「Git」页读取仓库状态。缺失时只有这两页报错，其余功能不受影响。 |
 
 两个 bundle 自身没有需要 `pnpm install` 的 npm 依赖（内容搜索的 ripgrep 是可选项，已作兜底附带）；
 `mermaid.min.js` 与 `markdown.js` 已作为 lazy chunk 放在
-`bundles/dsh-workspace-extsidebar/chunks/`。
+`bundles/dsh-workspace-extsidebar/chunks/`；主插件另带独立 UI（`standalone/`）与 Workbench Daemon
+（`daemon/` + 共享 `host/` 路由），不需要单独安装运行时。
 
 ## 离线安装步骤
 
@@ -122,6 +123,6 @@ dsh-workspace-extsidebar-complete-offline/
 2. 在临时 DSH home 的干净 profile 中实跑 `install.ps1`，断言
    `# == dsh-client-ui-layout-4col` 与 `# == dsh-workspace-extsidebar` 均进入组合，
    且没有 `cannot resolve profile bundle`；
-3. 跑 `bundles/dsh-workspace-extsidebar/verify/render-smoke.mjs`，32 个渲染场景全绿。
+3. 在产物对应的源码版本运行自动门禁（或对已安装的离线包做隔离安装/启动验证）：`run-all.ps1`（Host/Daemon/独立 UI/薄壳/组合）；旧 `verify/render-smoke.mjs` 已删除，不再随包分发。
 
 目标机上的实际 UI 显示仍需按上面的安装步骤确认。
