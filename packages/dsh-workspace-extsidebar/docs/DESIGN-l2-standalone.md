@@ -194,7 +194,8 @@
     紧凑目录链（单目录链折叠/多段 `chainPaths` 展开）；
   - 工作区替换：确认弹窗 + 流式进度 + 跳过（dirty 页签）/失败报告，完成后刷新树/缓存/Git；
   - 文件页签/查看器/编辑器：页签按 workspace 持久化（`dsh.workspace-region.v1.<id>`）；文本/代码
-    渐进分页读取（>8 MB 也走流式分页），>1500 行或 >400KB 启虚拟化窗口（仅渲染视口行）；换行开关；
+    渐进分页读取（>8 MB 也走流式分页），>1500 行或 >400KB 启 content-visibility 分块
+    （每 100 行一块，保留全部物理行栅格行，长行折行/行号/查找一致）；查看与编辑共用换行开关；
     编辑/自动保存/手动保存（≤1M 字符单次、更大走分块原子保存）、mtime 冲突提示/重载、脏页签关闭
     三选确认；图片查看（raw + cookie 鉴权）；Markdown 懒加载 `bundle/markdown.js` 渲染、链接 scheme
     清洗、预览/源码切换；外部路径 token 保存；文件内查找/Go-to-line/编辑态替换；
@@ -336,6 +337,33 @@
 - [x] 薄壳可选宿主外开桥：`inject` 增加 `remote.desktopFiles`；`wsr:open-external`/`wsr:list-applications` 请求带 `requestId` 并应答 `*-result`，校验路径规范化与工作区包含性、应用 id 长度/控制字符；Web/Desktop 可用 `desktopFiles.open/applications`，独立直开模式返回不可用；`phase3-smoke` VM 测试、`shell-ui-smoke` 桥接测试均覆盖。
 - [x] 文件工具栏折叠与窄栏：`.wsr-filebar` 全功能栏可收起为 `.wsr-filebarHandle` 并持久化 `tabs.fileBarCollapsed`；容器查询 500px 折叠次要按钮与模式文字进「⋯」更多菜单（新建/刷新/收起/大小写/正则），340px 再收行内选项；页签条 `data-rows=1|2` 与尾部「更多」菜单切换/全部关闭；宽栏恢复完整图标行。
 - [x] 自动验证与真机证据：`standalone-ui-smoke` 27 项、`phase3-smoke` 13 项、`shell-ui-smoke` 9 项全过（真实 headless Edge/CDP + VM）；隔离 DSH Web 真机 7/7：设置页渲染/持久化、树菜单+TortoiseGit 嵌套子菜单、外开越界拒绝、工具栏折叠持久化、autoEdit 自动编辑、页签菜单、零异常；证据 `tmp/evidence/l2-standalone-parity/` 与 `tmp/evidence/l2-phase2/`、`tmp/evidence/l2-phase3/`。
+
+### 增量：文件树面板收起与展开（2026-12-22，已完成）
+
+- [x] `tabs.treeCollapsed`（`state.js` `normalizeTabs` 默认 `false` + `setTreeCollapsed`）：按工作区持久化在既有 `dsh.workspace-region.v1.<workspaceId>` 的 `tabs` 内；旧数据不因旧 `layout` 字段默认收起。
+- [x] 文件工具栏常驻 `.wsr-filebarTreeToggle`（`panel` 图标，`aria-pressed` / 图标提示随状态切「收起文件树 / 展开文件树」；位于新建文件之后，不在 `.wsr-filebarSecondary` 中，窄栏不折进「⋯」）。收起时 `.wsr-treePane[data-hidden="true"]` 仅 `display:none`（保持挂载，展开态/滚动/搜索结果不丢）；宽栏内容占满整宽、窄栏（≤640px 堆叠）内容占满整高；不触碰页签与分屏。
+- [x] 展开联动：有活动工作区文件页签且搜索空闲时逐级展开祖先目录、同步默认创建目录并排队 reveal（滚动 + 短暂高亮）；发起新搜索（`runSearch` 非完整路径分支）自动展开已收起的树，完整路径查询不展开，清空搜索不自动收起；收起且无打开页签时内容区显示 `tree.collapsed` + 「展开文件树」按钮（不再显示 `tree.empty` 文案）；从树内收起时焦点交还开关。
+- [x] 验证：`tests/standalone-ui-smoke.mjs` 新增 1 项（28/28 PASS，宽/窄栏收起与内容占满、展开 reveal、搜索自动展开、收起空态、持久化）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机探针 6/6 PASS（`tmp/evidence/tree-collapse-real/`：01–06 截图 + `result.json`）；临时 home/workspace/Edge profile 与隔离实例已清理。
+
+### 增量：搜索模式切换按钮合并（2026-12-22，已完成）
+
+- [x] 搜索框左侧原来并排的「文件名」「内容」两个分段按钮（`.wsr-modeSwitch` / `.wsr-modeBtn`）合并为单个切换按钮 `.wsr-searchMode`：显示当前模式图标（文件名 `file` / 内容 `changes`）与短标签（`search.modeName` / `search.modeContent`），`data-mode` 标记当前状态，`aria-label` / `title` 沿用 `search.modeSwitch`；点击在两种模式间切换，保留当前查询并立即重跑（`switchMode` 逻辑不变）。内容模式用强调色 + `--accent-soft` 浅底标示激活态；容器查询 ≤500px 时隐藏 `.wsr-searchModeText` 仅留图标。
+- [x] 验证：`tests/standalone-ui-smoke.mjs` 更新全部模式操作与断言（`setSearchMode` 辅助按 `data-mode` 切换；新增单按钮存在/无旧双按钮/标签与内容态断言），29/29 PASS；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 29 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机探针 5/5 PASS（真实第四栏 OOPIF 窄栏 434px 图标切换、宽栏 640px 标签+强调色切换与查询保留、零异常），证据 `tmp/evidence/search-mode-toggle/`（01–05 截图 + `result.json`）。
+
+### 增量：独立 UI 顶栏窄栏适配（2026-12-22，已完成）
+
+- [x] 根因与修复：`.wsr-workspacePick` 允许收缩（`min-width:0`）但内部 `<select>` 固定 `min-width:90/110px`，在 300px 最小栏宽下包装被压窄、下拉溢出并压到其后的 `.wsr-status` 文字；改为包装 `flex:0 1 auto; min-width:0; overflow:hidden`、`select` 用 `width:100%; min-width:0`（宽栏仍 `max-width:220px`，≤640px 150px），并给下拉补 `title`。
+- [x] ≤420px：`.wsr-brand` 缩为 `brand` 图标（新增图标 + `title`，保留 `.wsr-brandText` 供宽栏与读屏）；选择器 `flex:1 1 auto` 占满剩余宽度；`.wsr-status` 16px 状态点 + 视觉隐藏的 `.wsr-statusText`（`role=status`/`aria-live` 保留），`data-tone=error` / `data-busy` 区分红/琥珀/默认蓝；`Workbench` 在窄宽且非稳定状态时渲染顶栏下方 `.wsr-statusBar`（24px，高亮错误色，`title` 全文）。`App` 跟踪 `steadyStatusRef` 基线、`applyStatus` 递增 `seq`，`matchMedia('(max-width: 420px)')` 变更同步布局；窄宽下非错误/非忙碌的临时状态 4 秒后自动恢复稳定基线，错误持续到下次操作；连接/读取树状态标 `steady`/`busy` 供分类。
+- [x] ≤340px：新增 `.wsr-topActions` 包裹功能页签折叠按钮、设置按钮与 `.wsr-topMore`（「⋯」）；媒体查询隐藏两枚 Tooltip 按钮、显示「⋯」，点开复用 `ContextMenu`（功能页签折叠/展开带勾选与单页签禁用、设置带勾选），选择即切换。
+- [x] 验证：`standalone-ui-smoke` 29/29 PASS（新增 1 项覆盖宽/420/300 状态与几何、状态条自动消失与错误持久、⋯ 菜单）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机 6/6 PASS（第四栏 OOPIF 实测 299px，零异常），证据 `tmp/evidence/topbar-narrow-real/`（01–06 截图 + `result.json`）。
+
+### 增量：查看/编辑态一致性、大文件折行与自动保存头栏（2026-12-22，已完成）
+
+- [x] 根因：① 大文件预览因 `virtual` 虚拟化分支强制 `wrap=false`，导致「长行自动换行」只在编辑态生效；② 头栏 `flex-wrap: wrap` + 动作区在保存期间插入临时 `wsr-viewerNote` 使窄栏整组按钮折到第二行再折回；③ 自动保存开启时仍渲染手动「保存」按钮；④ 预览行号槽（`11px` 字体、`+16px` 最小宽、无右边框、20px 行高、无左/下内边距）与编辑行号槽（`12px`、`+24px`、1px 边框、18px 行高、不同 padding）不一致，正文起始列与首行顶部也不一致。
+- [x] 长行折行统一：`>1500` 行或 `>400KB` 的代码/文本查看改用 `buildCodeRowChunks` 生成每 100 行的 `.wsr-codeChunk`（`content-visibility:auto; contain-intrinsic-size:auto var(--wsr-chunk-h)`，估算行高按 72 字符/行），每条物理行仍为 `.wsr-codeRow` 栅格行，折行与物理行号一一对应；`wrap = prefs.wrapLines !== false` 在查看/编辑一致（关闭时查看 `data-wrap=false` 横向滚动、编辑 `wrap=off`）。`scrollCodeToLine` 以 `style.setProperty("content-visibility","visible")` 强制目标块布局，并在随后两帧按目标行实际矩形校正居中，Go-to-line/查找/内容搜索光标行在分块大文件上生效（`30000` 行夹具 3758128 字节：首屏 81ms / 全量 820ms / 滚动 rAF 中位 16.4ms、最大 19.4ms）。
+- [x] 自动保存头栏：编辑态 `prefs.autoSave !== false` 时不渲染 `#saveFile`（手动保存设置关闭后才显示）；保存状态前缀进入 `#fileMeta`（`正在保存…` / `已保存` + 行数·大小，编辑态行数跟随草稿），移除动作区临时 `wsr-viewerNote`；`.wsr-viewerHead` / `.wsr-viewerActions` 固定 `flex-wrap: nowrap`，`#fileMeta` `flex:1 1 40px` 防止文本变化引起布局跳动，≤420px 收紧头栏 gap/padding/按钮 padding 并限制标题宽度 32%，300px 栏宽保存中头栏高度保持 34px 单行。
+- [x] 查看/编辑排版对齐：`.wsr-codeNo` 与 `.wsr-editorGutter` 统一 `width: calc(var(--wsr-line-digits, 2) * 1ch + 19px)`、12px 字号、18px 行高、`padding: 0 8px 0 10px`、`1px` 右边框、同一等宽字体；`.wsr-codeRow` 改 `grid-template-columns: calc(... + 19px) minmax(0,1fr)`（no-wrap 时 flex `max-content`），`.wsr-codeText` 统一 `padding:0 12px; line-height:18px; white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal`；`.wsr-code` 统一 `line-height:18px; tab-size:4; padding:8px 0 12px`；`.wsr-editorArea` 统一 `padding:8px 12px 12px`，`.wsr-editorMirror` 补 `tab-size:4`；预览虚拟滚动常量移除（保留 JSONL 虚拟窗口）。
+- [x] 验证：`standalone-ui-smoke` 31/31 PASS（新增「viewer header…」：300px 栏宽下拉慢 `/fs/save` 测保存中/后头栏高度/几何/无保存按钮/状态前缀，手动保存模式显示 Save；新增「viewer parity…」：1600 行 `large-wrap-lines.txt` 预览折行+分块 Go-to-line、预览/编辑行号槽宽/文字起点/首行顶部/字体/行高/边框/padding 全等、换行开关双边生效）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 31 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机 4/4 PASS（真实第四栏 OOPIF：分块折行预览、Go-to-line 1400、编辑/预览几何一致且无 Save、自动保存头栏单行状态；零 diag 错误），证据 `tmp/evidence/viewer-parity/` 与 `tmp/evidence/l2-phase2/standalone-ui-smoke-{viewer-header-narrow,preview-wrap,editor-parity}.png`。
 
 ## 4. 验证门禁
 

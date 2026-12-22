@@ -513,6 +513,7 @@
         activePane: 0,
         typeBarCollapsed: false,
         fileBarCollapsed: false,
+        treeCollapsed: false,
         instances: [],
         tree: { expanded: [] },
         search: emptySearchState("name"),
@@ -627,6 +628,7 @@
       activePane: activePane,
       typeBarCollapsed: value.typeBarCollapsed === true,
       fileBarCollapsed: value.fileBarCollapsed === true,
+      treeCollapsed: value.treeCollapsed === true,
       instances: instances,
       tree: { expanded: expanded },
       search: normalizeSearchState(value.search),
@@ -643,6 +645,12 @@
     var next = collapsed === true;
     if (tabs.fileBarCollapsed === next) return tabs;
     return Object.assign({}, tabs, { fileBarCollapsed: next });
+  }
+
+  function setTreeCollapsed(tabs, collapsed) {
+    var next = collapsed === true;
+    if (tabs.treeCollapsed === next) return tabs;
+    return Object.assign({}, tabs, { treeCollapsed: next });
   }
 
   function retargetInstances(tabs, oldPath, newPath) {
@@ -1127,6 +1135,7 @@
     normalizeTabs: normalizeTabs,
     setTypeBarCollapsed: setTypeBarCollapsed,
     setFileBarCollapsed: setFileBarCollapsed,
+    setTreeCollapsed: setTreeCollapsed,
     retargetInstances: retargetInstances,
     closeInstancesUnder: closeInstancesUnder,
     readPersisted: readPersisted,

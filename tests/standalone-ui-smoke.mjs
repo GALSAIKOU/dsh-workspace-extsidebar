@@ -262,6 +262,17 @@ async function run() {
     else wrapLines.push(`wrap line ${String(index)}`);
   }
   writeFileSync(path.join(workspace, "wrap.txt"), `${wrapLines.join("\n")}\n`);
+  const bigWrapLines = [];
+  for (let index = 1; index <= 1600; index += 1) {
+    if (index === 25) bigWrapLines.push(`BIG_WRAP_HEAD_${"word ".repeat(140)}BIG_WRAP_TAIL`);
+    else if (index === 1400) bigWrapLines.push("BIG_WRAP_LATE_TOKEN");
+    else bigWrapLines.push(`big wrap line ${String(index)}`);
+  }
+  writeFileSync(path.join(workspace, "large-wrap-lines.txt"), `${bigWrapLines.join("\n")}\n`);
+  writeFileSync(
+    path.join(workspace, "performance-stress-30000-lines-header-width-fixture.txt"),
+    "header fixture line 1\nheader fixture line 2\n",
+  );
   writeFileSync(path.join(workspace, "regex.txt"), "item 12\nitem 34\n");
   writeFileSync(
     path.join(workspace, "README.md"),
@@ -379,6 +390,67 @@ async function run() {
       `(function(){ var list=Array.from(document.querySelectorAll(${JSON.stringify(selector)})); var el=list.find(function(node){ return (node.textContent || "").includes(${JSON.stringify(text)}); }); if(!el) return false; el.click(); return true; })()`,
     );
     if (!ok) throw new Error(`clickText target missing: ${selector} :: ${text}`);
+  };
+  const setSearchMode = async (mode) => {
+    const current = await evaluate(`document.querySelector(".wsr-searchMode")?.getAttribute("data-mode") || ""`);
+    if (current === mode) return;
+    await click(".wsr-searchMode");
+    await waitFor(
+      `document.querySelector(".wsr-searchMode")?.getAttribute("data-mode") === ${JSON.stringify(mode)}`,
+      `search mode ${mode}`,
+    );
+  };
+  const setToggleByLabel = async (label, desired) => {
+    const settingsOpen = await evaluate(`document.querySelector(".wsr-settings") !== null`);
+    if (settingsOpen !== true) {
+      await click("#openSettings");
+      await waitFor(`document.querySelector(".wsr-settings") !== null`, `settings open for ${label}`);
+    }
+    const state = await evaluate(
+      `(function(){
+        var rows = Array.from(document.querySelectorAll(".wsr-settingRow"));
+        var row = rows.find(function(item){
+          var text = item.querySelector(".wsr-settingLabel");
+          return text && text.textContent === ${JSON.stringify(label)};
+        });
+        if (!row) return "missing";
+        var sw = row.querySelector('button[role="switch"]');
+        if (!sw) return "no-switch";
+        return sw.getAttribute("aria-checked") === "true" ? "true" : "false";
+      })()`,
+    );
+    if (state === "missing" || state === "no-switch") {
+      throw new Error(`setting toggle missing: ${label} (${state})`);
+    }
+    if (state !== (desired === true ? "true" : "false")) {
+      await evaluate(
+        `(function(){
+          var rows = Array.from(document.querySelectorAll(".wsr-settingRow"));
+          var row = rows.find(function(item){
+            var text = item.querySelector(".wsr-settingLabel");
+            return text && text.textContent === ${JSON.stringify(label)};
+          });
+          var sw = row && row.querySelector('button[role="switch"]');
+          if (!sw) return false;
+          sw.click();
+          return true;
+        })()`,
+      );
+      await waitFor(
+        `(function(){
+          var rows = Array.from(document.querySelectorAll(".wsr-settingRow"));
+          var row = rows.find(function(item){
+            var text = item.querySelector(".wsr-settingLabel");
+            return text && text.textContent === ${JSON.stringify(label)};
+          });
+          var sw = row && row.querySelector('button[role="switch"]');
+          return !!sw && sw.getAttribute("aria-checked") === ${desired === true ? '"true"' : '"false"'};
+        })()`,
+        `setting ${label} = ${String(desired)}`,
+      );
+    }
+    await click('button[aria-label="关闭设置"]');
+    await waitFor(`document.querySelector(".wsr-settings") === null`, `settings closed after ${label}`);
   };
   const setValue = async (selector, value) => {
     const ok = await evaluate(
@@ -560,27 +632,34 @@ async function run() {
       }
     });
 
-    await check("editor: edit, save, disk write, preview refresh", async () => {
+    await check("editor: auto-save hides save, writes disk, cancel returns to refreshed preview", async () => {
       await clickText(".treeRow", "hello.txt");
       await waitFor(`document.getElementById("preview")?.textContent.includes("alpha needle") === true`, "hello preview");
       await click("#editFile");
       await waitFor(`document.getElementById("editor") !== null`, "editor textarea");
+      if ((await evaluate(`document.getElementById("saveFile") === null`)) !== true) {
+        throw new Error("auto-save mode must not show the manual Save button");
+      }
       await setValue("#editor", "alpha edited needle\nsecond line\n");
-      await click("#saveFile");
+      await waitFor(
+        `document.getElementById("fileMeta")?.textContent.includes("已保存") === true`,
+        "auto-saved metadata",
+      );
+      if (readFileSync(path.join(workspace, "hello.txt"), "utf8") !== "alpha edited needle\nsecond line\n") {
+        throw new Error("hello.txt disk content after auto-save mismatch");
+      }
+      await click("#cancelEdit");
       await waitFor(
         `document.getElementById("editFile") !== null && document.getElementById("preview")?.textContent.includes("alpha edited needle") === true`,
         "saved preview",
       );
-      if (readFileSync(path.join(workspace, "hello.txt"), "utf8") !== "alpha edited needle\nsecond line\n") {
-        throw new Error("hello.txt disk content after save mismatch");
-      }
       const meta = await evaluate(`document.getElementById("fileMeta")?.textContent || ""`);
       if (!meta.includes("行") || !meta.includes("已保存")) throw new Error(`saved metadata: ${meta}`);
     });
 
     if (hasRg) {
       await check("search: streamed content groups + highlighted hit opens file", async () => {
-        await clickText(".wsr-modeBtn", "内容");
+        await setSearchMode("content");
         await setValue("#searchInput", "needle");
         await click('button[aria-label="搜索"]');
         await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 2`, "content search groups");
@@ -682,15 +761,33 @@ async function run() {
 
       await clickText(".treeRow", "big-lines.txt");
       await waitFor(
-        `document.querySelector(".wsr-code[data-virtual='true']") !== null && (document.getElementById("fileMeta")?.textContent || "").includes("2600")`,
-        "virtual preview",
+        `document.querySelector(".wsr-code[data-chunked='true']") !== null && (document.getElementById("fileMeta")?.textContent || "").includes("2600")`,
+        "chunked large preview",
       );
-      const virtualRows = await evaluate(`document.querySelectorAll(".wsr-codeRow").length`);
-      if (virtualRows >= 250) throw new Error(`large preview did not virtualize: rows=${virtualRows}`);
+      const chunkState = await evaluate(`(function(){
+        var code = document.querySelector(".wsr-code");
+        var chunks = Array.from(document.querySelectorAll(".wsr-codeChunk"));
+        return {
+          wrap: code ? code.getAttribute("data-wrap") : null,
+          count: chunks.length,
+          firstVisibility: chunks.length > 0 ? getComputedStyle(chunks[0]).contentVisibility : "",
+          lastStart: chunks.length > 0 ? chunks[chunks.length - 1].getAttribute("data-line-start") : "",
+          rows: document.querySelectorAll(".wsr-codeRow").length
+        };
+      })()`);
+      if (
+        chunkState.wrap !== "true" ||
+        chunkState.count < 26 ||
+        chunkState.firstVisibility !== "auto" ||
+        chunkState.lastStart !== "2501" ||
+        chunkState.rows !== 2600
+      ) {
+        throw new Error(`large preview chunking mismatch: ${JSON.stringify(chunkState)}`);
+      }
       await evaluate(
         `(function(){ var box=document.getElementById("preview"); box.scrollTop=box.scrollHeight; box.dispatchEvent(new Event("scroll")); return true; })()`,
       );
-      await waitFor(`document.getElementById("preview")?.textContent.includes("line 2600 content") === true`, "virtual scroll tail");
+      await waitFor(`document.getElementById("preview")?.textContent.includes("line 2600 content") === true`, "chunked scroll tail");
     });
 
     await check("markdown TOC, mermaid runtime, in-document find", async () => {
@@ -820,7 +917,7 @@ async function run() {
       await click("#toggleFind");
 
       await clickText(".treeRow", "big-lines.txt");
-      await waitFor(`document.querySelector(".wsr-code[data-virtual='true']") !== null`, "big lines reopen");
+      await waitFor(`document.querySelector(".wsr-code[data-chunked='true']") !== null`, "big lines reopen");
       await click("#toggleGoToLine");
       await waitFor(`document.querySelector(".wsr-goToLineInput") !== null`, "go-to-line bar");
       await waitFor(
@@ -861,7 +958,15 @@ async function run() {
       await setValue(".wsr-replaceInput", "THREE");
       await clickText("[data-wsr-find] button", "替换");
       await waitFor(`document.getElementById("editor")?.value.includes("THREE") === true`, "replace one");
-      await click("#saveFile");
+      await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        if (!area) return false;
+        area.focus();
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(`document.getElementById("fileMeta")?.textContent.includes("已保存") === true`, "editor replace saved meta");
+      await click("#cancelEdit");
       await waitFor(
         `document.getElementById("editor") === null && document.getElementById("preview")?.textContent.includes("THREE") === true`,
         "editor replace saved",
@@ -1131,7 +1236,19 @@ async function run() {
     await check("search interactions: auto-run, filter rerun, reset keeps mode, Ctrl+Shift+F prefill, shortcut focus gating", async () => {
       await click('[data-type="file"]');
       await waitFor(`document.querySelector(".wsr-main") !== null`, "file view/vi");
-      await clickText(".wsr-modeBtn", "文件名");
+      await setSearchMode("name");
+      const modeControl = await evaluate(`(function(){
+        var btn = document.querySelector(".wsr-filebarSearch .wsr-searchMode");
+        return {
+          count: document.querySelectorAll(".wsr-searchMode").length,
+          legacy: document.querySelectorAll(".wsr-modeBtn, .wsr-modeSwitch").length,
+          mode: btn ? btn.getAttribute("data-mode") : "",
+          label: btn ? (btn.querySelector(".wsr-searchModeText")?.textContent || "") : ""
+        };
+      })()`);
+      if (modeControl.count !== 1 || modeControl.legacy !== 0 || modeControl.mode !== "name" || !modeControl.label.includes("文件名")) {
+        throw new Error(`merged search mode toggle mismatch: ${JSON.stringify(modeControl)}`);
+      }
       await setValue("#searchInput", "deep");
       await waitFor(
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.querySelector("mark.wsr-hitMark")?.textContent === "deep" && row.querySelector(".wsr-searchPath")?.textContent === "src/nested"; })`,
@@ -1139,11 +1256,17 @@ async function run() {
       );
       await click('button[aria-label="过滤"]');
       await waitFor(`document.querySelector(".wsr-filters") !== null`, "filters open");
-      await clickText(".wsr-modeBtn", "内容");
-      await waitFor(
-        `Array.from(document.querySelectorAll(".wsr-modeBtn[data-active='true']")).some(function(b){ return b.textContent === "内容"; })`,
-        "content mode active",
-      );
+      await setSearchMode("content");
+      const contentModeControl = await evaluate(`(function(){
+        var btn = document.querySelector(".wsr-filebarSearch .wsr-searchMode");
+        return {
+          mode: btn ? btn.getAttribute("data-mode") : "",
+          label: btn ? (btn.querySelector(".wsr-searchModeText")?.textContent || "") : ""
+        };
+      })()`);
+      if (contentModeControl.mode !== "content" || !contentModeControl.label.includes("内容")) {
+        throw new Error(`content mode toggle state mismatch: ${JSON.stringify(contentModeControl)}`);
+      }
       await setValue("#searchInput", "hay");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 2`, "content auto-run groups");
       await setValue(".wsr-filters textarea", "*.md");
@@ -1153,10 +1276,8 @@ async function run() {
       );
       await clickText(".wsr-filterFoot button", "重置过滤");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 2`, "reset filters reruns content mode");
-      const modeAfterReset = await evaluate(
-        `Array.from(document.querySelectorAll(".wsr-modeBtn[data-active='true']")).map(function(b){ return b.textContent; }).join(",")`,
-      );
-      if (modeAfterReset !== "内容") throw new Error(`reset filters changed mode: ${modeAfterReset}`);
+      const modeAfterReset = await evaluate(`document.querySelector(".wsr-searchMode")?.getAttribute("data-mode") || ""`);
+      if (modeAfterReset !== "content") throw new Error(`reset filters changed mode: ${modeAfterReset}`);
       await clickText(".wsr-filterFoot button", "完成");
       await waitFor(`document.querySelector(".wsr-filters") === null`, "filters closed");
       await click('button[aria-label="清除搜索"]');
@@ -1183,7 +1304,7 @@ async function run() {
         return true;
       })()`);
       await waitFor(
-        `document.getElementById("searchInput")?.value === "alpha edited hay" && Array.from(document.querySelectorAll(".wsr-modeBtn[data-active='true']")).some(function(b){ return b.textContent === "内容"; }) && document.activeElement?.id === "searchInput"`,
+        `document.getElementById("searchInput")?.value === "alpha edited hay" && document.querySelector(".wsr-searchMode")?.getAttribute("data-mode") === "content" && document.activeElement?.id === "searchInput"`,
         "Ctrl+Shift+F prefill + content mode + focus",
       );
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 1`, "prefill runs search");
@@ -1215,7 +1336,7 @@ async function run() {
     });
 
     await check("search results: group collapse, directory reveal, multi-select menu, open in new tab, progressive batches", async () => {
-      await clickText(".wsr-modeBtn", "内容");
+      await setSearchMode("content");
       await setValue("#searchInput", "hay");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 2`, "content results for interactions");
       const hitsBeforeCollapse = await evaluate(`document.querySelectorAll(".wsr-hitRow").length`);
@@ -1231,7 +1352,7 @@ async function run() {
       await click('button[aria-label="清除搜索"]');
       await waitFor(`document.getElementById("tree") !== null`, "cleared before name tests");
 
-      await clickText(".wsr-modeBtn", "文件名");
+      await setSearchMode("name");
       await setValue("#searchInput", "nested");
       await waitFor(
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("nested") && row.querySelector("svg"); })`,
@@ -1321,7 +1442,7 @@ async function run() {
     });
 
     await check("search persistence: reload restores query/results; skip report localized", async () => {
-      await clickText(".wsr-modeBtn", "内容");
+      await setSearchMode("content");
       await setValue("#searchInput", "alpha edited hay");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 1`, "search before reload");
       const persisted = await waitFor(`(function(){
@@ -1336,7 +1457,7 @@ async function run() {
       }
       await cdp.send("Page.reload", { ignoreCache: true }, sessionId);
       await waitFor(
-        `document.getElementById("searchInput") !== null && document.getElementById("searchInput").value === "alpha edited hay" && document.querySelectorAll(".wsr-hitGroup").length >= 1 && Array.from(document.querySelectorAll(".wsr-modeBtn[data-active='true']")).some(function(b){ return b.textContent === "内容"; })`,
+        `document.getElementById("searchInput") !== null && document.getElementById("searchInput").value === "alpha edited hay" && document.querySelectorAll(".wsr-hitGroup").length >= 1 && document.querySelector(".wsr-searchMode")?.getAttribute("data-mode") === "content"`,
         "search restored after reload",
       );
       await click('button[aria-label="清除搜索"]');
@@ -1347,7 +1468,7 @@ async function run() {
       await click("#editFile");
       await waitFor(`document.getElementById("editor") !== null`, "plain editor for skip");
       await setValue("#editor", "one\ntwo\nthree\nfour\nfive dirty\n");
-      await clickText(".wsr-modeBtn", "内容");
+      await setSearchMode("content");
       await setValue("#searchInput", "five");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 1`, "five content results");
       await clickText(".wsr-replaceRow button", "展开 / 收起工作区替换");
@@ -1403,6 +1524,55 @@ async function run() {
       for (const label of ["功能页签", "页签条", "页签条行数", "文件树排序", "打开即编辑", "Markdown 打开为预览", "TortoiseSVN", "TortoiseGit", "快捷键", "文件内搜索", "跳转到行", "恢复默认快捷键"]) {
         if (!settingsSurface.includes(label)) throw new Error(`settings missing label: ${label}`);
       }
+      // The settings sheet must adapt to the column width: wide columns stretch
+      // the head/body/rows to the right edge (no fixed max-width dead strip),
+      // while narrow columns stay free of horizontal overflow.
+      const settingsLayout = async (width) => {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+        await sleep(80);
+        return evaluate(`(function(){
+          var root = document.querySelector(".wsr-settings");
+          var head = document.querySelector(".wsr-settingsHead");
+          var body = document.querySelector(".wsr-settingsBody");
+          var rows = Array.from(document.querySelectorAll(".wsr-settingRow"));
+          var close = document.querySelector(".wsr-settingsHead button");
+          var style = getComputedStyle(root);
+          var scrollbar = root.offsetWidth - root.clientWidth;
+          var padLeft = parseFloat(style.paddingLeft);
+          var padRight = parseFloat(style.paddingRight);
+          var expectedWidth = Math.round(root.clientWidth - padLeft - padRight);
+          var expectedRight = Math.round(root.getBoundingClientRect().right - scrollbar - padRight);
+          return {
+            expectedWidth: expectedWidth,
+            headWidth: Math.round(head.getBoundingClientRect().width),
+            bodyWidth: Math.round(body.getBoundingClientRect().width),
+            rowWidth: rows.length > 0 ? Math.round(rows[0].getBoundingClientRect().width) : 0,
+            closeRight: Math.round(close.getBoundingClientRect().right),
+            expectedRight: expectedRight,
+            overflowX: root.scrollWidth > root.clientWidth + 1
+          };
+        })()`);
+      };
+      const wideLayout = await settingsLayout(1280);
+      if (
+        Math.abs(wideLayout.headWidth - wideLayout.expectedWidth) > 2 ||
+        Math.abs(wideLayout.bodyWidth - wideLayout.expectedWidth) > 2 ||
+        Math.abs(wideLayout.rowWidth - wideLayout.expectedWidth) > 2 ||
+        Math.abs(wideLayout.closeRight - wideLayout.expectedRight) > 2 ||
+        wideLayout.overflowX === true
+      ) {
+        throw new Error(`wide settings layout mismatch: ${JSON.stringify(wideLayout)}`);
+      }
+      const narrowLayout = await settingsLayout(360);
+      if (
+        Math.abs(narrowLayout.headWidth - narrowLayout.expectedWidth) > 2 ||
+        Math.abs(narrowLayout.bodyWidth - narrowLayout.expectedWidth) > 2 ||
+        narrowLayout.overflowX === true
+      ) {
+        throw new Error(`narrow settings layout mismatch: ${JSON.stringify(narrowLayout)}`);
+      }
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(80);
       await screenshot("standalone-ui-smoke-settings-parity.png");
 
       // Active hidden type must fall back to the first visible type.
@@ -1775,6 +1945,19 @@ async function run() {
       await sleep(300);
       const findOptsHidden = await evaluate(`Array.from(document.querySelectorAll(".wsr-filebar .wsr-findOpt")).every(function(node){ return getComputedStyle(node).display === "none"; })`);
       if (findOptsHidden !== true) throw new Error("narrow <=340px must hide Aa/.* inline toggles");
+      const narrowBar = await evaluate(`(function(){
+        var bar = document.querySelector(".wsr-filebar");
+        var toggle = document.querySelector(".wsr-filebarTreeToggle");
+        var input = document.querySelector(".wsr-filebarInput");
+        return {
+          overflow: bar ? bar.scrollWidth - bar.clientWidth : 999,
+          toggleVisible: toggle ? getComputedStyle(toggle).display !== "none" : false,
+          inputWidth: input ? Math.round(input.getBoundingClientRect().width) : 0
+        };
+      })()`);
+      if (narrowBar.toggleVisible !== true) throw new Error(`tree toggle must stay visible at 300px: ${JSON.stringify(narrowBar)}`);
+      if (narrowBar.overflow > 1) throw new Error(`filebar overflows at 300px: ${JSON.stringify(narrowBar)}`);
+      if (narrowBar.inputWidth < 40) throw new Error(`search input too narrow at 300px: ${JSON.stringify(narrowBar)}`);
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1480, height: 960, deviceScaleFactor: 1, mobile: false }, sessionId);
       await sleep(250);
 
@@ -1786,6 +1969,164 @@ async function run() {
       await waitFor(`document.querySelector(".wsr-typeBar") !== null`, "type bar restored");
       workspaceData = await readWorkspace();
       if (!workspaceData.tabs || workspaceData.tabs.typeBarCollapsed !== false) throw new Error("typeBarCollapsed restore not persisted");
+    });
+
+    await check("file tree collapse: toolbar toggle, persistence, reveal active, search auto-expand, empty state", async () => {
+      const readWorkspace = async () => evaluate(`JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}")`);
+      await click('[data-type="file"]');
+      await waitFor(`document.querySelector(".wsr-treePane") !== null`, "file view for tree collapse");
+      const ensureDirOpen = async (label) => {
+        const state = await evaluate(`(function(){
+          var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){
+            return item.textContent.trim() === ${JSON.stringify(label)};
+          });
+          if (!row) return "missing";
+          if (row.getAttribute("aria-expanded") === "false") { row.click(); return "opened"; }
+          return "already";
+        })()`);
+        if (state === "missing") throw new Error(`tree dir row missing: ${label}`);
+        await sleep(150);
+      };
+      await ensureDirOpen("src");
+      await waitFor(`Array.from(document.querySelectorAll(".treeRow")).some(function(row){ return row.textContent.trim() === "nested"; })`, "src expanded for tree collapse");
+      await ensureDirOpen("nested");
+      await waitFor(`Array.from(document.querySelectorAll(".treeRow")).some(function(row){ return row.textContent.includes("deep.txt"); })`, "nested expanded for tree collapse");
+      await clickText(".treeRow", "deep.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "deep.txt"`, "deep.txt active for tree collapse");
+      await clickText(".treeRow", "nested");
+      await waitFor(`!Array.from(document.querySelectorAll(".treeRow")).some(function(row){ return row.textContent.includes("deep.txt"); })`, "nested collapsed before tree collapse toggle");
+
+      const beforeWidths = await evaluate(`({
+        content: document.querySelector(".wsr-contentPane").getBoundingClientRect().width,
+        main: document.querySelector(".wsr-main").getBoundingClientRect().width
+      })`);
+      const toggleBefore = await evaluate(`(function(){
+        var btn = document.querySelector(".wsr-filebarTreeToggle");
+        return btn ? {
+          pressed: btn.getAttribute("aria-pressed"),
+          label: btn.getAttribute("aria-label"),
+          display: getComputedStyle(btn).display
+        } : null;
+      })()`);
+      if (!toggleBefore || toggleBefore.pressed !== "true" || toggleBefore.label !== "收起文件树" || toggleBefore.display === "none") {
+        throw new Error(`tree toggle initial state wrong: ${JSON.stringify(toggleBefore)}`);
+      }
+
+      await click(".wsr-filebarTreeToggle");
+      await waitFor(
+        `document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") === "true" && getComputedStyle(document.querySelector(".wsr-treePane")).display === "none"`,
+        "tree pane hidden",
+      );
+      let workspaceData = await readWorkspace();
+      if (!workspaceData.tabs || workspaceData.tabs.treeCollapsed !== true) throw new Error("treeCollapsed not persisted");
+      const afterCollapse = await evaluate(`({
+        content: document.querySelector(".wsr-contentPane").getBoundingClientRect().width,
+        main: document.querySelector(".wsr-main").getBoundingClientRect().width,
+        toggleLabel: document.querySelector(".wsr-filebarTreeToggle").getAttribute("aria-label"),
+        togglePressed: document.querySelector(".wsr-filebarTreeToggle").getAttribute("aria-pressed"),
+        treeMounted: document.querySelector(".wsr-treePane") !== null
+      })`);
+      if (afterCollapse.toggleLabel !== "展开文件树" || afterCollapse.togglePressed !== "false") {
+        throw new Error(`tree toggle collapsed state wrong: ${JSON.stringify(afterCollapse)}`);
+      }
+      if (afterCollapse.treeMounted !== true) throw new Error("tree pane unmounted instead of kept hidden");
+      if (afterCollapse.content < afterCollapse.main - 2) {
+        throw new Error(`content did not fill width after tree collapse: ${JSON.stringify({ beforeWidths, afterCollapse })}`);
+      }
+      if (afterCollapse.content <= beforeWidths.content + 100) {
+        throw new Error(`content did not grow after tree collapse: ${JSON.stringify({ beforeWidths, afterCollapse })}`);
+      }
+      await screenshot("standalone-ui-smoke-tree-collapsed.png");
+
+      await click(".wsr-filebarTreeToggle");
+      await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`, "tree pane visible again");
+      await waitFor(
+        `(function(){
+          var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("deep.txt"); });
+          return row !== undefined && row.getAttribute("data-revealed") === "true";
+        })()`,
+        "active file revealed after expanding tree",
+        8000,
+      );
+      workspaceData = await readWorkspace();
+      if (!workspaceData.tabs || workspaceData.tabs.treeCollapsed !== false) throw new Error("treeCollapsed false not persisted");
+      const expandedAncestors = await evaluate(`(function(){
+        var rows = Array.from(document.querySelectorAll(".treeRow"));
+        var src = rows.find(function(item){ return item.textContent.trim() === "src"; });
+        var nested = rows.find(function(item){ return item.textContent.trim() === "nested"; });
+        return { src: src ? src.getAttribute("aria-expanded") : null, nested: nested ? nested.getAttribute("aria-expanded") : null };
+      })()`);
+      if (expandedAncestors.src !== "true" || expandedAncestors.nested !== "true") {
+        throw new Error(`ancestors not expanded on reveal: ${JSON.stringify(expandedAncestors)}`);
+      }
+
+      // Narrow column: the tree toggle stays directly visible (not inside More)
+      // and collapsing releases the stacked height for the content pane.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await sleep(300);
+      const narrowToggle = await evaluate(`(function(){
+        var btn = document.querySelector(".wsr-filebarTreeToggle");
+        var secondary = document.querySelector(".wsr-filebarSecondary");
+        return {
+          toggle: btn ? getComputedStyle(btn).display : "missing",
+          secondary: secondary ? getComputedStyle(secondary).display : "missing",
+          mainDir: getComputedStyle(document.querySelector(".wsr-main")).flexDirection
+        };
+      })()`);
+      if (narrowToggle.toggle === "none" || narrowToggle.secondary !== "none" || narrowToggle.mainDir !== "column") {
+        throw new Error(`narrow tree toggle visibility wrong: ${JSON.stringify(narrowToggle)}`);
+      }
+      await click(".wsr-filebarTreeToggle");
+      await waitFor(`getComputedStyle(document.querySelector(".wsr-treePane")).display === "none"`, "narrow tree pane hidden");
+      const narrowContent = await evaluate(`({
+        height: document.querySelector(".wsr-contentPane").getBoundingClientRect().height,
+        mainHeight: document.querySelector(".wsr-main").getBoundingClientRect().height
+      })`);
+      if (narrowContent.height < narrowContent.mainHeight - 2) {
+        throw new Error(`narrow content did not fill height: ${JSON.stringify(narrowContent)}`);
+      }
+      await screenshot("standalone-ui-smoke-tree-collapsed-narrow.png");
+      await click(".wsr-filebarTreeToggle");
+      await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`, "narrow tree pane visible again");
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(150);
+
+      // Starting a new search auto-expands a collapsed tree.
+      if (hasRg) {
+        await click(".wsr-filebarTreeToggle");
+        await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") === "true"`, "tree collapsed before search");
+        await setSearchMode("content");
+        await setValue("#searchInput", "deep hay");
+        await waitFor(
+          `document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true" && document.querySelectorAll(".wsr-hitGroup").length >= 1`,
+          "search auto-expands collapsed tree",
+        );
+        await click('button[aria-label="清除搜索"]');
+        await waitFor(`document.getElementById("tree") !== null`, "search cleared after auto-expand");
+        workspaceData = await readWorkspace();
+        if (!workspaceData.tabs || workspaceData.tabs.treeCollapsed !== false) throw new Error("auto-expand did not persist visible tree");
+      }
+
+      // Collapsed tree with no open tabs explains the state and offers an expand button.
+      await click(".wsr-filebarTreeToggle");
+      await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") === "true"`, "tree collapsed before close-all");
+      await click(".wsr-tabStripMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab strip more menu for close all");
+      await clickText(".wsr-menuRow", "关闭全部");
+      await waitFor(
+        `document.querySelectorAll(".wsr-tab").length === 0 && document.getElementById("preview")?.textContent.includes("文件树已收起") === true`,
+        "collapsed tree empty state",
+      );
+      const emptyState = await evaluate(`(function(){
+        var box = document.getElementById("preview");
+        var btn = box ? box.querySelector("button") : null;
+        return { text: box ? box.textContent : "", button: btn ? btn.textContent : "" };
+      })()`);
+      if (!emptyState.text.includes("展开文件树") || !emptyState.button.includes("展开文件树")) {
+        throw new Error(`collapsed empty state mismatch: ${JSON.stringify(emptyState)}`);
+      }
+      await clickText("#preview button", "展开文件树");
+      await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`, "empty state expands tree");
     });
 
     await check("editor: gutter, wrap-aware go-to-line/find, Ctrl+S keeps editing, regex single replace", async () => {
@@ -1922,6 +2263,329 @@ async function run() {
       await waitFor(`document.getElementById("editFile") !== null`, "regex editor cancelled");
     });
 
+    await check("viewer header: auto-save hides save, stays single line while saving at narrow width; manual save shows save", async () => {
+      await setToggleByLabel("编辑时自动保存", true);
+      await clickText(".treeRow", "performance-stress-30000-lines-header-width-fixture.txt");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "performance-stress-30000-lines-header-width-fixture.txt"`,
+        "long-name file preview",
+      );
+      await cdp.send(
+        "Emulation.setDeviceMetricsOverride",
+        { width: 300, height: 800, deviceScaleFactor: 1, mobile: false },
+        sessionId,
+      );
+      await sleep(160);
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null`, "narrow editor");
+
+      const readHeader = async () => evaluate(`(function(){
+        var head = document.querySelector(".wsr-viewerHead");
+        var actions = document.querySelector(".wsr-viewerActions");
+        var title = document.getElementById("fileTitle");
+        var meta = document.getElementById("fileMeta");
+        if (!head) return null;
+        var r = head.getBoundingClientRect();
+        var a = actions ? actions.getBoundingClientRect() : null;
+        var t = title ? title.getBoundingClientRect() : null;
+        var m = meta ? meta.getBoundingClientRect() : null;
+        var headStyle = getComputedStyle(head);
+        var actionsStyle = actions ? getComputedStyle(actions) : null;
+        return {
+          headHeight: r.height,
+          headTop: r.top,
+          headScrollWidth: head.scrollWidth,
+          headClientWidth: head.clientWidth,
+          headFlexWrap: headStyle.flexWrap,
+          actionsFlexWrap: actionsStyle ? actionsStyle.flexWrap : "",
+          actionsTop: a ? a.top : 0,
+          actionsBottom: a ? a.bottom : 0,
+          actionsHeight: a ? a.height : 0,
+          titleTop: t ? t.top : 0,
+          titleBottom: t ? t.bottom : 0,
+          metaTop: m ? m.top : 0,
+          metaBottom: m ? m.bottom : 0,
+          metaText: meta ? meta.textContent : "",
+          saveButton: document.getElementById("saveFile") !== null,
+          cancelButton: document.getElementById("cancelEdit") !== null,
+          docScrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth
+        };
+      })()`);
+
+      const baseline = await readHeader();
+      if (
+        baseline === null ||
+        baseline.saveButton !== false ||
+        baseline.cancelButton !== true ||
+        baseline.headFlexWrap !== "nowrap" ||
+        baseline.actionsFlexWrap !== "nowrap"
+      ) {
+        throw new Error(`auto-save header baseline mismatch: ${JSON.stringify(baseline)}`);
+      }
+      await evaluate(`(function(){
+        if (!window.__wsrOriginalFetch) window.__wsrOriginalFetch = window.fetch;
+        var original = window.__wsrOriginalFetch;
+        window.fetch = function(url, options){
+          var pathname = String(url || "").split("?")[0];
+          if (/\\/fs\\/save$/.test(pathname)) {
+            return new Promise(function(resolve, reject){
+              window.setTimeout(function(){ original(url, options).then(resolve, reject); }, 600);
+            });
+          }
+          return original(url, options);
+        };
+        return true;
+      })()`);
+      await setValue("#editor", "header fixture line 1 edited\nheader fixture line 2\n");
+      await waitFor(`document.getElementById("fileMeta")?.textContent.includes("正在保存") === true`, "saving header state");
+      const during = await readHeader();
+      await waitFor(`document.getElementById("fileMeta")?.textContent.includes("已保存") === true`, "saved header state");
+      const after = await readHeader();
+      await evaluate(`(function(){
+        if (window.__wsrOriginalFetch) {
+          window.fetch = window.__wsrOriginalFetch;
+          delete window.__wsrOriginalFetch;
+        }
+        return true;
+      })()`);
+
+      for (const [label, snapshot] of [["baseline", baseline], ["saving", during], ["saved", after]]) {
+        if (snapshot === null) throw new Error(`${label} header snapshot missing`);
+        if (snapshot.saveButton !== false) throw new Error(`${label}: save button shown in auto-save mode`);
+        if (snapshot.headFlexWrap !== "nowrap" || snapshot.actionsFlexWrap !== "nowrap") {
+          throw new Error(`${label}: header/actions wrap enabled: ${JSON.stringify(snapshot)}`);
+        }
+        if (snapshot.headHeight > 40 || snapshot.actionsHeight > 32) {
+          throw new Error(`${label}: header wrapped into two rows: ${JSON.stringify(snapshot)}`);
+        }
+        if (
+          snapshot.actionsTop < snapshot.headTop - 1 ||
+          snapshot.actionsBottom > snapshot.headTop + snapshot.headHeight + 1
+        ) {
+          throw new Error(`${label}: actions escaped the single-line header: ${JSON.stringify(snapshot)}`);
+        }
+        if (
+          snapshot.titleTop < snapshot.headTop - 1 ||
+          snapshot.titleBottom > snapshot.headTop + snapshot.headHeight + 1 ||
+          snapshot.metaTop < snapshot.headTop - 1 ||
+          snapshot.metaBottom > snapshot.headTop + snapshot.headHeight + 1
+        ) {
+          throw new Error(`${label}: title/meta wrapped out of header: ${JSON.stringify(snapshot)}`);
+        }
+        if (snapshot.headScrollWidth > snapshot.headClientWidth + 1 || snapshot.docScrollWidth > snapshot.innerWidth + 1) {
+          throw new Error(`${label}: narrow header overflows horizontally: ${JSON.stringify(snapshot)}`);
+        }
+      }
+      if (Math.abs(during.headHeight - baseline.headHeight) > 1) {
+        throw new Error(`header height changed while saving: ${JSON.stringify({ baseline, during })}`);
+      }
+      if (Math.abs(after.headHeight - baseline.headHeight) > 1) {
+        throw new Error(`header height changed after saving: ${JSON.stringify({ baseline, after })}`);
+      }
+      if (!during.metaText.includes("正在保存") || !after.metaText.includes("已保存")) {
+        throw new Error(`auto-save metadata states missing: ${JSON.stringify({ during, after })}`);
+      }
+      if (!readFileSync(path.join(workspace, "performance-stress-30000-lines-header-width-fixture.txt"), "utf8").includes("header fixture line 1 edited")) {
+        throw new Error("narrow auto-save did not persist the draft");
+      }
+      await screenshot("standalone-ui-smoke-viewer-header-narrow.png");
+      await click("#cancelEdit");
+      await waitFor(`document.getElementById("editFile") !== null`, "left auto-save editor");
+
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(160);
+      await setToggleByLabel("编辑时自动保存", false);
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null`, "manual-save editor");
+      if ((await evaluate(`document.getElementById("saveFile") !== null`)) !== true) {
+        throw new Error("manual-save mode must show the Save button");
+      }
+      await setValue("#editor", "manual saved header fixture\n");
+      await click("#saveFile");
+      await waitFor(
+        `document.getElementById("editor") === null && document.getElementById("preview")?.textContent.includes("manual saved header fixture") === true`,
+        "manual save returns to preview",
+      );
+      if (!readFileSync(path.join(workspace, "performance-stress-30000-lines-header-width-fixture.txt"), "utf8").includes("manual saved header fixture")) {
+        throw new Error("manual save did not persist the draft");
+      }
+      await setToggleByLabel("编辑时自动保存", true);
+      await waitFor(`document.getElementById("editFile") !== null`, "restored auto-save");
+    });
+
+    await check("viewer parity: large preview wraps, gutter/text metrics match editor, wrap switch applies to both", async () => {
+      await clickText(".treeRow", "large-wrap-lines.txt");
+      await waitFor(
+        `document.querySelector(".wsr-code[data-chunked='true'][data-wrap='true']") !== null && document.querySelector('.wsr-codeRow[data-line="25"]') !== null`,
+        "big wrap preview",
+      );
+      const previewMetrics = await evaluate(`(function(){
+        var code = document.getElementById("preview");
+        var row = code.querySelector('.wsr-codeRow[data-line="25"]');
+        var first = code.querySelector('.wsr-codeRow[data-line="1"]');
+        var no = row.querySelector(".wsr-codeNo");
+        var text = row.querySelector(".wsr-codeText");
+        var codeRect = code.getBoundingClientRect();
+        var rowRect = row.getBoundingClientRect();
+        var noRect = no.getBoundingClientRect();
+        var textRect = text.getBoundingClientRect();
+        var noCS = getComputedStyle(no);
+        var textCS = getComputedStyle(text);
+        var codeCS = getComputedStyle(code);
+        return {
+          chunked: code.getAttribute("data-chunked"),
+          wrap: code.getAttribute("data-wrap"),
+          rowHeight: rowRect.height,
+          lineHeight: parseFloat(codeCS.lineHeight),
+          gutterWidth: noRect.width,
+          gutterFontSize: noCS.fontSize,
+          gutterLineHeight: noCS.lineHeight,
+          gutterPaddingLeft: parseFloat(noCS.paddingLeft),
+          gutterPaddingRight: parseFloat(noCS.paddingRight),
+          gutterBorder: noCS.borderRightWidth,
+          textStart: (textRect.left - codeRect.left) + code.scrollLeft + parseFloat(textCS.paddingLeft),
+          textPaddingLeft: parseFloat(textCS.paddingLeft),
+          textPaddingRight: parseFloat(textCS.paddingRight),
+          textLineHeight: textCS.lineHeight,
+          codePaddingTop: parseFloat(codeCS.paddingTop),
+          firstRowTop: first.getBoundingClientRect().top - codeRect.top + code.scrollTop,
+          chunkCount: code.querySelectorAll(".wsr-codeChunk").length,
+          rowText: text.textContent
+        };
+      })()`);
+      if (
+        previewMetrics.chunked !== "true" ||
+        previewMetrics.wrap !== "true" ||
+        previewMetrics.chunkCount < 16 ||
+        !previewMetrics.rowText.includes("BIG_WRAP_TAIL") ||
+        previewMetrics.rowHeight <= previewMetrics.lineHeight * 2
+      ) {
+        throw new Error(`large preview wrap mismatch: ${JSON.stringify(previewMetrics)}`);
+      }
+      const tailReachable = await evaluate(`(function(){
+        var code = document.getElementById("preview");
+        return (code.textContent || "").includes("BIG_WRAP_LATE_TOKEN");
+      })()`);
+      if (tailReachable !== true) throw new Error("big wrapped file missing tail token");
+      await screenshot("standalone-ui-smoke-preview-wrap.png");
+
+      await click("#toggleGoToLine");
+      await waitFor(`document.querySelector(".wsr-goToLineInput") !== null`, "big wrap go-to-line bar");
+      await setValue(".wsr-goToLineInput", "1400");
+      await pressEnter(".wsr-goToLineInput");
+      await waitFor(
+        `(function(){
+          var box = document.getElementById("preview");
+          var row = box && box.querySelector('.wsr-codeRow[data-line="1400"]');
+          if (!box || !row) return false;
+          var b = box.getBoundingClientRect();
+          var r = row.getBoundingClientRect();
+          return r.top >= b.top - 2 && r.bottom <= b.bottom + 2;
+        })()`,
+        "chunked go-to-line 1400 visible",
+      );
+
+      await click("#editFile");
+      await waitFor(
+        `document.getElementById("editor") !== null && document.querySelector('.wsr-editorLineNo[data-line="1"]') !== null`,
+        "big wrap editor",
+      );
+      const editorMetrics = await evaluate(`(function(){
+        var gutter = document.querySelector(".wsr-editorGutter");
+        var area = document.getElementById("editor");
+        var lineNo = document.querySelector('.wsr-editorLineNo[data-line="1"]');
+        var body = document.querySelector(".wsr-editorBody");
+        var gRect = gutter.getBoundingClientRect();
+        var aRect = area.getBoundingClientRect();
+        var bodyRect = body.getBoundingClientRect();
+        var gCS = getComputedStyle(gutter);
+        var aCS = getComputedStyle(area);
+        var lCS = lineNo ? getComputedStyle(lineNo) : null;
+        return {
+          gutterWidth: gRect.width,
+          gutterFontSize: gCS.fontSize,
+          gutterLineHeight: gCS.lineHeight,
+          gutterPaddingLeft: lCS ? parseFloat(lCS.paddingLeft) : 0,
+          gutterPaddingRight: lCS ? parseFloat(lCS.paddingRight) : 0,
+          gutterBorder: gCS.borderRightWidth,
+          textStart: (aRect.left - bodyRect.left) + parseFloat(aCS.paddingLeft),
+          textPaddingLeft: parseFloat(aCS.paddingLeft),
+          textPaddingRight: parseFloat(aCS.paddingRight),
+          textLineHeight: aCS.lineHeight,
+          areaPaddingTop: parseFloat(aCS.paddingTop),
+          firstRowTop: lineNo ? parseFloat(lineNo.style.top) : -1,
+          wrapAttr: area.getAttribute("wrap"),
+          whiteSpace: aCS.whiteSpace,
+          overflowWrap: aCS.overflowWrap
+        };
+      })()`);
+      if (
+        Math.abs(previewMetrics.gutterWidth - editorMetrics.gutterWidth) > 0.5 ||
+        Math.abs(previewMetrics.textStart - editorMetrics.textStart) > 0.5 ||
+        Math.abs(previewMetrics.firstRowTop - editorMetrics.firstRowTop) > 0.5 ||
+        Math.abs(previewMetrics.codePaddingTop - editorMetrics.areaPaddingTop) > 0.5 ||
+        previewMetrics.gutterFontSize !== editorMetrics.gutterFontSize ||
+        previewMetrics.gutterLineHeight !== editorMetrics.gutterLineHeight ||
+        previewMetrics.gutterPaddingLeft !== editorMetrics.gutterPaddingLeft ||
+        previewMetrics.gutterPaddingRight !== editorMetrics.gutterPaddingRight ||
+        previewMetrics.gutterBorder !== editorMetrics.gutterBorder ||
+        previewMetrics.textPaddingLeft !== editorMetrics.textPaddingLeft ||
+        previewMetrics.textPaddingRight !== editorMetrics.textPaddingRight ||
+        previewMetrics.textLineHeight !== editorMetrics.textLineHeight ||
+        parseFloat(editorMetrics.textLineHeight) !== previewMetrics.lineHeight ||
+        editorMetrics.wrapAttr !== "soft" ||
+        editorMetrics.whiteSpace !== "pre-wrap" ||
+        editorMetrics.overflowWrap !== "anywhere"
+      ) {
+        throw new Error(`edit/preview metrics mismatch: ${JSON.stringify({ previewMetrics, editorMetrics })}`);
+      }
+      await screenshot("standalone-ui-smoke-editor-parity.png");
+      await click("#cancelEdit");
+      await waitFor(`document.getElementById("editFile") !== null`, "big wrap editor cancelled");
+
+      await setToggleByLabel("长行自动换行", false);
+      await waitFor(
+        `document.querySelector(".wsr-code[data-wrap='false']") !== null`,
+        "preview wrap off",
+      );
+      const unwrapped = await evaluate(`(function(){
+        var code = document.getElementById("preview");
+        var row = code.querySelector('.wsr-codeRow[data-line="25"]');
+        return {
+          rowHeight: row ? row.getBoundingClientRect().height : -1,
+          lineHeight: parseFloat(getComputedStyle(code).lineHeight),
+          scrollWidth: code.scrollWidth,
+          clientWidth: code.clientWidth,
+          wrap: code.getAttribute("data-wrap")
+        };
+      })()`);
+      if (
+        unwrapped.wrap !== "false" ||
+        Math.abs(unwrapped.rowHeight - unwrapped.lineHeight) > 0.5 ||
+        unwrapped.scrollWidth <= unwrapped.clientWidth
+      ) {
+        throw new Error(`preview wrap-off mismatch: ${JSON.stringify(unwrapped)}`);
+      }
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null`, "wrap-off editor");
+      const editorWrapOff = await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        var cs = getComputedStyle(area);
+        return { wrap: area.getAttribute("wrap"), whiteSpace: cs.whiteSpace };
+      })()`);
+      if (editorWrapOff.wrap !== "off" || editorWrapOff.whiteSpace !== "pre") {
+        throw new Error(`editor wrap-off mismatch: ${JSON.stringify(editorWrapOff)}`);
+      }
+      await click("#cancelEdit");
+      await waitFor(`document.querySelector(".wsr-code[data-wrap='false']") !== null`, "back to preview wrap off");
+      await setToggleByLabel("长行自动换行", true);
+      await waitFor(
+        `document.querySelector(".wsr-code[data-wrap='true']") !== null && document.querySelector('.wsr-codeRow[data-line="25"]').getBoundingClientRect().height > 36`,
+        "preview wrap restored",
+      );
+    });
+
     await check("narrow column viewport (420px) stacks tree and viewer without horizontal overflow", async () => {
       await cdp.send(
         "Emulation.setDeviceMetricsOverride",
@@ -1945,6 +2609,206 @@ async function run() {
       await screenshot("standalone-ui-smoke-narrow.png");
       await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
       await sleep(120);
+    });
+
+    await check("narrow topbar: icon brand, flexible select, status dot/bar, and folded ⋯ actions", async () => {
+      await cdp.send("Page.reload", {}, sessionId);
+      await sleep(200);
+      await waitFor(
+        `document.getElementById("workspace") !== null && Array.from(document.querySelectorAll(".treeRow")).length > 0 && document.getElementById("status")?.getAttribute("data-steady") === "true"`,
+        "wide topbar baseline after reload",
+        10000,
+      );
+      const readTopbar = async () => evaluate(`(function(){
+        function box(sel){ var el=document.querySelector(sel); if(!el) return null; var r=el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; }
+        var status = document.getElementById("status");
+        var brandText = document.querySelector(".wsr-brandText");
+        var brandIcon = document.querySelector(".wsr-brandIcon");
+        var badge = document.querySelector(".wsr-brand .wsr-badge");
+        var dot = document.querySelector(".wsr-statusDot");
+        var statusText = document.querySelector(".wsr-statusText");
+        var statusBar = document.querySelector(".wsr-statusBar");
+        var more = document.getElementById("topMore");
+        var topbar = document.querySelector(".wsr-topbar");
+        var pick = document.querySelector(".wsr-workspacePick");
+        return {
+          viewport: window.innerWidth,
+          brandText: brandText ? getComputedStyle(brandText).display : "missing",
+          brandIcon: brandIcon ? getComputedStyle(brandIcon).display : "missing",
+          badge: badge ? getComputedStyle(badge).display : "missing",
+          statusText: statusText ? { display: getComputedStyle(statusText).display, width: statusText.getBoundingClientRect().width } : null,
+          dot: dot ? { display: getComputedStyle(dot).display, width: dot.getBoundingClientRect().width } : null,
+          statusBar: statusBar ? { text: statusBar.textContent, tone: statusBar.getAttribute("data-tone"), box: box(".wsr-statusBar") } : null,
+          status: status ? { text: status.textContent, title: status.getAttribute("title"), tone: status.getAttribute("data-tone"), busy: status.getAttribute("data-busy"), steady: status.getAttribute("data-steady") } : null,
+          brand: box(".wsr-brand"),
+          pick: box(".wsr-workspacePick"),
+          pickDisplay: pick ? getComputedStyle(pick).display : "missing",
+          select: box("#workspace"),
+          statusBox: box("#status"),
+          actions: box(".wsr-topActions"),
+          more: more ? { display: getComputedStyle(more).display, width: more.getBoundingClientRect().width } : null,
+          typeBarToggle: box("#typeBarToggle"),
+          openSettings: box("#openSettings"),
+          topbar: topbar ? { clientWidth: topbar.clientWidth, scrollWidth: topbar.scrollWidth } : null,
+          docScrollWidth: document.documentElement.scrollWidth
+        };
+      })()`);
+      const assertNoOverlap = (state, label) => {
+        if (state.topbar.scrollWidth > state.topbar.clientWidth + 1) {
+          throw new Error(`${label}: topbar horizontally overflows: ${JSON.stringify(state.topbar)}`);
+        }
+        if (state.docScrollWidth > state.viewport + 1) {
+          throw new Error(`${label}: document overflows: ${state.docScrollWidth} > ${state.viewport}`);
+        }
+        if (state.brand.right > state.pick.left + 1) throw new Error(`${label}: brand overlaps picker: ${JSON.stringify(state)}`);
+        if (state.pick.right > state.statusBox.left + 1) throw new Error(`${label}: picker overlaps status: ${JSON.stringify(state)}`);
+        if (state.statusBox.right > state.actions.left + 1) throw new Error(`${label}: status overlaps actions: ${JSON.stringify(state)}`);
+        if (state.select.right > state.pick.right + 1 || state.select.width < 44) {
+          throw new Error(`${label}: workspace select escapes its wrapper: ${JSON.stringify(state)}`);
+        }
+      };
+
+      // Wide baseline keeps the full brand/badge and inline status text.
+      let state = await readTopbar();
+      if (
+        state.brandText === "none" ||
+        state.brandIcon !== "none" ||
+        state.badge === "none" ||
+        state.dot.display !== "none" ||
+        state.statusBar !== null ||
+        state.more.display !== "none" ||
+        state.statusText === null ||
+        state.statusText.width < 20
+      ) {
+        throw new Error(`wide topbar baseline mismatch: ${JSON.stringify(state)}`);
+      }
+      assertNoOverlap(state, "wide");
+
+      // 420px: brand becomes its icon, status collapses to a dot (steady state),
+      // and the workspace selector takes the remaining row without overlap.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await sleep(300);
+      state = await readTopbar();
+      if (
+        state.brandText !== "none" ||
+        state.brandIcon === "none" ||
+        state.badge !== "none" ||
+        state.dot.display === "none" ||
+        state.dot.width <= 0 ||
+        state.statusText === null ||
+        state.statusText.width > 1.5 ||
+        state.statusBar !== null
+      ) {
+        throw new Error(`420 compact topbar state mismatch: ${JSON.stringify(state)}`);
+      }
+      if (state.more.display !== "none" || state.typeBarToggle === null || state.openSettings === null || state.typeBarToggle.width <= 0 || state.openSettings.width <= 0) {
+        throw new Error(`420 action buttons should stay in the topbar: ${JSON.stringify(state)}`);
+      }
+      if (!state.status.text.includes("已连接") || state.status.title !== state.status.text || state.status.steady !== "true" || state.statusBox.width > 18) {
+        throw new Error(`420 steady status dot mismatch: ${JSON.stringify(state.status)}`);
+      }
+      if (state.select.width < 120) throw new Error(`420 workspace select too narrow: ${JSON.stringify(state)}`);
+      assertNoOverlap(state, "420");
+      await screenshot("standalone-ui-smoke-topbar-420.png");
+
+      // 300px: both action buttons fold into the 「⋯」 menu; the selector gains
+      // their width.
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 300, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await sleep(300);
+      state = await readTopbar();
+      if (state.typeBarToggle === null || state.openSettings === null || state.typeBarToggle.width !== 0 || state.openSettings.width !== 0 || state.more.display === "none" || state.more.width <= 0) {
+        throw new Error(`300 actions should fold into the more menu: ${JSON.stringify(state)}`);
+      }
+      if (state.select.width < 100) throw new Error(`300 workspace select too narrow: ${JSON.stringify(state)}`);
+      assertNoOverlap(state, "300");
+      await screenshot("standalone-ui-smoke-topbar-300.png");
+
+      await click("#topMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "topbar more menu");
+      const topMenuText = await evaluate(`document.querySelector(".wsr-menu").textContent`);
+      for (const label of ["收起功能页签", "设置"]) {
+        if (!topMenuText.includes(label)) throw new Error(`topbar menu missing ${label}: ${topMenuText}`);
+      }
+      await screenshot("standalone-ui-smoke-topbar-300-menu.png");
+      await clickText(".wsr-menuRow", "收起功能页签");
+      await waitFor(`document.querySelector(".wsr-typeBar") === null`, "type bar collapsed via topbar menu");
+      await click("#topMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "topbar more menu reopen");
+      await clickText(".wsr-menuRow", "展开功能页签");
+      await waitFor(`document.querySelector(".wsr-typeBar") !== null`, "type bar expanded via topbar menu");
+      await click("#topMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "topbar more menu for settings");
+      await clickText(".wsr-menuRow", "设置");
+      await waitFor(`document.querySelector(".wsr-settings") !== null`, "settings opened via topbar menu");
+      await click('button[aria-label="关闭设置"]');
+      await waitFor(`document.querySelector(".wsr-main") !== null`, "settings closed after topbar menu");
+
+      // Transient feedback moves to the status bar under the topbar and
+      // auto-dismisses back to the steady connection dot.
+      await click('[data-type="file"]');
+      await waitFor(`document.querySelector(".wsr-main") !== null`, "file view at 300 for status bar");
+      const filebarCollapsed = await evaluate(`document.querySelector(".wsr-filebar") === null && document.querySelector(".wsr-filebarHandle") !== null`);
+      if (filebarCollapsed === true) {
+        await click(".wsr-filebarHandle");
+        await waitFor(`document.querySelector(".wsr-filebar") !== null`, "filebar restored for status test");
+      }
+      await click(".wsr-filebarMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "filebar more menu at 300");
+      await clickText(".wsr-menuRow", "刷新文件树");
+      await waitFor(
+        `document.querySelector(".wsr-statusBar") !== null && document.querySelector(".wsr-statusBar").textContent.includes("已刷新") === true`,
+        "transient refresh status bar",
+        6000,
+      );
+      const transientState = await readTopbar();
+      if (transientState.statusBar === null || transientState.statusBar.tone !== null || transientState.statusBar.box.width > 301) {
+        throw new Error(`transient status bar mismatch: ${JSON.stringify(transientState.statusBar)}`);
+      }
+      if (transientState.status.steady === "true" || transientState.status.busy === "true") {
+        throw new Error(`transient status still flagged steady/busy: ${JSON.stringify(transientState.status)}`);
+      }
+      await screenshot("standalone-ui-smoke-topbar-300-status.png");
+      await waitFor(`document.querySelector(".wsr-statusBar") === null`, "transient status auto-dismissed", 8000);
+      const restoredState = await readTopbar();
+      if (!restoredState.status.text.includes("已连接") || restoredState.status.steady !== "true" || restoredState.statusBar !== null) {
+        throw new Error(`status did not restore to steady connected: ${JSON.stringify(restoredState)}`);
+      }
+
+      // Error feedback stays in the error-toned status bar past the transient
+      // timeout instead of disappearing.
+      const hasTab = await evaluate(`document.querySelectorAll(".wsr-tab").length > 0`);
+      if (hasTab !== true) {
+        await clickText(".treeRow", "hello.txt");
+        await waitFor(`document.querySelectorAll(".wsr-tab").length > 0`, "file tab for error status");
+      }
+      const menuOpened = await evaluate(`(function(){
+        var tab = document.querySelector(".wsr-tab.active") || document.querySelector(".wsr-tab");
+        if (!tab) return false;
+        var button = tab.querySelector(".wsr-tabMenuBtn");
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+      if (menuOpened !== true) throw new Error("could not open tab context menu at 300");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab context menu at 300");
+      await clickText(".wsr-menuRow", "用默认应用打开");
+      await waitFor(
+        `document.querySelector(".wsr-statusBar") !== null && document.querySelector(".wsr-statusBar").getAttribute("data-tone") === "error" && document.querySelector(".wsr-statusBar").textContent.includes("当前环境不支持") === true`,
+        "error status bar",
+        6000,
+      );
+      const errorState = await readTopbar();
+      if (errorState.status.tone !== "error" || errorState.statusBar === null || errorState.statusBar.tone !== "error") {
+        throw new Error(`error status tone mismatch: ${JSON.stringify(errorState)}`);
+      }
+      await screenshot("standalone-ui-smoke-topbar-300-error.png");
+      await sleep(4300);
+      const errorAfter = await readTopbar();
+      if (errorAfter.statusBar === null || errorAfter.statusBar.text !== errorState.statusBar.text) {
+        throw new Error(`error status did not persist past the transient timeout: ${JSON.stringify(errorAfter.statusBar)}`);
+      }
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(200);
     });
 
     await check("same-origin proxy mount serves base-prefixed assets, API and raw cookie subresources", async () => {
@@ -2013,7 +2877,7 @@ async function run() {
     await check("search: relative path query + exclude toggle auto-reruns (name mode)", async () => {
       await click('[data-type="file"]');
       await waitFor(`document.querySelector(".wsr-main") !== null && document.getElementById("searchInput") !== null`, "file view for path search");
-      await clickText(".wsr-modeBtn", "文件名");
+      await setSearchMode("name");
       await setValue("#searchInput", "src/nested/deep.txt");
       await waitFor(
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.querySelector(".wsr-searchPath")?.textContent === "src/nested"; })`,

@@ -30,6 +30,11 @@
   var useLayoutEffect = typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : React.useEffect;
   var SEARCH_BATCH = 200;
   var CONTENT_HUNKS_PER_FILE = 50;
+  // Narrow-column topbar: the brand folds to its icon, the status becomes a
+  // dot plus a slim status bar below the header, and the action buttons fold
+  // into the "more" menu at the tightest widths (the fourth column min is 300).
+  var NARROW_TOPBAR_QUERY = "(max-width: 420px)";
+  var STATUS_TRANSIENT_MS = 4000;
 
   // Shell bridge state (L2 Phase 3): the DSH shell delivers its token and
   // context over postMessage; these sources feed React App and shell actions.
@@ -600,6 +605,18 @@
         h("rect", { x: "2", y: "2.5", width: "12", height: "11", rx: "1.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
         h("path", { d: "M8 2.5v11", fill: "none", stroke: "currentColor", strokeWidth: "1.2" })
       );
+    } else if (name === "panel") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "1.5", y: "2.5", width: "13", height: "11", rx: "1.5", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "M8 2.5v11", fill: "none", stroke: "currentColor", strokeWidth: "1.2" })
+      );
+    } else if (name === "brand") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "1.8", y: "2.5", width: "12.4", height: "11", rx: "1.5", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("rect", { x: "3.6", y: "4.6", width: "1.4", height: "6.8", rx: "0.4", fill: "currentColor" }),
+        h("rect", { x: "6", y: "4.6", width: "4", height: "6.8", rx: "0.4", fill: "currentColor" }),
+        h("rect", { x: "10.9", y: "4.6", width: "1.4", height: "6.8", rx: "0.4", fill: "currentColor" })
+      );
     } else if (name === "bookmark") {
       children = h("path", { d: "M4 2.5h8v11l-4-2.6L4 13.5v-11Z", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
     } else if (name === "close") {
@@ -735,6 +752,13 @@
   var HTML_IFRAME_SANDBOX = "allow-scripts allow-popups allow-modals";
   var JSONL_VIRTUAL_LINES = 1000;
   var JSONL_ROW_HEIGHT = 26.5;
+  // Large text/code previews use content-visibility chunks (same idea as the
+  // old client). Every physical line stays its own grid row, so soft wrap,
+  // line numbers and in-file find/replace behave exactly like edit mode.
+  var CODE_CHUNK_LINES = 100;
+  var LARGE_PREVIEW_LINES = 1500;
+  var LARGE_PREVIEW_BYTES = 400000;
+  var CODE_LINE_HEIGHT = 18;
 
   function parseJsonlLine(line) {
     var trimmed = String(line || "").trim();
@@ -1394,6 +1418,80 @@
   }
 
   /** Physical lines (CRLF / CR / LF), trailing terminator does not add a line. */
+  /**
+   * Group physical lines into content-visibility chunks for large previews.
+   * Each chunk carries its own lines and an estimated height so off-screen
+   * chunks can skip layout/paint while preserving scroll position.
+   */
+  function buildCodeRowChunks(lines, wrap) {
+    var source = Array.isArray(lines) ? lines : [];
+    var chunks = [];
+    for (var start = 0; start < source.length; start += CODE_CHUNK_LINES) {
+      var end = Math.min(source.length, start + CODE_CHUNK_LINES);
+      var slice = source.slice(start, end);
+      var estimateRows = 0;
+      if (wrap === true) {
+        for (var index = 0; index < slice.length; index += 1) {
+          var length = typeof slice[index] === "string" ? slice[index].length : 0;
+          estimateRows += Math.max(1, Math.ceil(length / 72));
+        }
+      } else {
+        estimateRows = slice.length;
+      }
+      chunks.push({
+        startLine: start + 1,
+        endLine: end,
+        lines: slice,
+        estimate: Math.max(CODE_LINE_HEIGHT, estimateRows * CODE_LINE_HEIGHT),
+      });
+    }
+    return chunks;
+  }
+
+  /**
+   * Scroll a read-only code pane to a physical line. Chunked previews use
+   * content-visibility: the target chunk is forced visible first, then the
+   * placement is refined over the next frames as neighbours swap intrinsic
+   * height hints for measured heights. Soft wrap needs no stride math: the
+   * physical row's own box already spans all its visual rows.
+   */
+  function scrollCodeToLine(box, line) {
+    if (!box || typeof box.querySelector !== "function") return;
+    var target = Math.max(1, Math.floor(Number(line) || 1));
+    var row = box.querySelector('.wsr-codeRow[data-line="' + String(target) + '"]');
+    if (!row) return;
+    try {
+      var chunk = typeof row.closest === "function" ? row.closest(".wsr-codeChunk") : null;
+      if (chunk && chunk.style && typeof chunk.style.setProperty === "function") {
+        chunk.style.setProperty("content-visibility", "visible");
+      }
+    } catch (_unavailable) {
+      /* keep the default layout */
+    }
+    function place() {
+      try {
+        if (row.isConnected === false) return;
+        var boxRect = box.getBoundingClientRect();
+        var rowRect = row.getBoundingClientRect();
+        var height = rowRect.height > 0 ? rowRect.height : CODE_LINE_HEIGHT;
+        var center = Math.max(0, (box.clientHeight - height) / 2);
+        var delta = rowRect.top - boxRect.top - center;
+        if (Number.isFinite(delta) && Math.abs(delta) > 0.5) {
+          box.scrollTop = Math.max(0, box.scrollTop + delta);
+        }
+      } catch (_unavailable) {
+        /* best effort: the initial placement already moved the view */
+      }
+    }
+    place();
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(function () {
+        place();
+        window.requestAnimationFrame(place);
+      });
+    }
+  }
+
   function physicalLines(text, authoritative) {
     var source = typeof text === "string" ? text : "";
     var target = typeof authoritative === "number" && Number.isFinite(authoritative) && authoritative >= 0
@@ -3364,6 +3462,7 @@
     var setStatus = props.setStatus;
     var paneIndex = typeof props.paneIndex === "number" ? props.paneIndex : 0;
     var commitPrefs = typeof props.commitPrefs === "function" ? props.commitPrefs : function () {};
+    var autoSaveOn = prefs.autoSave !== false;
 
     var cacheKey = cacheKeyFor(workspaceId, row);
     var ext = extOf(row.path);
@@ -3527,12 +3626,20 @@
     );
     var lineCount = physical.length;
     var activeLineCount = editing === true ? editorLayout.draftLineCount : lineCount;
-    var virtual = editing !== true && (lineCount > 1500 || (typeof textState.text === "string" && textState.text.length > 400000));
-    var wrap = prefs.wrapLines !== false && virtual !== true;
+    var largePreview = lineCount > LARGE_PREVIEW_LINES || (typeof textState.text === "string" && textState.text.length > LARGE_PREVIEW_BYTES);
+    // Same wrap switch in preview and edit mode (including large previews).
+    var wrap = prefs.wrapLines !== false;
     var showMarkdown = isMarkdown === true && editing !== true && mdMode === "preview" && mdFailed !== true;
     var showHtml = isHtml === true && editing !== true && htmlMode === "preview";
     var showJsonl = isJsonl === true && editing !== true;
     var showCode = editing !== true && showMarkdown !== true && showHtml !== true && showJsonl !== true;
+    var codeChunked = showCode === true && largePreview;
+    var codeChunks = useMemo(
+      function () {
+        return codeChunked === true ? buildCodeRowChunks(physical, wrap) : null;
+      },
+      [codeChunked, physical, wrap],
+    );
     var showFindBar = findOpen === true && (editing === true || showMarkdown === true || showCode === true || showJsonl === true);
     var canFind = editing === true || (textState.status === "ready" && showHtml !== true);
     var canGoToLine = editing === true || (textState.status === "ready" && lineCount > 0 && showHtml !== true);
@@ -3609,45 +3716,8 @@
       [showCode, findOpen, findQuery, findPatternError, activeIndex, physical, lineStarts, rawMatches],
     );
 
-    var viewportPair = useState(600);
-    var viewportH = viewportPair[0];
-    var setViewportH = viewportPair[1];
-    var scrollTopPair = useState(0);
-    var scrollTop = scrollTopPair[0];
-    var setScrollTop = scrollTopPair[1];
-
-    useEffect(function () {
-      if (!virtual) return undefined;
-      var box = codeRef.current;
-      if (!box) return undefined;
-      function measure() {
-        var height = box.clientHeight || 600;
-        setViewportH(function (previous) { return previous === height ? previous : height; });
-      }
-      measure();
-      if (typeof ResizeObserver === "function") {
-        var observer = new ResizeObserver(measure);
-        observer.observe(box);
-        return function () { observer.disconnect(); };
-      }
-      window.addEventListener("resize", measure);
-      return function () { window.removeEventListener("resize", measure); };
-    }, [virtual, showCode]);
-
     function scrollToLine(line) {
-      var box = codeRef.current;
-      if (!box) return;
-      var target = Math.max(1, Math.floor(line || 1));
-      if (virtual) {
-        var nextTop = Math.max(0, (target - 1) * 20 - 40);
-        box.scrollTop = nextTop;
-        setScrollTop(nextTop);
-        return;
-      }
-      var node = box.querySelector('[data-line="' + String(target) + '"]');
-      if (!node) return;
-      var top = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
-      box.scrollTop = Math.max(0, top - Math.floor(box.clientHeight / 3));
+      scrollCodeToLine(codeRef.current, line);
     }
 
     function jumpToLine(line) {
@@ -4104,13 +4174,18 @@
     }
 
     var metaText = "";
-    if (textState.status === "ready" && lineCount > 0) {
-      metaText = (savedAt > 0 && !dirty && !saveError && !conflict && !editing ? t("file.saved") + " · " : "") +
-        tf(t, "file.lineMeta", {
-          lines: String(lineCount),
-          size: Api.formatSize(textState.bytes),
-        });
-    } else if (savedAt > 0 && !editing) {
+    var metaLines = editing === true ? activeLineCount : lineCount;
+    var metaSaved = savedAt > 0 && !dirty && saveError === "" && conflict !== true;
+    if (textState.status === "ready" && metaLines > 0) {
+      var metaHead = "";
+      if (saving === true) metaHead = t("file.saving");
+      else if (metaSaved) metaHead = t("file.saved");
+      var lineMetaText = tf(t, "file.lineMeta", {
+        lines: String(metaLines),
+        size: Api.formatSize(textState.bytes),
+      });
+      metaText = metaHead === "" ? lineMetaText : metaHead + " · " + lineMetaText;
+    } else if (metaSaved) {
       metaText = t("file.saved");
     }
 
@@ -4325,19 +4400,20 @@
       );
     } else {
       var rows;
-      if (virtual === true) {
-        var start = Math.max(0, Math.floor(scrollTop / 20) - 8);
-        var count = Math.ceil(viewportH / 20) + 16;
-        var end = Math.min(lineCount, start + count);
-        var items = [];
-        for (var index = start; index < end; index += 1) items.push(codeRow(index + 1, physical[index]));
-        rows = h(
-          React.Fragment,
-          null,
-          h("div", { className: "wsr-codeSpacer", style: { height: String(start * 20) + "px" } }),
-          items,
-          h("div", { className: "wsr-codeSpacer", style: { height: String(Math.max(0, (lineCount - end) * 20)) + "px" } }),
-        );
+      if (codeChunked === true && codeChunks !== null) {
+        rows = codeChunks.map(function (chunk) {
+          return h(
+            "div",
+            {
+              key: chunk.startLine,
+              className: "wsr-codeChunk",
+              "data-line-start": chunk.startLine,
+              "data-line-end": chunk.endLine,
+              style: { "--wsr-chunk-h": String(chunk.estimate) + "px" },
+            },
+            chunk.lines.map(function (lineText, index) { return codeRow(chunk.startLine + index, lineText); }),
+          );
+        });
       } else {
         rows = physical.map(function (lineText, index) { return codeRow(index + 1, lineText); });
       }
@@ -4354,11 +4430,8 @@
             className: "wsr-code",
             ref: codeRef,
             "data-wrap": wrap ? "true" : "false",
-            "data-virtual": virtual ? "true" : "false",
+            "data-chunked": codeChunked === true ? "true" : undefined,
             style: { "--wsr-line-digits": String(Math.max(1, String(Math.max(1, lineCount)).length)) },
-            onScroll: function (event) {
-              if (virtual === true) setScrollTop(event.currentTarget.scrollTop);
-            },
           },
           rows,
         ),
@@ -4538,19 +4611,20 @@
             ? h(
                 React.Fragment,
                 null,
-                saving === true ? h("span", { className: "wsr-viewerNote" }, t("file.saving")) : null,
-                h(
-                  Button,
-                  {
-                    variant: "primary",
-                    size: "sm",
-                    id: "saveFile",
-                    disabled: saving === true || dirty !== true,
-                    onClick: function () { void saveLocal({ keepEditing: false }); },
-                  },
-                  h(Icon, { name: "save", size: 13 }),
-                  t("file.save"),
-                ),
+                autoSaveOn !== true
+                  ? h(
+                      Button,
+                      {
+                        variant: "primary",
+                        size: "sm",
+                        id: "saveFile",
+                        disabled: saving === true || dirty !== true,
+                        onClick: function () { void saveLocal({ keepEditing: false }); },
+                      },
+                      h(Icon, { name: "save", size: 13 }),
+                      t("file.save"),
+                    )
+                  : null,
                 h(
                   Button,
                   {
@@ -5792,6 +5866,8 @@
     var focusSearchTick = focusSearchTickPair[0];
     var setFocusSearchTick = focusSearchTickPair[1];
     var treeBoxRef = useRef(null);
+    var treePaneRef = useRef(null);
+    var treeToggleRef = useRef(null);
     var rowNodesRef = useRef(new Map());
     var revealSeqRef = useRef(0);
     var revealTargetPair = useState(null);
@@ -5993,6 +6069,11 @@
         var opened = await onOpenPath(trimmed);
         if (opened === true) clearSearch();
         return;
+      }
+      // A new search needs the results pane: expand the file tree pane when a
+      // previous collapse hid it (full-path queries returned above).
+      if (tabsRef.current.treeCollapsed === true) {
+        setTabs(function (prev) { return State.setTreeCollapsed(prev, false); });
       }
       abortSearch();
       var requestId = ++searchSeqRef.current;
@@ -6436,6 +6517,52 @@
       }
       var sample = search.groups.slice(0, 3).map(function (group) { return group.path; }).join(", ");
       setReplaceConfirm({ files: search.groups.length, count: search.totalHits || 0, sample: sample });
+    }
+
+    function toggleTreePane() {
+      var collapsed = tabsRef.current.treeCollapsed === true;
+      if (collapsed === true) {
+        var nextExpanded = null;
+        var revealPath = typeof activeFilePath === "string" && activeFilePath !== "" && search.state === "idle";
+        if (revealPath === true) {
+          var parts = activeFilePath.split("/").filter(function (part) { return part !== ""; });
+          parts.pop();
+          var parent = parts.join("/");
+          var current = tabsRef.current.tree.expanded.slice();
+          var changed = false;
+          var currentDir = "";
+          var dirsToLoad = [];
+          for (var index = 0; index < parts.length; index += 1) {
+            currentDir = currentDir === "" ? parts[index] : currentDir + "/" + parts[index];
+            if (current.indexOf(currentDir) === -1) {
+              current.push(currentDir);
+              changed = true;
+            }
+            dirsToLoad.push(currentDir);
+          }
+          if (changed === true) nextExpanded = current;
+          for (var loadIndex = 0; loadIndex < dirsToLoad.length; loadIndex += 1) {
+            void loadDir(dirsToLoad[loadIndex], { force: true, silent: true });
+          }
+          setTargetDir(parent);
+          revealSeqRef.current += 1;
+          setRevealTarget({ path: activeFilePath, seq: revealSeqRef.current });
+        }
+        setTabs(function (prev) {
+          var next = State.setTreeCollapsed(prev, false);
+          if (nextExpanded !== null) next = State.setExpanded(next, nextExpanded);
+          return next;
+        });
+        return;
+      }
+      // Collapsing removes the tree from layout; hand focus back to the
+      // toggle instead of letting it drop onto <body>.
+      var focusInTree =
+        treePaneRef.current !== null &&
+        document.activeElement !== null &&
+        treePaneRef.current.contains(document.activeElement);
+      setTabs(function (prev) { return State.setTreeCollapsed(prev, true); });
+      if (focusInTree === true && treeToggleRef.current !== null) treeToggleRef.current.focus();
     }
 
     async function runWorkspaceReplace() {
@@ -7296,29 +7423,22 @@
         "div",
         { className: "wsr-filebarSearch", "data-mode": prefs.search.mode === "content" ? "content" : "name" },
         h(
-          "div",
-          { className: "wsr-modeSwitch", role: "group", "aria-label": t("search.modeSwitch") },
-          h(
-            "button",
-            {
-              type: "button",
-              className: "wsr-modeBtn",
-              "data-active": (prefs.search.mode === "content" ? "content" : "name") === "name" ? "true" : undefined,
-              onClick: function () { switchMode("name"); },
+          "button",
+          {
+            type: "button",
+            className: "wsr-searchMode",
+            "data-mode": prefs.search.mode === "content" ? "content" : "name",
+            "aria-label": t("search.modeSwitch"),
+            title: t("search.modeSwitch"),
+            onClick: function () {
+              switchMode(prefs.search.mode === "content" ? "name" : "content");
             },
-            h(Icon, { name: "file", size: 11 }),
-            h("span", { className: "wsr-searchModeText" }, t("search.modeName")),
-          ),
+          },
+          h(Icon, { name: prefs.search.mode === "content" ? "changes" : "file", size: 11 }),
           h(
-            "button",
-            {
-              type: "button",
-              className: "wsr-modeBtn",
-              "data-active": prefs.search.mode === "content" ? "true" : undefined,
-              onClick: function () { switchMode("content"); },
-            },
-            h(Icon, { name: "changes", size: 11 }),
-            h("span", { className: "wsr-searchModeText" }, t("search.modeContent")),
+            "span",
+            { className: "wsr-searchModeText" },
+            prefs.search.mode === "content" ? t("search.modeContent") : t("search.modeName"),
           ),
         ),
         h(
@@ -7405,6 +7525,20 @@
           h(Icon, { name: "plus", size: 13 }),
         ),
         h(
+          "button",
+          {
+            type: "button",
+            ref: treeToggleRef,
+            className: "wsr-iconBtn wsr-filebarTreeToggle",
+            "data-pressed": tabs.treeCollapsed === true ? undefined : "true",
+            "aria-pressed": tabs.treeCollapsed === true ? "false" : "true",
+            "aria-label": tabs.treeCollapsed === true ? t("file.tree.show") : t("file.tree.hide"),
+            title: tabs.treeCollapsed === true ? t("file.tree.show") : t("file.tree.hide"),
+            onClick: toggleTreePane,
+          },
+          h(Icon, { name: "panel", size: 13 }),
+        ),
+        h(
           "div",
           { className: "wsr-filebarSecondary" },
           h(
@@ -7487,7 +7621,11 @@
         { className: "wsr-main" },
         h(
           "aside",
-          { className: "wsr-treePane" },
+          {
+            className: "wsr-treePane",
+            ref: treePaneRef,
+            "data-hidden": tabs.treeCollapsed === true ? "true" : undefined,
+          },
           treeBody,
         ),
         props.content || null,
@@ -8123,6 +8261,7 @@
     var status = props.status;
     var onSelectWorkspace = props.onSelectWorkspace;
     var shellContext = props.shellContext || null;
+    var narrowTopbar = props.narrowTopbar === true;
 
     var persisted = State.readPersisted(workspaceId);
     var persistedTabs = persisted !== null ? persisted.tabs : State.normalizeTabs(null);
@@ -8204,6 +8343,9 @@
     var tabStripMorePair = useState(null);
     var tabStripMore = tabStripMorePair[0];
     var setTabStripMore = tabStripMorePair[1];
+    var topMenuPair = useState(null);
+    var topMenu = topMenuPair[0];
+    var setTopMenu = topMenuPair[1];
     var tabMenuVcsPair = useState(null);
     var tabMenuVcs = tabMenuVcsPair[0];
     var setTabMenuVcs = tabMenuVcsPair[1];
@@ -8338,7 +8480,7 @@
       treeSeqRef.current.forEach(function (_value, key) { if (dirs.indexOf(key) === -1) treeSeqRef.current.set(key, (treeSeqRef.current.get(key) || 0) + 1); });
       setLevels({});
       setRefreshing(true);
-      setStatus({ text: t("app.loadingTree"), tone: "" });
+      setStatus({ text: t("app.loadingTree"), tone: "", busy: true });
       var results = await Promise.all(dirs.map(function (dir) {
         return loadDir(dir, { force: true, silent: true });
       }));
@@ -8363,7 +8505,7 @@
       var alive = true;
       var initialExpanded = tabsRef.current.tree.expanded.slice();
       setLevels({});
-      setStatus({ text: t("app.loadingTree"), tone: "" });
+      setStatus({ text: t("app.loadingTree"), tone: "", busy: true });
       (async function () {
         var rootResult = await loadDir("", { force: true, silent: true });
         if (!alive) return;
@@ -8376,7 +8518,7 @@
         if (rootResult && rootResult.ok === false && !rootResult.stale) {
           setStatus({ text: tf(t, "app.treeFailed", { message: rootResult.error || "" }), tone: "error" });
         } else if (rootResult && rootResult.stale !== true) {
-          setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "" });
+          setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "", steady: true });
         }
       })();
       void refreshGit();
@@ -8475,7 +8617,7 @@
         setTabs(function (prev) {
           return State.setActiveType(State.openExternalInstance(prev, payload), "file");
         });
-        setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "" });
+        setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "", steady: true });
         return true;
       } catch (error) {
         var code = error && error.code ? error.code : "";
@@ -9469,8 +9611,21 @@
                   : h(
                       "div",
                       { className: "wsr-empty wsr-welcome", id: "preview" },
-                      h(Icon, { name: "file", size: 24 }),
-                      h("div", null, t("tree.empty")),
+                      h(Icon, { name: tabs.treeCollapsed === true ? "panel" : "file", size: 24 }),
+                      h("div", null, tabs.treeCollapsed === true ? t("tree.collapsed") : t("tree.empty")),
+                      tabs.treeCollapsed === true
+                        ? h(
+                            Button,
+                            {
+                              variant: "subtle",
+                              size: "sm",
+                              onClick: function () {
+                                setTabs(function (prev) { return State.setTreeCollapsed(prev, false); });
+                              },
+                            },
+                            t("file.tree.show"),
+                          )
+                        : null,
                     ),
               ),
           ),
@@ -9510,13 +9665,39 @@
       body = h("div", { className: "wsr-empty wsr-placeholder" }, h(Icon, { name: "tasks", size: 24 }), h("p", null, t("tasks.placeholder")));
     }
 
+    var topMenuItems = [
+      {
+        id: "typebar",
+        label: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
+        disabled: typeBarSingle,
+        checked: typeBarSingle ? undefined : typeBarCollapsed !== true,
+      },
+      { id: "top-sep", separator: true },
+      { id: "settings", label: t("app.settings"), checked: settingsOpen === true },
+    ];
+    function onTopMenuSelect(id) {
+      setTopMenu(null);
+      if (id === "typebar") {
+        if (typeBarSingle) return;
+        setTabs(function (prev) { return State.setTypeBarCollapsed(prev, !(prev.typeBarCollapsed === true)); });
+        return;
+      }
+      if (id === "settings") setSettingsOpen(function (value) { return !value; });
+    }
+
     return h(
       "div",
       { className: "wsr-app" },
       h(
         "header",
         { className: "wsr-topbar" },
-        h("div", { className: "wsr-brand" }, t("app.title"), h("span", { className: "wsr-badge" }, t("app.badge"))),
+        h(
+          "div",
+          { className: "wsr-brand", title: t("app.title") },
+          h("span", { className: "wsr-brandIcon", "aria-hidden": "true" }, h(Icon, { name: "brand", size: 16 })),
+          h("span", { className: "wsr-brandText" }, t("app.title")),
+          h("span", { className: "wsr-badge" }, t("app.badge")),
+        ),
         h(
           "label",
           { className: "wsr-workspacePick" },
@@ -9526,6 +9707,7 @@
             {
               id: "workspace",
               value: workspaceId,
+              title: workspace.title || workspace.id,
               "aria-label": t("app.workspace"),
               onChange: function (event) { onSelectWorkspace(event.target.value); },
             },
@@ -9540,48 +9722,88 @@
             id: "status",
             className: "wsr-status",
             role: "status",
+            "aria-live": "polite",
             title: status.text,
             "data-tone": status.tone === "error" ? "error" : undefined,
+            "data-busy": status.busy === true ? "true" : undefined,
+            "data-steady": status.steady === true ? "true" : undefined,
           },
-          status.text,
+          h("span", { className: "wsr-statusDot", "aria-hidden": "true" }),
+          h("span", { className: "wsr-statusText" }, status.text),
         ),
         h(
-          Tooltip,
-          { label: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse") },
+          "div",
+          { className: "wsr-topActions" },
           h(
-            Button,
+            Tooltip,
+            { label: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse") },
+            h(
+              Button,
+              {
+                id: "typeBarToggle",
+                variant: "ghost",
+                size: "sm",
+                "aria-label": typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
+                title: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
+                "data-pressed": typeBarCollapsed ? "true" : undefined,
+                disabled: typeBarSingle,
+                onClick: function () {
+                  if (typeBarSingle) return;
+                  setTabs(function (prev) { return State.setTypeBarCollapsed(prev, !(prev.typeBarCollapsed === true)); });
+                },
+              },
+              h(Icon, { name: typeBarCollapsed ? "chevronDown" : "chevronUp", size: 13 }),
+            ),
+          ),
+          h(
+            Tooltip,
+            { label: t("app.settings") },
+            h(
+              Button,
+              {
+                id: "openSettings",
+                variant: settingsOpen === true ? "primary" : "ghost",
+                size: "sm",
+                "aria-label": t("app.settings"),
+                onClick: function () { setSettingsOpen(function (value) { return !value; }); },
+              },
+              h(Icon, { name: "settings", size: 14 }),
+            ),
+          ),
+          h(
+            "button",
             {
-              id: "typeBarToggle",
-              variant: "ghost",
-              size: "sm",
-              "aria-label": typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
-              title: typeBarSingle ? t("typebar.single") : typeBarCollapsed ? t("typebar.expand") : t("typebar.collapse"),
-              "data-pressed": typeBarCollapsed ? "true" : undefined,
-              disabled: typeBarSingle,
-              onClick: function () {
-                if (typeBarSingle) return;
-                setTabs(function (prev) { return State.setTypeBarCollapsed(prev, !(prev.typeBarCollapsed === true)); });
+              id: "topMore",
+              type: "button",
+              className: "wsr-iconBtn wsr-topMore",
+              "aria-label": t("app.more"),
+              title: t("app.more"),
+              "aria-haspopup": "menu",
+              "aria-expanded": topMenu !== null ? "true" : "false",
+              "data-pressed": topMenu !== null ? "true" : undefined,
+              onClick: function (event) {
+                var rect = event && event.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+                  ? event.currentTarget.getBoundingClientRect()
+                  : null;
+                setTopMenu(rect ? { x: Math.max(4, rect.right - 200), y: rect.bottom + 2 } : { x: 80, y: 120 });
               },
             },
-            h(Icon, { name: typeBarCollapsed ? "chevronDown" : "chevronUp", size: 13 }),
-          ),
-        ),
-        h(
-          Tooltip,
-          { label: t("app.settings") },
-          h(
-            Button,
-            {
-              id: "openSettings",
-              variant: settingsOpen === true ? "primary" : "ghost",
-              size: "sm",
-              "aria-label": t("app.settings"),
-              onClick: function () { setSettingsOpen(function (value) { return !value; }); },
-            },
-            h(Icon, { name: "settings", size: 14 }),
+            "⋯",
           ),
         ),
       ),
+      narrowTopbar === true && status.steady !== true && typeof status.text === "string" && status.text !== ""
+        ? h(
+            "div",
+            {
+              className: "wsr-statusBar",
+              "aria-hidden": "true",
+              title: status.text,
+              "data-tone": status.tone === "error" ? "error" : undefined,
+            },
+            h("span", { className: "wsr-statusBarText" }, status.text),
+          )
+        : null,
       typeBarCollapsed === true ? null : h(
         "div",
         { className: "wsr-typeBar", role: "tablist", "aria-label": t("app.title") },
@@ -9670,6 +9892,16 @@
             onSelect: onTabStripMoreSelect,
           })
         : null,
+      topMenu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: topMenu.x,
+            y: topMenu.y,
+            items: topMenuItems,
+            onClose: function () { setTopMenu(null); },
+            onSelect: onTopMenuSelect,
+          })
+        : null,
       closeManyConfirm !== null
         ? h(Dialog, {
             t: t,
@@ -9718,12 +9950,29 @@
     var workspaceIdPair = useState("");
     var workspaceId = workspaceIdPair[0];
     var setWorkspaceId = workspaceIdPair[1];
-    var statusPair = useState({
-      text: token === "" ? I18n.createTranslator(prefs.lang)("app.noToken") : I18n.createTranslator(prefs.lang)("app.connecting"),
-      tone: token === "" ? "error" : "",
+    var initialTranslator = I18n.createTranslator(prefs.lang);
+    var statusPair = useState(function () {
+      if (token === "") return { text: initialTranslator("app.noToken"), tone: "error", seq: 0 };
+      return { text: initialTranslator("app.connecting"), tone: "", busy: true, seq: 0 };
     });
     var status = statusPair[0];
-    var setStatus = statusPair[1];
+    var setStatusRaw = statusPair[1];
+    var statusSeqRef = useRef(0);
+    var steadyStatusRef = useRef(null);
+    var narrowPair = useState(function () {
+      return typeof window.matchMedia === "function" ? window.matchMedia(NARROW_TOPBAR_QUERY).matches === true : false;
+    });
+    var narrowTopbar = narrowPair[0];
+    var setNarrowTopbar = narrowPair[1];
+    function applyStatus(next) {
+      var entry = Object.assign({ tone: "" }, next || {});
+      statusSeqRef.current += 1;
+      entry.seq = statusSeqRef.current;
+      if (entry.steady === true) {
+        steadyStatusRef.current = { text: entry.text, tone: entry.tone === "error" ? "error" : "", steady: true, busy: false };
+      }
+      setStatusRaw(entry);
+    }
     var fatalPair = useState(token === "" ? t("app.noTokenShort") : "");
     var fatal = fatalPair[0];
     var setFatal = fatalPair[1];
@@ -9731,6 +9980,31 @@
     var lastShellWorkspaceRef = useRef("");
     var shellContext = State.useSource(shellContextSource, function (value) { return value; });
     var shellEvent = State.useSource(shellEventSource, function (value) { return value; });
+
+    useEffect(function () {
+      if (typeof window.matchMedia !== "function") return undefined;
+      var query = window.matchMedia(NARROW_TOPBAR_QUERY);
+      function onChange(event) { setNarrowTopbar(event.matches === true); }
+      setNarrowTopbar(query.matches === true);
+      if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
+      else if (typeof query.addListener === "function") query.addListener(onChange);
+      return function () {
+        if (typeof query.removeEventListener === "function") query.removeEventListener("change", onChange);
+        else if (typeof query.removeListener === "function") query.removeListener(onChange);
+      };
+    }, []);
+
+    useEffect(function () {
+      if (narrowTopbar !== true) return undefined;
+      if (status.steady === true || status.busy === true || status.tone === "error") return undefined;
+      var timer = window.setTimeout(function () {
+        var base = steadyStatusRef.current;
+        if (base === null) return;
+        statusSeqRef.current += 1;
+        setStatusRaw(Object.assign({}, base, { seq: statusSeqRef.current }));
+      }, STATUS_TRANSIENT_MS);
+      return function () { window.clearTimeout(timer); };
+    }, [narrowTopbar, status.seq, status.steady, status.busy, status.tone]);
 
     useEffect(function () {
       var mode = prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "system";
@@ -9770,17 +10044,17 @@
       if (workspaceId === target) return;
       try { sessionStorage.setItem("wsr_daemon_workspace", target); } catch (_unavailable) { /* session only */ }
       setWorkspaceId(target);
-      setStatus({ text: t("app.loadingTree"), tone: "" });
+      applyStatus({ text: t("app.loadingTree"), tone: "", busy: true });
     }, [shellContext && shellContext.workspaceId, workspaces, workspaceId]);
 
     async function loadBootstrap() {
       var seq = ++bootSeqRef.current;
       if (token === "") {
         setFatal(t("app.noToken"));
-        setStatus({ text: t("app.noToken"), tone: "error" });
+        applyStatus({ text: t("app.noToken"), tone: "error" });
         return;
       }
-      setStatus({ text: t("app.connecting"), tone: "" });
+      applyStatus({ text: t("app.connecting"), tone: "", busy: true });
       try {
         var boot = await client.bootstrap();
         if (seq !== bootSeqRef.current) return;
@@ -9789,17 +10063,17 @@
         setFatal("");
         if (list.length === 0) {
           setFatal(t("app.noWorkspace"));
-          setStatus({ text: t("app.noWorkspace"), tone: "error" });
+          applyStatus({ text: t("app.noWorkspace"), tone: "error" });
           return;
         }
         var remembered = "";
         try { remembered = sessionStorage.getItem("wsr_daemon_workspace") || ""; } catch (_unavailable) { remembered = ""; }
         var chosen = list.some(function (item) { return item.id === remembered; }) ? remembered : list[0].id;
         setWorkspaceId(chosen);
-        setStatus({ text: tf(t, "app.connectedVersion", { version: String(boot.version || "") }), tone: "" });
+        applyStatus({ text: tf(t, "app.connectedVersion", { version: String(boot.version || "") }), tone: "", steady: true });
       } catch (error) {
         if (seq !== bootSeqRef.current) return;
-        setStatus({ text: tf(t, "app.connectFailedDetail", { message: Api.errorMessage(error) }), tone: "error" });
+        applyStatus({ text: tf(t, "app.connectFailedDetail", { message: Api.errorMessage(error) }), tone: "error" });
         if (workspaces.length === 0) setFatal(t("app.connectFailed"));
       }
     }
@@ -9821,7 +10095,7 @@
       if (typeof nextId !== "string" || nextId === workspaceId) return;
       try { sessionStorage.setItem("wsr_daemon_workspace", nextId); } catch (_unavailable) { /* session only */ }
       setWorkspaceId(nextId);
-      setStatus({ text: t("app.loadingTree"), tone: "" });
+      applyStatus({ text: t("app.loadingTree"), tone: "", busy: true });
     }
 
     if (workspace === null) {
@@ -9849,7 +10123,8 @@
       prefs: prefs,
       commitPrefs: State.commitPrefs,
       status: status,
-      setStatus: setStatus,
+      setStatus: applyStatus,
+      narrowTopbar: narrowTopbar,
       onSelectWorkspace: selectWorkspace,
       shellEvent: shellEvent,
       shellContext: shellContext,

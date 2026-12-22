@@ -5,6 +5,30 @@
 
 ## [Unreleased] — 0.9.0
 
+### 查看/编辑态一致性、大文件折行与自动保存头栏（2026-12-22）
+
+- **长行自动换行在查看态与编辑态一致**：大文件源码预览不再因虚拟化强制关闭换行；>1500 行或 >400KB 的文本/代码预览改为每 100 行的 `content-visibility` 分块（保留全部物理行栅格行、按 72 字符/行估算块高并在进入视口后自动记忆真实高度），`data-wrap` 跟随「长行自动换行」设置，关闭时恢复横向滚动；`Go-to-line`、文件内查找与内容搜索光标行在分块预览中强制目标块布局并逐帧校正滚动。
+- **自动保存编辑头栏**：开启自动保存（默认）时编辑态不再显示手动「保存」按钮，保存状态（`正在保存…` / `已保存`）并入标题栏元信息，编辑态行数跟随草稿行数；关闭自动保存后恢复「保存」（保存并回预览）。头栏与动作区固定单行 `flex-wrap: nowrap`，元信息采用 `flex:1 1 40px` 固定基准，≤420px 收紧间距并限制标题 32%，300px 窄栏在保存期间不再闪现两行。
+- **查看/编辑行号槽与文本排版统一**：预览 `.wsr-codeNo` 与编辑 `.wsr-editorGutter` 共用列宽公式 `calc(digits * 1ch + 19px)`、12px 字号、18px 行高、`padding: 0 8px 0 10px`、1px 右边框；预览行改栅格列并统一正文 `padding: 0 12px`、顶部 8px、`tab-size: 4`、`line-height: 18px` 与折行规则；编辑区 padding 与 mirror `tab-size` 同步。预览/编辑正文起始列、首行顶部、换行行为保持一致。
+- **验证**：`standalone-ui-smoke` 31/31 PASS（新增「viewer header…」300px 慢保存头栏单行/无保存按钮/手动保存按钮，以及「viewer parity…」1600 行预览折行/分块 Go-to-line/预览-编辑器行号槽与排版逐项相等/换行开关双边生效）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 31 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；30000 行 3.6MB 独立基准（首屏 81ms / 全量 820ms / 滚动 rAF 最大间隔 19.4ms）与隔离 DSH Web 真机探针 4/4 PASS，证据 `tmp/evidence/viewer-parity/` 与 `tmp/evidence/l2-phase2/standalone-ui-smoke-{viewer-header-narrow,preview-wrap,editor-parity}.png`。
+
+### 独立 UI 顶栏窄栏适配（2026-12-22）
+
+- **修复最小栏宽（300px）顶栏重叠**：工作区下拉包装改为可收缩并裁切溢出，`select` 取消固定最小宽（`min-width:0`）随容器收缩/铺满，宽栏仍保留 220px 上限；下拉不再压到状态文字上，同时为下拉补充完整工作区名 `title`。
+- **窄宽分层（≤420px / ≤340px）**：≤420px 品牌「工作区工作台」缩为 `brand` 图标（保留 `title`/读屏文本），工作区选择器占满剩余宽度；稳定连接状态收为状态点（蓝=已连接 / 琥珀=进行中 / 红=错误，`title` 与读屏文本保留全文），临时反馈（如「已刷新 · 工作区名」）与错误显示在顶栏下方 24px 细状态条，普通提示 4 秒后自动回到稳定状态点、错误保留到下次操作；≤340px 将功能页签折叠按钮与设置按钮收进「⋯」菜单（显示当前勾选/禁用态，含 `app.more` zh/en 文案）。
+- **验证**：`standalone-ui-smoke` 29/29 PASS（新增「narrow topbar: icon brand, flexible select, status dot/bar, and folded ⋯ actions」覆盖宽/420/300 布局几何、状态条自动消失/错误保留与 ⋯ 菜单；截图 `tmp/evidence/l2-phase2/standalone-ui-smoke-topbar-*.png`）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 29 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机 6/6 PASS（真实第四栏 OOPIF 299px 最小宽 + 状态条/错误/⋯ 菜单，零异常；证据 `tmp/evidence/topbar-narrow-real/`）。
+
+### 搜索模式切换按钮合并（2026-12-22）
+
+- **独立工作台搜索框**：把并排的「文件名」「内容」两个分段按钮合并为一个模式切换按钮（`.wsr-searchMode`）。按钮显示当前模式的图标与短标签（「文件名」/「内容」），点击在两种模式间切换并立即按当前查询重跑；内容模式用强调色与浅底标示激活态，悬停提示/无障碍标签为「切换搜索模式：文件名 / 内容」。窄栏（容器 ≤500px）只保留当前模式图标，栏宽恢复后标签恢复。
+- **验证**：`standalone-ui-smoke.mjs` 29/29 PASS（全部模式切换操作改走单按钮 `data-mode`，新增单按钮/无旧双按钮/标签与内容态断言）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 29 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机探针 5/5 PASS（真实第四栏 OOPIF：窄栏 434px 仅图标切换内容搜索并保留查询、宽栏 640px 标签与强调色切换、无旧双按钮、零异常），证据 `tmp/evidence/search-mode-toggle/`。
+
+### 文件树面板收起与展开（2026-12-22）
+
+- **工具栏文件树开关**：独立工作台文件工具栏新增常驻的文件树开关（`panel` 图标，位于新建文件与新建目录之间；窄栏也保留在 `+` 旁，不随次要按钮收进「⋯」）。展开态带按下态与「收起文件树」提示，收起态显示「展开文件树」。收起后树面板仅 `display:none`（保持挂载，目录展开/滚动/搜索结果不丢），内容区在宽栏占满整宽、窄栏占满整高；页签与分屏不受影响。状态写入 `tabs.treeCollapsed` 随工作区持久化，经薄壳 `wsr:persist-workspace` 同步到 DSH-origin 键域。
+- **展开与联动**：再次展开时若正在查看文件页签（非外部页签）且未在搜索，自动沿路径展开祖先目录、滚动到当前文件行并短暂高亮；发起新搜索时自动展开已收起的文件树（完整路径查询只开外部页签不触发展开，清空搜索不自动收起）；文件树收起且无打开页签时，内容区显示「文件树已收起」与「展开文件树」按钮。
+- **验证**：`standalone-ui-smoke` 28/28 PASS（新增「file tree collapse: toolbar toggle, persistence, reveal active, search auto-expand, empty state」覆盖宽/窄栏收起、展开定位、搜索自动展开、收起空态与持久化）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 28 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机探针 6/6 PASS（真实第四栏 OOPIF 内收起/展开、DSH-origin 与独立 origin 双重持久化、搜索自动展开、整页刷新恢复收起态、零异常），证据 `tmp/evidence/tree-collapse-real/`。
+
 ### 独立 UI 旧版功能对齐（2026-12-22）
 
 - **设置页补齐并生效**：独立工作台设置恢复旧版全部项目——功能页签显隐（最后一个可见页签不可关闭、仅剩一个时自动收起功能页签行、隐藏当前页签自动回退到首个可见页签）、页签条行数（1 / 2 行，与页签条「更多」菜单联动）、文件树排序（名称/类型 × 目录优先）、紧凑目录链、格式换行、自动保存、打开即编辑（普通文本直接进编辑；Markdown 跟随「Markdown 打开为预览」；HTML/HTM 始终先沙箱预览）、Markdown 打开为预览、Markdown 目录（TOC）、TortoiseSVN/TortoiseGit 指令逐条显隐与总开关、快捷键录制/取消/恢复默认（文件内搜索 `Ctrl+F`、文件树搜索 `Ctrl+Shift+F`、物理行跳转 `Ctrl+G`）。偏好写入既有 `dsh.workspace-region.v1.prefs.v2`，薄壳 `wsr:persist-prefs` 白名单同步新增字段。
@@ -17,6 +41,10 @@
 
 ### 修复（2026-12-22）
 
+- **独立 UI 设置页宽栏适配**：移除 `standalone/style.css` 中设置头栏与内容区的固定 `max-width: 680px`，
+  第四栏较宽时标题/分隔线/关闭按钮与设置行控件铺满整栏（不再左缩 680px 留大片空白），窄栏保持无横向溢出；
+  `standalone-ui-smoke` 设置对齐检查增宽/窄视口布局断言（27/27 PASS）；隔离 DSH Web 真机 3/3 PASS，
+  证据 `tmp/evidence/settings-wide/`。
 - **独立 UI 物理行跳转按钮再点收起**：文件页头部 `#` 行跳转按钮改为开关——输入条展开时再次点击
   收起并清空输入（错误态一并清除），按钮 `data-pressed` 与输入条状态同步；`standalone-ui-smoke`
   增展开 → 收起 → 重新打开（含输入清空）断言。
