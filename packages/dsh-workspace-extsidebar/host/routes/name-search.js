@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path'
 import { SEARCH_SKIP_DIR_SET, SEARCH_SKIP_DIRS, searchGlobArgs, searchPathFilter } from '../search-globs.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { workspaceRootOf } from '../workspace.js'
-import { FsError, ndjsonStream, writeJson } from '../wire.js'
+import { createNdjsonWriter, FsError, writeJson } from '../wire.js'
 
 const NAME_BATCH_SIZE = 256
 const NAME_FLUSH_MS = 120
@@ -94,21 +94,41 @@ function spawnRgList(executable, root, options, onPath, control) {
     let pending = ''
     let stderr = ''
     let settled = false
+    let pausedForDrain = false
     const deliver = (raw) => {
       const target = raw.replace(/\\/g, '/').replace(/^\.\//, '')
       if (target !== '') onPath(target)
     }
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => {
-      if (control !== undefined && control.stopped()) return
-      pending += chunk
+    const processPending = () => {
+      if (settled || pausedForDrain) return
       let at
       while ((at = pending.indexOf('\0')) !== -1) {
         const raw = pending.slice(0, at)
         pending = pending.slice(at + 1)
         deliver(raw)
-        if (control !== undefined && control.stopped()) return
+        if (control !== undefined && typeof control.stopped === 'function' && control.stopped()) return
+        if (control !== undefined && typeof control.isBlocked === 'function' && control.isBlocked()) {
+          pausedForDrain = true
+          child.stdout.pause()
+          if (typeof control.whenWritable === 'function') {
+            control.whenWritable(() => {
+              pausedForDrain = false
+              if (settled) return
+              if (typeof control.stopped === 'function' && control.stopped()) return
+              processPending()
+              if (!settled && !pausedForDrain) child.stdout.resume()
+            })
+          }
+          return
+        }
       }
+    }
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => {
+      if (control !== undefined && typeof control.stopped === 'function' && control.stopped()) return
+      pending += chunk
+      if (pausedForDrain) return
+      processPending()
     })
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk) => {
@@ -122,11 +142,14 @@ function spawnRgList(executable, root, options, onPath, control) {
     child.on('close', (code) => {
       if (settled) return
       settled = true
+      const stopped = control !== undefined && typeof control.stopped === 'function' && control.stopped()
       // rg terminates every record with NUL, but flush a final fragment
       // defensively so a provider that omits the last terminator still
       // reports its final path.
-      if (pending !== '') {
-        deliver(pending)
+      if (pending !== '' && !stopped) {
+        for (const raw of pending.split('\0')) {
+          if (raw !== '') deliver(raw)
+        }
         pending = ''
       }
       resolve({ code: code ?? 0, stderr: stderr.trim() })
@@ -201,9 +224,9 @@ export async function handleNameSearch(req, res, ctx, url) {
     return
   }
   const executable = await resolveRipgrep()
-  const write = ndjsonStream(res)
+  const writer = createNdjsonWriter(res)
   if (executable === undefined) {
-    write({ type: 'error', code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' })
+    writer.write({ type: 'error', code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' })
     res.end()
     return
   }
@@ -217,7 +240,7 @@ export async function handleNameSearch(req, res, ctx, url) {
     } catch (error) {
       // An invalid regex is a user input problem, not a server error: report
       // it as a frame so the client shows it in the search error state.
-      write({
+      writer.write({
         type: 'error',
         code: 'bad-regex',
         message: error instanceof Error ? error.message : String(error),
@@ -235,10 +258,40 @@ export async function handleNameSearch(req, res, ctx, url) {
   let lastFlush = Date.now()
   let finished = false
   let stopped = false
+  let blocked = false
+  let blockedPromise = null
+  const drainWaiters = []
   const children = new Set()
 
+  const releaseDrainWaiters = () => {
+    if (drainWaiters.length === 0) return
+    const pending = drainWaiters.splice(0)
+    for (const resume of pending) resume()
+  }
+  const write = (payload) => {
+    if (finished || blocked) return false
+    const ok = writer.write(payload)
+    if (!ok) {
+      blocked = true
+      const wait = writer.waitForDrain().then((writable) => {
+        if (blockedPromise !== wait) return
+        blocked = false
+        blockedPromise = null
+        if (writable) releaseDrainWaiters()
+        else stop()
+      })
+      blockedPromise = wait
+    }
+    return ok
+  }
+  /** Pause the BFS walk while the socket buffer is full. */
+  const waitUntilWritable = async () => {
+    while (blocked && blockedPromise !== null && !finished && !stopped) {
+      await blockedPromise
+    }
+  }
   const flush = () => {
-    if (batch.length === 0) return
+    if (batch.length === 0 || blocked) return
     const payload = batch
     batch = []
     lastFlush = Date.now()
@@ -268,8 +321,12 @@ export async function handleNameSearch(req, res, ctx, url) {
     if (finished) return
     finished = true
     clearInterval(timer)
-    flush()
-    if (payload !== undefined) write(payload)
+    if (batch.length > 0) {
+      const payloadBatch = batch
+      batch = []
+      writer.write({ type: 'batch', matches: payloadBatch })
+    }
+    if (payload !== undefined) writer.write(payload)
     if (!res.writableEnded) res.end()
     stop()
   }
@@ -285,7 +342,15 @@ export async function handleNameSearch(req, res, ctx, url) {
   if (typeof req.on === 'function') req.on('close', onClose)
 
   const control = {
-    stopped: () => stopped || finished || res.writableEnded || res.destroyed,
+    stopped: () => stopped || finished || res.writableEnded || res.destroyed || !writer.writable(),
+    isBlocked: () => blocked,
+    whenWritable: (resume) => {
+      if (!blocked) {
+        queueMicrotask(resume)
+        return
+      }
+      drainWaiters.push(resume)
+    },
     track: (child) => {
       children.add(child)
       child.on('close', () => children.delete(child))
@@ -380,6 +445,8 @@ export async function handleNameSearch(req, res, ctx, url) {
   const queue = ['']
   for (let head = 0; head < queue.length; head += 1) {
     if (control.stopped()) return
+    await waitUntilWritable()
+    if (control.stopped()) return
     const rel = queue[head]
     const dirAbs = rel === '' ? rootAbs : join(rootAbs, ...rel.split('/'))
     let entries
@@ -392,6 +459,8 @@ export async function handleNameSearch(req, res, ctx, url) {
     }
     entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
     for (const entry of entries) {
+      if (control.stopped()) return
+      await waitUntilWritable()
       if (control.stopped()) return
       const name = entry.name
       let isDir = entry.isDirectory()

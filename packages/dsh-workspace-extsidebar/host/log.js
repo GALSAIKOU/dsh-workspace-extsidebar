@@ -20,7 +20,6 @@ const LOG_DIR = (() => {
     return join(tmpdir(), 'dsh-workspace-extsidebar-logs')
   }
 })()
-const LOG_FILE = join(LOG_DIR, 'dsh-workspace-extsidebar.log')
 const LOG_MAX_BYTES = 2 * 1024 * 1024
 
 export function errorText(error) {
@@ -37,18 +36,20 @@ export function errorText(error) {
 }
 
 /** Append one timestamped failure; logging itself may never throw. */
-export function logPluginError(scope, error) {
+export function logPluginError(scope, error, options = {}) {
+  const logDir = typeof options?.logDir === 'string' && options.logDir !== '' ? options.logDir : LOG_DIR
+  const logFile = join(logDir, 'dsh-workspace-extsidebar.log')
   const line = `[${new Date().toISOString()}] ${String(scope)}: ${errorText(error)}\n`
   try {
-    mkdirSync(LOG_DIR, { recursive: true })
+    mkdirSync(logDir, { recursive: true })
     try {
-      if (statSync(LOG_FILE).size > LOG_MAX_BYTES) writeFileSync(LOG_FILE, '')
+      if (statSync(logFile).size > LOG_MAX_BYTES) writeFileSync(logFile, '')
     } catch {
       /* the file does not exist yet */
     }
-    appendFileSync(LOG_FILE, line)
+    appendFileSync(logFile, line)
   } catch (_unavailable) {
-    /* no writable home: stderr below is the remaining trail */
+    /* no writable dir: stderr below is the remaining trail */
   }
   try {
     console.error(`dsh-workspace-extsidebar: ${String(scope)}`, error)

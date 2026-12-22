@@ -1,42 +1,32 @@
 /**
  * Host half of dsh-workspace-extsidebar — the composition root.
  *
- * This file only wires the plugin into the host: the inject list, the
- * defensive `apply`, and the route table (`ctx.webServer.register`). The
- * implementation lives in `host/`:
+ * The DSH Host side is now a thin lifecycle shell: the embedded workbench UI
+ * talks only to the separate Workbench Daemon process (served from a
+ * cross-origin loopback URL), so the Host registers just the daemon lifecycle
+ * route (`bootstrap` / `status` / `restart` / `shutdown`) behind the usual
+ * connection fence. The old Host data routes are no longer exposed here; the
+ * route handler modules in `host/` remain the shared implementation imported
+ * by `daemon/server.js` (and exercised by `tests/host-smoke.mjs`).
  *
- *   host/log.js           persistent plugin log (~/.dsh/logs/…)
- *   host/wire.js          FsError / JSON body / NDJSON / error responses
+ * Modules:
+ *
  *   host/router.js        connection fence, safeEffect, guardedRoute
- *   host/workspace.js     workspace containment + atomic writes
- *   host/chunks.js        `/workspace-region/bundle/*` lazy client chunks
- *   host/ripgrep.js       packaged ripgrep resolution
- *   host/search-globs.js  include/exclude glob shaping (search + replace)
- *   host/routes/fs.js     `/workspace-region/fs/*` workspace file writes
- *   host/routes/replace.js    workspace-wide search & replace (NDJSON)
- *   host/routes/git.js        `/workspace-region/git/*` git/svn status & writes
- *   host/routes/tortoise.js   `/workspace-region/vcs/*` Tortoise launcher
- *   host/routes/files.js      raw byte serving
- *   host/routes/clientlog.js  `/workspace-region/clientlog`
- *   host/routes/res.js        `/workspace-region/res/*` external-path tabs,
- *                             paged reads, token image bytes, search dispatch
- *   host/routes/content-search.js  streamed rg --json forwarding
- *   host/routes/name-search.js     streamed name batches (empty dirs incl.)
+ *   host/log.js           plugin error log
+ *   host/ripgrep.js       packaged ripgrep resolution (forwarded to daemon via `--rg`)
+ *   host/daemon-manager.js  Workbench Daemon child lifecycle (bootstrap/restart/stop)
+ *   host/routes/daemon-shell.js  Host thin shell lifecycle routes
+ *   host/routes/daemon.js    daemon list/watch routes (served by daemon/server.js)
+ *   host/routes/{fs,res,git,tortoise,files,clientlog,content-search,name-search,replace}.js
+ *       shared daemon route implementation (not registered on the DSH Host)
+ *   host/{wire,workspace,chunks,search-globs}.js shared daemon helpers
  *
  * Pure SVN text parsing stays in the package-root `vcs.js` so
  * `tests/host-smoke.mjs` can import it without a DSH runtime.
- *
- * Writes go through `node:fs` directly, bounded by our own containment rather
- * than the host filesystem service: the host `workspaceFiles` namespace is
- * read-only by design, and this plugin's surface is workspace-scoped.
  */
-import { handleChunk } from './host/chunks.js'
-import { handleFs } from './host/routes/fs.js'
-import { handleGit } from './host/routes/git.js'
-import { handleVcs } from './host/routes/tortoise.js'
-import { handleRaw } from './host/routes/files.js'
-import { handleResource } from './host/routes/res.js'
-import { handleClientLog } from './host/routes/clientlog.js'
+import { handleDaemonShell } from './host/routes/daemon-shell.js'
+import { collectHostWorkspaces, createDaemonManager } from './host/daemon-manager.js'
+import { resolveRipgrep } from './host/ripgrep.js'
 import { buildConnectionFence, guardedRoute, safeEffect } from './host/router.js'
 import { logPluginError } from './host/log.js'
 
@@ -57,16 +47,17 @@ export function apply(ctx) {
 
 function applyUnsafe(ctx) {
   const fence = buildConnectionFence(ctx)
+  const daemonManager = createDaemonManager({
+    workspacesProvider: () => collectHostWorkspaces(ctx),
+    resolveRipgrep,
+    logError: (scope, error) => logPluginError(scope, error),
+  })
+  safeEffect(ctx, 'dsh-workspace-extsidebar: daemon lifecycle', () => () => {
+    void daemonManager.stop().catch(() => {})
+  })
   const routes = [
-    ['prefix', '/workspace-region/bundle', (req, res) => handleChunk(req, res, fence), 'lazy chunk route'],
-    ['prefix', '/workspace-region/fs', (req, res) => handleFs(req, res, ctx, fence), 'fs write route'],
-    ['prefix', '/workspace-region/git', (req, res) => handleGit(req, res, ctx, fence), 'git/svn read route'],
-    ['prefix', '/workspace-region/vcs', (req, res) => handleVcs(req, res, ctx, fence), 'tortoise launcher route'],
-    ['exact', '/workspace-region/raw', (req, res) => handleRaw(req, res, ctx, fence), 'raw file route'],
-    // Unified resource route (see host/routes/res.js): external-path tabs,
-    // paged reads for them, image bytes by handle, and the streamed searches.
-    ['prefix', '/workspace-region/res', (req, res) => handleResource(req, res, ctx, fence), 'resource route'],
-    ['exact', '/workspace-region/clientlog', (req, res) => handleClientLog(req, res, fence), 'client log route'],
+    // Thin shell lifecycle only: the daemon origin owns all workbench data routes.
+    ['prefix', '/workspace-region/daemon', (req, res) => handleDaemonShell(req, res, fence, daemonManager), 'daemon shell route'],
   ]
   for (const [kind, path, handler, label] of routes) {
     safeEffect(ctx, `dsh-workspace-extsidebar: ${label}`, () =>

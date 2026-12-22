@@ -21,6 +21,7 @@
  * path still resolves inside the Session root, so containment is
  * unchanged for everything the tree can reach.
  */
+import { createReadStream } from 'node:fs'
 import { readFile, lstat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
@@ -149,6 +150,86 @@ function pageText(text, offset, limit) {
 
 const READ_PAGE_LINES = 2000
 
+function isAbortError(error) {
+  return Boolean(error && (error.name === 'AbortError' || error.code === 'ABORT_ERR'))
+}
+
+function requestAborted() {
+  return new FsError('aborted', 'request aborted', 499)
+}
+
+/**
+ * Stream one page of physical lines out of a large file without loading the
+ * whole file into memory. Mirrors `pageText`: lines split on `\n` (a trailing
+ * newline terminates the last line instead of starting one), CR bytes stay in
+ * the line text, and `eof` is false only when another line exists past the page.
+ * The scan stops as soon as one extra line (or byte) is seen after the page.
+ */
+async function readPageStreaming(abs, offset, limit, signal) {
+  const collected = []
+  let lineNo = 0
+  let current = ''
+  let eof = true
+  let pageFull = false
+  const considerLine = (line) => {
+    lineNo += 1
+    if (lineNo >= offset && lineNo < offset + limit && collected.length < limit) {
+      collected.push(line)
+      if (collected.length >= limit) pageFull = true
+    }
+  }
+  const stream = createReadStream(abs, {
+    encoding: 'utf8',
+    highWaterMark: 64 * 1024,
+    ...(signal === undefined ? {} : { signal }),
+  })
+  try {
+    for await (const chunk of stream) {
+      if (pageFull) {
+        // The previous chunk ended exactly at the page boundary, yet more
+        // bytes exist: there is at least one further line.
+        eof = false
+        break
+      }
+      let start = 0
+      let stop = false
+      while (start <= chunk.length) {
+        const at = chunk.indexOf('\n', start)
+        if (at === -1) {
+          current += chunk.slice(start)
+          break
+        }
+        considerLine(current + chunk.slice(start, at))
+        current = ''
+        start = at + 1
+        if (pageFull) {
+          if (start < chunk.length) {
+            eof = false
+            stop = true
+          }
+          break
+        }
+      }
+      if (stop) break
+    }
+  } catch (error) {
+    if (isAbortError(error) || (signal !== undefined && signal.aborted)) throw requestAborted()
+    throw new FsError('fs-error', `cannot read "${abs}": ${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    stream.destroy()
+  }
+  // A trailing non-newline fragment is one more physical line.
+  if (!pageFull && current !== '') {
+    considerLine(current)
+  }
+  return {
+    offset,
+    text: collected.join('\n'),
+    lines: collected.length,
+    eof,
+  }
+}
+
 /**
  * Byte cache for paged resource reads (feedback #2): every page used to
  * re-read the WHOLE file from disk, so paging through an external file cost
@@ -177,21 +258,27 @@ function resReadCacheTouch(token, entry) {
 async function resourceHandlers(ctx) {
   return {
     /** Resolve + register one path; answer what the client needs to draw it. */
-    async open(body) {
+    async open(body, request) {
       const abs = await resolveTarget(ctx, body)
       const info = await statTargetFile(abs)
       const root = await workspaceRootOf(ctx, body.sessionId).catch(() => undefined)
       const token = mintExternalToken(abs)
       // Snapshot the bytes so the first paged read does not re-read the file.
+      const signal = request === undefined ? undefined : request.signal
       if (info.size <= RES_READ_CACHE_FILE_MAX) {
         try {
+          const bytes = await readFile(abs, signal === undefined ? {} : { signal })
           resReadCacheTouch(token, {
             abs,
-            bytes: await readFile(abs),
+            bytes,
             mtimeMs: info.mtimeMs,
             size: info.size,
           })
-        } catch {
+        } catch (error) {
+          if (isAbortError(error) || (signal !== undefined && signal.aborted)) {
+            externalFiles.delete(token)
+            throw requestAborted()
+          }
           /* unreadable here: the paged read reports the real error */
         }
       }
@@ -220,44 +307,56 @@ async function resourceHandlers(ctx) {
     /**
      * One page of lines. A token names an external file; a relative path names
      * a workspace file and is read through the same lstat path. A cached
-     * snapshot (from `open`) serves the page from memory; a changed file
-     * invalidates the snapshot and re-reads.
+     * snapshot (from `open`, <= 8 MB) serves the page from memory; files above
+     * that stream only the requested page so a huge file is never whole-read
+     * per page. A changed file invalidates the snapshot and re-reads.
      */
-    async read(body) {
+    async read(body, request) {
       const offset = Number.isFinite(body.offset) ? Math.max(1, Math.floor(body.offset)) : 1
       const limit = Number.isFinite(body.limit)
         ? Math.max(1, Math.min(READ_PAGE_LINES, Math.floor(body.limit)))
         : READ_PAGE_LINES
+      const token = typeof body.token === 'string' ? body.token : ''
       let abs
-      if (typeof body.token === 'string' && body.token !== '') {
-        const entry = touchExternalToken(body.token)
+      if (token !== '') {
+        const entry = touchExternalToken(token)
         if (entry === undefined) throw new FsError('unknown-token', 'this path handle expired; open the file again', 404)
         abs = entry.abs
       } else {
         abs = await resolveTarget(ctx, body)
       }
       const info = await statTargetFile(abs)
-      let text
-      const cached = typeof body.token === 'string' ? resReadCache.get(body.token) : undefined
+      const signal = request === undefined ? undefined : request.signal
+      if (signal !== undefined && signal.aborted) throw requestAborted()
+      const cached = token !== '' ? resReadCache.get(token) : undefined
       if (cached !== undefined && cached.abs === abs && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-        resReadCacheTouch(body.token, cached)
-        text = cached.bytes.toString('utf8')
-      } else {
-        if (cached !== undefined) resReadCache.delete(body.token)
+        resReadCacheTouch(token, cached)
+        const page = pageText(cached.bytes.toString('utf8'), offset, limit)
+        return {
+          offset: page.offset,
+          text: page.text,
+          lines: page.lines,
+          eof: page.eof,
+          mtimeMs: info.mtimeMs,
+          bytes: info.size,
+          absolutePath: abs,
+        }
+      }
+      if (cached !== undefined && token !== '') resReadCache.delete(token)
+      let page
+      if (info.size <= RES_READ_CACHE_FILE_MAX) {
+        let bytes
         try {
-          text = await readFile(abs, 'utf8')
+          bytes = await readFile(abs, signal === undefined ? {} : { signal })
         } catch (error) {
+          if (isAbortError(error) || (signal !== undefined && signal.aborted)) throw requestAborted()
           throw new FsError('fs-error', `cannot read "${abs}": ${error instanceof Error ? error.message : String(error)}`)
         }
-        if (
-          typeof body.token === 'string' &&
-          body.token !== '' &&
-          info.size <= RES_READ_CACHE_FILE_MAX
-        ) {
+        if (token !== '') {
           try {
-            resReadCacheTouch(body.token, {
+            resReadCacheTouch(token, {
               abs,
-              bytes: await readFile(abs),
+              bytes,
               mtimeMs: info.mtimeMs,
               size: info.size,
             })
@@ -265,8 +364,10 @@ async function resourceHandlers(ctx) {
             /* best effort */
           }
         }
+        page = pageText(bytes.toString('utf8'), offset, limit)
+      } else {
+        page = await readPageStreaming(abs, offset, limit, signal)
       }
-      const page = pageText(text, offset, limit)
       return {
         offset: page.offset,
         text: page.text,
@@ -285,6 +386,11 @@ export async function handleResource(req, res, ctx, fence) {
     writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
     return
   }
+  const abortController = new AbortController()
+  const onResponseClose = () => {
+    if (!res.writableEnded) abortController.abort()
+  }
+  if (typeof res.on === 'function') res.on('close', onResponseClose)
   const url = new URL(req.url ?? '/', 'http://dsh.internal')
   const method = url.pathname.replace(/^\/workspace-region\/res\/?/, '')
 
@@ -321,6 +427,7 @@ export async function handleResource(req, res, ctx, fence) {
       }
       await pipeFileToRes(res, abs)
     } catch (error) {
+      if (res.destroyed || res.writableEnded) return
       respondError(res, error, 'fs-error')
     }
     return
@@ -370,9 +477,11 @@ export async function handleResource(req, res, ctx, fence) {
   }
   try {
     const payload = await readJsonBody(req)
-    const result = await handler(payload)
+    const result = await handler(payload, { signal: abortController.signal })
+    if (res.destroyed || res.writableEnded) return
     writeJson(res, 200, { ok: true, ...result })
   } catch (error) {
+    if (res.destroyed || res.writableEnded) return
     respondError(res, error, 'fs-error')
   }
 }

@@ -50,11 +50,14 @@ export function respondError(res, error, fallbackCode) {
 }
 
 /**
- * Begin an NDJSON response (200, no buffering) and return its frame writer.
- * The writer reports `false` once the response is gone; every stream loop
- * treats that as "stop producing frames".
+ * Begin an NDJSON response (200, no buffering) and return a backpressure-aware
+ * writer: `write` reports `false` when the socket buffer is full, `waitForDrain`
+ * resolves `true` once it can accept more (or `false` if the response closes),
+ * and `writable()` reports whether frames can still be emitted. Producers that
+ * run asynchronously (ripgrep stdout, replace pools) use these to pause instead
+ * of buffering unbounded output in the daemon process.
  */
-export function ndjsonStream(res) {
+export function createNdjsonWriter(res) {
   res.writeHead(200, {
     'content-type': 'application/x-ndjson; charset=utf-8',
     'cache-control': 'no-store',
@@ -62,14 +65,41 @@ export function ndjsonStream(res) {
     // the producer emits them.
     'x-accel-buffering': 'no',
   })
+  let waiters = []
+  const settle = (value) => {
+    if (waiters.length === 0) return
+    const pending = waiters
+    waiters = []
+    for (const resolve of pending) resolve(value)
+  }
+  const writable = () => !(res.writableEnded || res.destroyed)
+  if (typeof res.on === 'function') {
+    res.on('drain', () => settle(true))
+    res.on('close', () => settle(false))
+    res.on('error', () => settle(false))
+  }
   const write = (payload) => {
-    if (res.writableEnded || res.destroyed) return false
+    if (!writable()) return false
     try {
-      res.write(`${JSON.stringify(payload)}\n`)
-      return true
+      return res.write(`${JSON.stringify(payload)}\n`) !== false
     } catch {
       return false
     }
   }
-  return write
+  const waitForDrain = () => {
+    if (!writable()) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      waiters.push(resolve)
+    })
+  }
+  return { write, waitForDrain, writable }
+}
+
+/**
+ * Legacy convenience wrapper: returns the frame writer function only.
+ * New streaming handlers should use `createNdjsonWriter` so they can pause
+ * producers while the socket drains.
+ */
+export function ndjsonStream(res) {
+  return createNdjsonWriter(res).write
 }

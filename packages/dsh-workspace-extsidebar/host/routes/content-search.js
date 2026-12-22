@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process'
 import { workspaceRootOf } from '../workspace.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { searchGlobArgs } from '../search-globs.js'
-import { FsError, ndjsonStream, writeJson } from '../wire.js'
+import { createNdjsonWriter, FsError, writeJson } from '../wire.js'
 
 export async function handleContentSearch(req, res, ctx, url) {
   const sessionId = url.searchParams.get('sessionId')
@@ -37,9 +37,9 @@ export async function handleContentSearch(req, res, ctx, url) {
     return
   }
   const executable = await resolveRipgrep()
-  const write = ndjsonStream(res)
+  const writer = createNdjsonWriter(res)
   if (executable === undefined) {
-    write({ type: 'error', code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' })
+    writer.write({ type: 'error', code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' })
     res.end()
     return
   }
@@ -92,13 +92,18 @@ export async function handleContentSearch(req, res, ctx, url) {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let finished = false
+  let backpressured = false
+  let stdoutEnded = false
+  let closeSeen = false
+  let closeCode = null
   let stderr = ''
+  let pending = ''
   // No timer and no record budget: the search runs to completion. The only
-  // stop condition is the client disappearing (req 'close' below).
+  // stop condition is the client disappearing (response 'close' below).
   const finish = (payload) => {
     if (finished) return
     finished = true
-    if (payload !== undefined) write(payload)
+    if (payload !== undefined) writer.write(payload)
     if (!res.writableEnded) res.end()
   }
   const stop = () => {
@@ -106,6 +111,84 @@ export async function handleContentSearch(req, res, ctx, url) {
       child.kill()
     } catch {
       /* already gone */
+    }
+  }
+  const maybeFinish = () => {
+    if (finished) return
+    if (!stdoutEnded || !closeSeen || backpressured || pending !== '') return
+    if (closeCode !== 0 && closeCode !== 1 && closeCode !== 2) {
+      finish({ type: 'error', code: 'rg-failed', message: stderr.trim() || `ripgrep exited ${String(closeCode)}` })
+      return
+    }
+    finish({ type: 'done', code: closeCode ?? 0, partial: closeCode === 2, stderr: stderr.trim().slice(0, 512) })
+  }
+  const pauseForDrain = () => {
+    if (backpressured) return
+    backpressured = true
+    child.stdout.pause()
+    void writer.waitForDrain().then((writable) => {
+      if (finished) {
+        backpressured = false
+        return
+      }
+      if (!writable) {
+        backpressured = false
+        finished = true
+        stop()
+        return
+      }
+      backpressured = false
+      consumePending()
+      if (finished) return
+      if (!backpressured) child.stdout.resume()
+      maybeFinish()
+    })
+  }
+  const emit = (payload) => {
+    if (finished) return false
+    const ok = writer.write(payload)
+    if (!ok) pauseForDrain()
+    return ok
+  }
+  const handleLine = (line) => {
+    if (line === '') return
+    let record
+    try {
+      record = JSON.parse(line)
+    } catch {
+      return
+    }
+    // Keep only what the UI paints: matches and file boundaries.
+    if (record && record.type === 'match') {
+      const data = record.data ?? {}
+      const target = data.path?.text ?? ''
+      emit({
+        type: 'match',
+        path: target.split('\\').join('/'),
+        line: data.line_number ?? 0,
+        text: data.lines?.text ?? '',
+        ranges: Array.isArray(data.submatches)
+          ? data.submatches.map((item) => [item.start ?? 0, item.end ?? 0])
+          : [],
+      })
+    } else if (record && record.type === 'begin') {
+      const target = record.data?.path?.text ?? ''
+      emit({ type: 'begin', path: target.split('\\').join('/') })
+    }
+  }
+  const consumePending = () => {
+    if (finished || backpressured) return
+    let at
+    while ((at = pending.indexOf('\n')) !== -1) {
+      const line = pending.slice(0, at)
+      pending = pending.slice(at + 1)
+      handleLine(line)
+      if (finished || backpressured) return
+    }
+    if (!backpressured && stdoutEnded && pending !== '') {
+      const tail = pending
+      pending = ''
+      handleLine(tail)
     }
   }
   // The DSH web-server adapter hands routes a request that is async-iterable
@@ -120,40 +203,19 @@ export async function handleContentSearch(req, res, ctx, url) {
   }
   if (typeof res.on === 'function') res.on('close', onClose)
   if (typeof req.on === 'function') req.on('close', onClose)
-  let pending = ''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk) => {
     if (finished) return
     pending += chunk
-    let at
-    while ((at = pending.indexOf('\n')) !== -1) {
-      const line = pending.slice(0, at)
-      pending = pending.slice(at + 1)
-      if (line === '') continue
-      let record
-      try {
-        record = JSON.parse(line)
-      } catch {
-        continue
-      }
-      // Keep only what the UI paints: matches and file boundaries.
-      if (record && record.type === 'match') {
-        const data = record.data ?? {}
-        const target = data.path?.text ?? ''
-        write({
-          type: 'match',
-          path: target.split('\\').join('/'),
-          line: data.line_number ?? 0,
-          text: data.lines?.text ?? '',
-          ranges: Array.isArray(data.submatches)
-            ? data.submatches.map((item) => [item.start ?? 0, item.end ?? 0])
-            : [],
-        })
-      } else if (record && record.type === 'begin') {
-        const target = record.data?.path?.text ?? ''
-        write({ type: 'begin', path: target.split('\\').join('/') })
-      }
-    }
+    if (backpressured) return
+    consumePending()
+    maybeFinish()
+  })
+  child.stdout.on('end', () => {
+    if (finished) return
+    stdoutEnded = true
+    consumePending()
+    maybeFinish()
   })
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', (chunk) => {
@@ -165,10 +227,8 @@ export async function handleContentSearch(req, res, ctx, url) {
   })
   child.on('close', (code) => {
     if (finished) return
-    if (code !== 0 && code !== 1 && code !== 2) {
-      finish({ type: 'error', code: 'rg-failed', message: stderr.trim() || `ripgrep exited ${String(code)}` })
-      return
-    }
-    finish({ type: 'done', code: code ?? 0, partial: code === 2, stderr: stderr.trim().slice(0, 512) })
+    closeSeen = true
+    closeCode = code
+    maybeFinish()
   })
 }

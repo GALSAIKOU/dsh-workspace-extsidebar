@@ -21,7 +21,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { containedPath, atomicWrite, crlfOf, restoreCrlf, workspaceRootOf } from '../workspace.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { searchGlobArgs } from '../search-globs.js'
-import { FsError, ndjsonStream, readJsonBody, writeJson } from '../wire.js'
+import { createNdjsonWriter, FsError, readJsonBody, writeJson } from '../wire.js'
 
 /** Escape regex metacharacters so a literal query can run with the `i` flag. */
 function escapeRegExpLiteral(text) {
@@ -159,139 +159,229 @@ export async function handleReplace(req, res, ctx, fence) {
   if (wholeWord) rgArgs.push('--word-regexp')
   if (!useRegex) rgArgs.push('--fixed-strings')
   rgArgs.push('--', query)
-  const write = ndjsonStream(res)
-  await new Promise((resolveDone) => {
-    const child = spawn(executable, rgArgs, {
+  const writer = createNdjsonWriter(res)
+  const REPLACE_CONCURRENCY = 4
+  let files = 0
+  let total = 0
+  let failed = 0
+  let skipped = 0
+  const skippedReasons = {}
+  let settled = false
+  let cancelled = false
+  let backpressured = false
+  let stdoutDone = false
+  let childDone = false
+  let child = null
+  let pending = ''
+  let active = 0
+  const queue = []
+  let resolveDone
+  const donePromise = new Promise((resolve) => {
+    resolveDone = resolve
+  })
+
+  const finish = () => {
+    if (settled) return
+    settled = true
+    writer.write({ type: 'done', files, count: total, failed, skipped, skippedReasons })
+    if (!res.writableEnded && !res.destroyed) res.end()
+    resolveDone()
+  }
+  const cancel = () => {
+    if (settled) return
+    cancelled = true
+    settled = true
+    queue.length = 0
+    try {
+      if (child !== null) child.kill()
+    } catch {
+      /* already gone */
+    }
+    resolveDone()
+  }
+  const recordSkip = (path, reason) => {
+    skipped += 1
+    skippedReasons[reason] = (skippedReasons[reason] || 0) + 1
+    emit({ type: 'skip', path, reason })
+  }
+  const pump = () => {
+    if (settled || cancelled || backpressured) return
+    while (active < REPLACE_CONCURRENCY && queue.length > 0) {
+      const rel = queue.shift()
+      active += 1
+      void runFile(rel).finally(() => {
+        active -= 1
+        pump()
+        maybeFinish()
+      })
+    }
+    maybeFinish()
+  }
+  const maybeFinish = () => {
+    if (settled || cancelled) return
+    if (stdoutDone && childDone && !backpressured && pending === '' && active === 0 && queue.length === 0) finish()
+  }
+  const onDrain = () => {
+    if (settled || cancelled) {
+      backpressured = false
+      return
+    }
+    backpressured = false
+    consumePending()
+    if (settled || cancelled) return
+    if (!backpressured && child !== null && child.stdout !== null && child.stdout !== undefined) {
+      child.stdout.resume()
+    }
+    pump()
+    maybeFinish()
+  }
+  const backpressure = () => {
+    if (backpressured || settled || cancelled) return
+    backpressured = true
+    if (child !== null && child.stdout !== null && child.stdout !== undefined) child.stdout.pause()
+    void writer.waitForDrain().then((writable) => {
+      if (settled || cancelled) {
+        backpressured = false
+        return
+      }
+      if (!writable) {
+        cancel()
+        return
+      }
+      onDrain()
+    })
+  }
+  const emit = (payload) => {
+    if (settled || cancelled) return false
+    const ok = writer.write(payload)
+    if (!ok) backpressure()
+    return ok
+  }
+  const consumePending = () => {
+    if (settled || cancelled || backpressured) return
+    let at
+    while ((at = pending.indexOf('\n')) !== -1) {
+      const line = pending.slice(0, at)
+      pending = pending.slice(at + 1)
+      processRel(line)
+      if (settled || cancelled || backpressured) return
+    }
+  }
+  const processRel = (rawRel) => {
+    if (settled || cancelled) return
+    const rel = rawRel.replace(/\\/g, '/').replace(/^\.\//, '').trim()
+    if (rel === '') return
+    if (skipSet.has(rel)) {
+      recordSkip(rel, 'dirty')
+      return
+    }
+    queue.push(rel)
+    pump()
+  }
+  async function runFile(rel) {
+    if (settled || cancelled) return
+    try {
+      const target = containedPath(root, rel)
+      const abs = target.abs
+      const info = await stat(abs)
+      if (!info.isFile()) throw new FsError('fs-error', `"${rel}" is not a regular file`, 400)
+      const buf = await readFile(abs)
+      if (settled || cancelled) return
+      if (buf.includes(0)) {
+        recordSkip(rel, 'binary')
+        return
+      }
+      // Normalize CRLF -> LF before replacing and restore CRLF afterward
+      // (same convention as fsHandlers.save, so Windows files keep CRLF).
+      const rawText = buf.toString('utf8')
+      const crlf = crlfOf(rawText)
+      const normalized = crlf ? rawText.replace(/\r\n/g, '\n') : rawText
+      const outcome = replaceInText(normalized, {
+        query,
+        replacement,
+        caseSensitive,
+        wholeWord,
+        useRegex,
+      })
+      if (outcome === null) {
+        recordSkip(rel, 'unmatched')
+        return
+      }
+      if (settled || cancelled) return
+      const outText = restoreCrlf(outcome.text, crlf)
+      await atomicWrite(abs, Buffer.from(outText, 'utf8'))
+      if (settled || cancelled) return
+      files += 1
+      total += outcome.count
+      emit({ type: 'replaced', path: rel, count: outcome.count })
+    } catch (error) {
+      if (settled || cancelled) return
+      failed += 1
+      emit({
+        type: 'error',
+        path: rel,
+        code: error instanceof FsError ? error.code : 'fs-error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+  try {
+    child = spawn(executable, rgArgs, {
       cwd: root,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
-    let files = 0
-    let total = 0
-    let failed = 0
-    let skipped = 0
-    const skippedReasons = {}
-    let inflight = 0
-    let streamEnded = false
-    let settled = false
-    const finish = () => {
-      if (settled) return
-      settled = true
-      write({ type: 'done', files, count: total, failed, skipped, skippedReasons })
-      if (!res.writableEnded) res.end()
-      resolveDone()
-    }
-    const recordSkip = (path, reason) => {
-      skipped += 1
-      skippedReasons[reason] = (skippedReasons[reason] || 0) + 1
-      write({ type: 'skip', path, reason })
-    }
-    const maybeFinish = () => {
-      if (streamEnded && inflight === 0) finish()
-    }
-    // The real DSH adapter's request is not an EventEmitter (`req.on` is
-    // undefined); watch `res` too, mirroring handleContentSearch/handleNameSearch.
-    const onClose = () => {
-      try {
-        child.kill()
-      } catch {
-        /* already gone */
-      }
-      if (!settled) {
-        settled = true
-        resolveDone()
-      }
-    }
-    if (typeof res.on === 'function') res.on('close', onClose)
-    if (typeof req.on === 'function') req.on('close', onClose)
-
-    const processRel = (rawRel) => {
-      const rel = rawRel.replace(/\\/g, '/').replace(/^\.\//, '').trim()
-      if (rel === '') return
-      if (skipSet.has(rel)) {
-        recordSkip(rel, 'dirty')
-        return
-      }
-      inflight += 1
-      void (async () => {
-        try {
-          const target = containedPath(root, rel)
-          const abs = target.abs
-          const info = await stat(abs)
-          if (!info.isFile()) throw new FsError('fs-error', `"${rel}" is not a regular file`, 400)
-          const buf = await readFile(abs)
-          if (buf.includes(0)) {
-            recordSkip(rel, 'binary')
-            return
-          }
-          // Normalize CRLF -> LF before replacing and restore CRLF afterward
-          // (same convention as fsHandlers.save, so Windows files keep CRLF).
-          const rawText = buf.toString('utf8')
-          const crlf = crlfOf(rawText)
-          const normalized = crlf ? rawText.replace(/\r\n/g, '\n') : rawText
-          const outcome = replaceInText(normalized, {
-            query,
-            replacement,
-            caseSensitive,
-            wholeWord,
-            useRegex,
-          })
-          if (outcome === null) {
-            recordSkip(rel, 'unmatched')
-            return
-          }
-          const outText = restoreCrlf(outcome.text, crlf)
-          await atomicWrite(abs, Buffer.from(outText, 'utf8'))
-          files += 1
-          total += outcome.count
-          write({ type: 'replaced', path: rel, count: outcome.count })
-        } catch (error) {
-          failed += 1
-          write({
-            type: 'error',
-            path: rel,
-            code: error instanceof FsError ? error.code : 'fs-error',
-            message: error instanceof Error ? error.message : String(error),
-          })
-        } finally {
-          inflight -= 1
-          maybeFinish()
-        }
-      })()
-    }
-
-    child.stdout.setEncoding('utf8')
-    let pending = ''
-    child.stdout.on('data', (chunk) => {
-      if (res.writableEnded || res.destroyed) return
-      pending += chunk
-      let at
-      while ((at = pending.indexOf('\n')) !== -1) {
-        const line = pending.slice(0, at)
-        pending = pending.slice(at + 1)
-        processRel(line)
-      }
-    })
-    child.stdout.on('end', () => {
-      if (pending !== '') {
-        const tail = pending
-        pending = ''
-        processRel(tail)
-      }
-      streamEnded = true
-      maybeFinish()
-    })
-    child.on('error', (error) => {
-      streamEnded = true
-      write({ type: 'error', message: error instanceof Error ? error.message : String(error) })
-      maybeFinish()
-    })
-    child.on('close', (code) => {
-      streamEnded = true
-      if (code !== null && code >= 2) {
-        write({ type: 'error', message: `ripgrep exited with code ${String(code)}` })
-      }
-      maybeFinish()
-    })
+  } catch (error) {
+    writer.write({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    if (!res.writableEnded) res.end()
+    return
+  }
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', (chunk) => {
+    if (settled || cancelled) return
+    pending += chunk
+    if (backpressured) return
+    consumePending()
   })
+  child.stdout.on('end', () => {
+    if (settled || cancelled) return
+    if (pending !== '') {
+      const tail = pending
+      pending = ''
+      processRel(tail)
+    }
+    stdoutDone = true
+    maybeFinish()
+  })
+  child.on('error', (error) => {
+    if (settled || cancelled) return
+    emit({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    stdoutDone = true
+    childDone = true
+    maybeFinish()
+  })
+  child.on('close', (code) => {
+    if (settled || cancelled) return
+    childDone = true
+    if (child.stdout !== null && child.stdout !== undefined && child.stdout.readableEnded) stdoutDone = true
+    if (code !== null && code >= 2) {
+      emit({ type: 'error', message: `ripgrep exited with code ${String(code)}` })
+    }
+    maybeFinish()
+  })
+  // The real DSH adapter's request is not an EventEmitter (`req.on` is
+  // undefined); watch `res` instead (premature close = client gone) and keep
+  // the request hook for adapters that do provide it.
+  const onClose = () => {
+    if (settled || cancelled) return
+    if (res.writableEnded) return
+    cancel()
+  }
+  if (typeof res.on === 'function') res.on('close', onClose)
+  if (typeof req.on === 'function') {
+    req.on('close', () => {
+      if (!res.writableEnded && !res.writableFinished) onClose()
+    })
+  }
+  await donePromise
 }
