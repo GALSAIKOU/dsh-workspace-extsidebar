@@ -1,0 +1,6959 @@
+/*
+ * Standalone Workbench UI (L2 Phase 2).
+ *
+ * Runs in its own document/process (daemon origin) with vendored React 18 and
+ * the standalone primitives; no DSH module loader, slots, theme, localStorage
+ * service or workspaceFiles dependency. Data only comes from the daemon API
+ * adapter (`window.WsrApi`).
+ */
+(function () {
+  "use strict";
+
+  var React = window.React;
+  var ReactDOM = window.ReactDOM;
+  var Api = window.WsrApi;
+  var State = window.WsrState;
+  var I18n = window.WsrI18n;
+  var Prims = window.WsrPrimitives || {};
+  var appRoot = document.getElementById("appRoot");
+
+  if (!React || !ReactDOM || typeof ReactDOM.createRoot !== "function" || !Api || !State || !I18n || !appRoot) {
+    if (appRoot) appRoot.textContent = "独立 UI 运行时缺失：无法加载 React 或适配层。";
+    return;
+  }
+
+  var h = React.createElement;
+  var useState = React.useState;
+  var useEffect = React.useEffect;
+  var useRef = React.useRef;
+  var useMemo = React.useMemo;
+
+  // Shell bridge state (L2 Phase 3): the DSH shell delivers its token and
+  // context over postMessage; these sources feed React App and shell actions.
+  var shellContextSource = State.createSource(null);
+  var shellEventSource = State.createSource({ seq: 0, type: "", payload: null });
+  var shellEventSeq = 0;
+  var WEBVIEW_BRIDGE_PREFIX = "__WSR_WEBVIEW__:";
+  var webviewEmbedded = (function () {
+    try {
+      return new URLSearchParams(location.search).get("wsr_embed") === "desktop";
+    } catch (_unavailable) {
+      return false;
+    }
+  })();
+  var webviewBridgeId = "";
+  var embeddedShell =
+    webviewEmbedded ||
+    (function () {
+      try {
+        return window.parent !== window;
+      } catch (_unavailable) {
+        return false;
+      }
+    })();
+  var terminalStateSources = new Map();
+  var terminalRecoverWaiters = new Map();
+  var terminalRecoverSeq = 0;
+
+  function terminalStateSourceFor(key) {
+    var source = terminalStateSources.get(key);
+    if (source === undefined) {
+      source = State.createSource(null);
+      terminalStateSources.set(key, source);
+    }
+    return source;
+  }
+
+  function postToShell(type, payload) {
+    if (!embeddedShell) return false;
+    try {
+      var message = Object.assign({ type: type, protocol: 1 }, payload || {});
+      if (webviewEmbedded) {
+        if (webviewBridgeId !== "") message.bridge = webviewBridgeId;
+        var text = JSON.stringify(message);
+        // Escape percent signs as JSON unicode escapes so WebView console
+        // formatting can never rewrite payload text (e.g. terminal input).
+        if (text.indexOf("%") !== -1) text = text.replace(/%/g, "\\u0025");
+        console.log(WEBVIEW_BRIDGE_PREFIX + text);
+        return true;
+      }
+      window.parent.postMessage(message, "*");
+      return true;
+    } catch (_unavailable) {
+      return false;
+    }
+  }
+
+  function requestTerminalRecover(sessionId) {
+    return new Promise(function (resolve) {
+      if (!embeddedShell || typeof sessionId !== "string" || sessionId === "") {
+        resolve({ ok: false, error: "unavailable" });
+        return;
+      }
+      terminalRecoverSeq += 1;
+      var requestId = "tr-" + String(terminalRecoverSeq);
+      var timer = window.setTimeout(function () {
+        if (terminalRecoverWaiters.delete(requestId)) resolve({ ok: false, error: "timeout" });
+      }, 5000);
+      terminalRecoverWaiters.set(requestId, function (payload) {
+        window.clearTimeout(timer);
+        resolve(payload || { ok: false, error: "invalid response" });
+      });
+      if (!postToShell("wsr:term-recover", { requestId: requestId, sessionId: sessionId })) {
+        if (terminalRecoverWaiters.delete(requestId)) {
+          window.clearTimeout(timer);
+          resolve({ ok: false, error: "unavailable" });
+        }
+      }
+    });
+  }
+
+  var Button = Prims.Button || function FallbackButton(props) {
+    var rest = {};
+    for (var key in props) {
+      if (Object.prototype.hasOwnProperty.call(props, key) && key !== "variant" && key !== "size") rest[key] = props[key];
+    }
+    rest.type = rest.type || "button";
+    return h("button", rest, props.children);
+  };
+  var Tooltip = Prims.Tooltip || function FallbackTooltip(props) {
+    return h(React.Fragment, null, props.children);
+  };
+  var Switch = Prims.Switch || function FallbackSwitch(props) {
+    return h(
+      "button",
+      {
+        type: "button",
+        "aria-pressed": props.checked === true,
+        disabled: props.disabled === true,
+        onClick: function () { if (typeof props.onChange === "function") props.onChange(props.checked !== true); },
+      },
+      props.checked === true ? "On" : "Off",
+    );
+  };
+
+  function tf(t, key, values) {
+    return I18n.formatTemplate(t(key), values || {});
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Icons                                                                 *
+   * ------------------------------------------------------------------ */
+
+  function Icon(props) {
+    var name = props.name;
+    var size = props.size || 14;
+    var children = null;
+    if (name === "file") {
+      children = h("path", { d: "M4 1.8h5l3 3V14a.7.7 0 0 1-.7.7H4.7A.7.7 0 0 1 4 14V2.5a.7.7 0 0 1 .7-.7Zm4.6.5v3h3", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
+    } else if (name === "changes") {
+      children = h("path", { d: "M3 4h10M3 8h7M3 12h10", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" });
+    } else if (name === "git") {
+      children = h(React.Fragment, null,
+        h("circle", { cx: "4", cy: "4", r: "1.8", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("circle", { cx: "4", cy: "12", r: "1.8", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("circle", { cx: "12", cy: "8", r: "1.8", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "M4 5.8v4.4M5.8 12h1.2c2 0 3.2-1.2 3.2-2.4V9.4", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round" })
+      );
+    } else if (name === "tasks") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "2.2", y: "2.5", width: "11.6", height: "11", rx: "1.5", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "m5.2 8 1.7 1.7 3.9-4", fill: "none", stroke: "currentColor", strokeWidth: "1.3", strokeLinecap: "round", strokeLinejoin: "round" })
+      );
+    } else if (name === "terminal") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "1.8", y: "2.8", width: "12.4", height: "10.4", rx: "1.5", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "m4.5 6.4 2.1 1.9-2.1 1.9M8.5 10h3", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round", strokeLinejoin: "round" })
+      );
+    } else if (name === "folder") {
+      children = h("path", { d: "M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.2Z", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
+    } else if (name === "chevronRight") {
+      children = h("path", { d: "m6 3.5 4.5 4.5L6 12.5", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "chevronDown") {
+      children = h("path", { d: "m3.5 6 4.5 4.5L12.5 6", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "chevronUp") {
+      children = h("path", { d: "m3.5 10 4.5-4.5L12.5 10", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "split") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "2", y: "2.5", width: "12", height: "11", rx: "1.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "M8 2.5v11", fill: "none", stroke: "currentColor", strokeWidth: "1.2" })
+      );
+    } else if (name === "bookmark") {
+      children = h("path", { d: "M4 2.5h8v11l-4-2.6L4 13.5v-11Z", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
+    } else if (name === "close") {
+      children = h("path", { d: "m4 4 8 8M12 4l-8 8", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" });
+    } else if (name === "refresh") {
+      children = h("path", { d: "M13 8a5 5 0 1 1-1.5-3.5M13 2.8v3.1h-3.1", fill: "none", stroke: "currentColor", strokeWidth: "1.3", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "search") {
+      children = h(React.Fragment, null,
+        h("circle", { cx: "7", cy: "7", r: "4.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "m10.2 10.2 3.2 3.2", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" })
+      );
+    } else if (name === "edit") {
+      children = h("path", { d: "M3 13h2.5L13 5.5 10.5 3 3 10.5V13Z", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
+    } else if (name === "save") {
+      children = h("path", { d: "M3 2.5h8l2 2V13a.7.7 0 0 1-.7.7H3.7A.7.7 0 0 1 3 13V2.5ZM5.3 2.5v3.4h5V2.5M5 10h6", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" });
+    } else if (name === "settings") {
+      children = h(React.Fragment, null,
+        h("circle", { cx: "8", cy: "8", r: "2.1", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round" })
+      );
+    } else if (name === "trash") {
+      children = h("path", { d: "M3 4.2h10M6 4.2V2.8h4v1.4M4.4 4.2 5 13.3h6l.6-9.1M6.6 6.4v4.5M9.4 6.4v4.5", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "plus") {
+      children = h("path", { d: "M8 3v10M3 8h10", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" });
+    } else if (name === "copy") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "5.2", y: "5.2", width: "8.2", height: "8.2", rx: "1", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("path", { d: "M10.8 5.2V3.6a1 1 0 0 0-1-1H3.6a1 1 0 0 0-1 1v6.2a1 1 0 0 0 1 1h1.6", fill: "none", stroke: "currentColor", strokeWidth: "1.2" })
+      );
+    } else if (name === "warn") {
+      children = h("path", { d: "M8 2 14 13H2L8 2Zm0 4.2v3.6M8 11.1v.4", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "image") {
+      children = h(React.Fragment, null,
+        h("rect", { x: "2", y: "3", width: "12", height: "10", rx: "1.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
+        h("circle", { cx: "5.6", cy: "6.2", r: "1.1", fill: "currentColor" }),
+        h("path", { d: "m3 12 3.4-3.2 2.2 2 1.9-1.8L13 12", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" })
+      );
+    }
+    return h("svg", { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": "true", focusable: "false", className: props.className || undefined }, children);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * File helpers + cache                                                  *
+   * ------------------------------------------------------------------ */
+
+  var IMAGE_EXTS = { png: true, jpg: true, jpeg: true, gif: true, webp: true, bmp: true, svg: true, ico: true, avif: true };
+  var TEXT_CACHE_MAX = 8;
+  var textCache = new Map();
+
+  function extOf(path) {
+    var value = String(path || "");
+    var at = value.lastIndexOf(".");
+    if (at <= 0) return "";
+    return value.slice(at + 1).toLowerCase();
+  }
+
+  function isImagePath(path) {
+    return IMAGE_EXTS[extOf(path)] === true;
+  }
+
+  function isMarkdownPath(path) {
+    var ext = extOf(path);
+    return ext === "md" || ext === "markdown";
+  }
+
+  var markdownChunkPromise = null;
+
+  function loadMarkdownRenderer() {
+    if (window.__wsrChunks__ && window.__wsrChunks__.markdown && typeof window.__wsrChunks__.markdown.renderMarkdown === "function") {
+      return Promise.resolve(window.__wsrChunks__.markdown);
+    }
+    if (markdownChunkPromise !== null) return markdownChunkPromise;
+    markdownChunkPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.src = typeof Api.assetUrl === "function" ? Api.assetUrl("/workspace-region/bundle/markdown.js") : "/workspace-region/bundle/markdown.js";
+      script.async = true;
+      script.addEventListener("load", function () {
+        script.remove();
+        var renderer = window.__wsrChunks__ && window.__wsrChunks__.markdown;
+        if (renderer && typeof renderer.renderMarkdown === "function") resolve(renderer);
+        else {
+          markdownChunkPromise = null;
+          reject(new Error("markdown chunk unavailable"));
+        }
+      }, { once: true });
+      script.addEventListener("error", function () {
+        script.remove();
+        markdownChunkPromise = null;
+        reject(new Error("markdown chunk failed to load"));
+      }, { once: true });
+      document.head.appendChild(script);
+    });
+    return markdownChunkPromise;
+  }
+
+  function sanitizeMarkdownHtml(html) {
+    return String(html || "")
+      .replace(/<script[\s\S]*?<\/script>/gi, "")
+      .replace(/\s(href|src)="\s*(?:javascript|vbscript|data:text\/html)[^"]*"/gi, ' $1="#"');
+  }
+
+  var mermaidRuntimePromise = null;
+
+  function loadMermaidRuntime() {
+    if (window.mermaid && typeof window.mermaid.render === "function") {
+      return Promise.resolve(window.mermaid);
+    }
+    if (mermaidRuntimePromise !== null) return mermaidRuntimePromise;
+    mermaidRuntimePromise = new Promise(function (resolve, reject) {
+      var script = document.createElement("script");
+      script.src = typeof Api.assetUrl === "function" ? Api.assetUrl("/workspace-region/bundle/mermaid.min.js") : "/workspace-region/bundle/mermaid.min.js";
+      script.async = true;
+      script.setAttribute("data-wsr-chunk", "mermaid.min.js");
+      script.addEventListener("load", function () {
+        var runtime = window.mermaid;
+        if (runtime && typeof runtime.render === "function") resolve(runtime);
+        else {
+          mermaidRuntimePromise = null;
+          reject(new Error("mermaid runtime unavailable"));
+        }
+      }, { once: true });
+      script.addEventListener("error", function () {
+        mermaidRuntimePromise = null;
+        reject(new Error("mermaid chunk failed to load"));
+      }, { once: true });
+      document.head.appendChild(script);
+    });
+    return mermaidRuntimePromise;
+  }
+
+  var HTML_IFRAME_SANDBOX = "allow-scripts allow-popups allow-modals";
+  var JSONL_VIRTUAL_LINES = 1000;
+  var JSONL_ROW_HEIGHT = 26.5;
+
+  function parseJsonlLine(line) {
+    var trimmed = String(line || "").trim();
+    if (trimmed === "") return { ok: false, error: "" };
+    try {
+      return { ok: true, value: JSON.parse(trimmed) };
+    } catch (error) {
+      return { ok: false, error: Api.errorMessage(error) };
+    }
+  }
+
+  function summarizeJsonl(value) {
+    if (value === null) return "null";
+    if (Array.isArray(value)) return "[" + String(value.length) + " items]";
+    if (typeof value === "object") {
+      var entries = Object.entries(value);
+      if (entries.length === 0) return "{}";
+      var parts = entries.map(function (pair) {
+        var item = pair[1];
+        var shown;
+        if (Array.isArray(item)) shown = "[" + "…" + String(item.length) + "]";
+        else if (item !== null && typeof item === "object") shown = "{…}";
+        else shown = JSON.stringify(item) === undefined ? String(item) : JSON.stringify(item);
+        return pair[0] + ": " + shown;
+      });
+      var text = "{" + parts.join(", ") + "}";
+      return text.length <= 200 ? text : text.slice(0, 199) + "…";
+    }
+    var literal = JSON.stringify(value);
+    if (literal === undefined) literal = String(value);
+    return literal.length <= 200 ? literal : literal.slice(0, 199) + "…";
+  }
+
+  function lineCountOfText(text) {
+    if (typeof text !== "string" || text.length === 0) return 0;
+    var count = 1;
+    var at = text.indexOf("\n");
+    while (at !== -1) {
+      count += 1;
+      at = text.indexOf("\n", at + 1);
+    }
+    return count;
+  }
+
+  function physicalLineStarts(text) {
+    var starts = [0];
+    var source = typeof text === "string" ? text : "";
+    for (var index = 0; index < source.length; index += 1) {
+      var code = source.charCodeAt(index);
+      if (code === 13) {
+        if (source.charCodeAt(index + 1) === 10) index += 1;
+        starts.push(index + 1);
+      } else if (code === 10) {
+        starts.push(index + 1);
+      }
+    }
+    return starts;
+  }
+
+  function lineIndexForOffset(starts, offset) {
+    var target = Math.max(0, offset);
+    var low = 0;
+    var high = starts.length - 1;
+    while (low <= high) {
+      var mid = (low + high) >> 1;
+      if (starts[mid] <= target) low = mid + 1;
+      else high = mid - 1;
+    }
+    return Math.max(0, high);
+  }
+
+  function textareaDisplayText(text) {
+    return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
+  }
+
+  function textareaOffsetOf(rawText, offset) {
+    if (typeof rawText !== "string" || typeof offset !== "number" || offset <= 0) return 0;
+    var dropped = 0;
+    var at = 0;
+    while (at < offset) {
+      var next = rawText.indexOf("\r", at);
+      if (next === -1 || next >= offset) break;
+      dropped += 1;
+      at = next + 1;
+    }
+    return Math.max(0, offset - dropped);
+  }
+
+  function textareaLineHeight(area) {
+    try {
+      var value = parseFloat(getComputedStyle(area).lineHeight);
+      return Number.isFinite(value) && value > 0 ? value : 18;
+    } catch (_unavailable) {
+      return 18;
+    }
+  }
+
+  function scrollTextareaToLine(area, line) {
+    if (!area) return;
+    var lineHeight = textareaLineHeight(area);
+    var paddingTop = 0;
+    try {
+      paddingTop = parseFloat(getComputedStyle(area).paddingTop) || 0;
+    } catch (_unavailable) {
+      paddingTop = 0;
+    }
+    var target = Math.max(1, Math.floor(Number(line) || 1));
+    var top = paddingTop + (target - 1) * lineHeight;
+    area.scrollTop = Math.max(0, top - Math.max(0, (area.clientHeight - lineHeight) / 2));
+  }
+
+  function selectTextareaText(area, rawText, start, end, focus) {
+    if (!area) return;
+    var from = Math.max(0, textareaOffsetOf(rawText, start));
+    var to = Math.max(from, textareaOffsetOf(rawText, end));
+    try {
+      if (focus === true && typeof area.focus === "function") area.focus();
+      if (typeof area.setSelectionRange === "function") area.setSelectionRange(from, to);
+    } catch (_unavailable) {
+      /* selection is a progressive enhancement */
+    }
+  }
+
+  function parseLineNumberInput(value) {
+    var raw = typeof value === "string" ? value.trim() : "";
+    if (!/^\d+$/.test(raw)) return null;
+    var parsed = parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  function finderPatternError(query, useRegex) {
+    if (query === "" || useRegex !== true) return null;
+    try {
+      new RegExp(query, "g");
+      return null;
+    } catch (error) {
+      return Api.errorMessage(error);
+    }
+  }
+
+  function escapeRegexLiteral(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function finderReplaceAll(text, query, replacement, matchCase, useRegex) {
+    if (query === "") return text;
+    if (useRegex === true) {
+      try {
+        return text.replace(new RegExp(query, "g" + (matchCase === true ? "" : "i")), replacement);
+      } catch (_invalid) {
+        return text;
+      }
+    }
+    if (matchCase === true) return text.split(query).join(replacement);
+    return text.replace(new RegExp(escapeRegexLiteral(query), "gi"), function () { return replacement; });
+  }
+
+  function createTextMatchScanner(text, query, options) {
+    var opts = options || {};
+    var subject = typeof text === "string" ? text : "";
+    var rawQuery = typeof query === "string" ? query : "";
+    var literal = opts.useRegex !== true;
+    var matchCase = opts.matchCase === true;
+    var offsets = [];
+    var lengths = literal ? null : [];
+    var literalLength = 0;
+    var haystack = null;
+    var needle = "";
+    var regex = null;
+    var cursor = 0;
+    var complete = rawQuery === "" || subject === "";
+    if (!complete && literal) {
+      haystack = matchCase ? subject : subject.toLowerCase();
+      needle = matchCase ? rawQuery : rawQuery.toLowerCase();
+      literalLength = needle.length;
+      complete = literalLength === 0;
+    } else if (!complete) {
+      try {
+        regex = new RegExp(rawQuery, "g" + (matchCase ? "" : "i"));
+      } catch (_invalid) {
+        complete = true;
+      }
+    }
+    var scanner = {
+      get length() {
+        return offsets.length;
+      },
+      get complete() {
+        return complete;
+      },
+      get(index) {
+        var at = Math.floor(Number(index));
+        if (!Number.isFinite(at) || at < 0 || at >= offsets.length) return undefined;
+        return { at: offsets[at], len: literal ? literalLength : lengths[at] };
+      },
+      scanChunk(maxChars) {
+        if (complete) return true;
+        var limit = Number.isFinite(maxChars) && maxChars > 0 ? maxChars : Infinity;
+        if (literal) {
+          var chunkEnd = limit === Infinity ? subject.length : Math.min(subject.length, cursor + limit);
+          while (cursor < chunkEnd) {
+            var at = haystack.indexOf(needle, cursor);
+            if (at === -1) {
+              complete = true;
+              break;
+            }
+            offsets.push(at);
+            cursor = at + literalLength;
+          }
+          if (cursor >= subject.length) complete = true;
+          return complete;
+        }
+        var regexEnd = limit === Infinity ? subject.length : Math.min(subject.length, cursor + limit);
+        while (cursor < regexEnd) {
+          regex.lastIndex = cursor;
+          var match = regex.exec(subject);
+          if (match === null) {
+            complete = true;
+            break;
+          }
+          if (match[0].length === 0) {
+            cursor = match.index + 1;
+            continue;
+          }
+          offsets.push(match.index);
+          lengths.push(match[0].length);
+          cursor = regex.lastIndex;
+        }
+        if (cursor >= subject.length) complete = true;
+        return complete;
+      },
+      finish() {
+        var guard = 0;
+        while (!complete && guard < 100000) {
+          scanner.scanChunk(Infinity);
+          guard += 1;
+        }
+        return scanner;
+      },
+    };
+    return scanner;
+  }
+
+  function finderMatches(text, query, matchCase, useRegex) {
+    var scanner = createTextMatchScanner(text, query, { matchCase: matchCase, useRegex: useRegex });
+    scanner.finish();
+    var out = [];
+    for (var index = 0; index < scanner.length; index += 1) out.push(scanner.get(index));
+    return out;
+  }
+
+  function buildFindLineRanges(lines, starts, matches, activeIndex) {
+    var rangesByLine = new Map();
+    for (var index = 0; index < matches.length; index += 1) {
+      var match = matches[index];
+      if (!match) continue;
+      var startLine = lineIndexForOffset(starts, match.at);
+      var endLine = lineIndexForOffset(starts, Math.max(match.at, match.at + match.len - 1));
+      if (startLine >= lines.length) continue;
+      if (endLine >= lines.length) endLine = lines.length - 1;
+      for (var line = startLine; line <= endLine; line += 1) {
+        var lineStart = starts[line];
+        var lineLength = lines[line] === undefined ? 0 : lines[line].length;
+        var colStart = Math.max(0, Math.min(lineLength, match.at - lineStart));
+        var colEnd = Math.max(colStart, Math.min(lineLength, match.at + match.len - lineStart));
+        if (colEnd <= colStart) continue;
+        var list = rangesByLine.get(line);
+        if (list === undefined) {
+          list = [];
+          rangesByLine.set(line, list);
+        }
+        list.push({ start: colStart, end: colEnd, active: index === activeIndex });
+      }
+    }
+    return rangesByLine;
+  }
+
+  function renderHighlightedLine(text, ranges) {
+    var value = typeof text === "string" ? text : "";
+    if (!Array.isArray(ranges) || ranges.length === 0) return value;
+    var parts = [];
+    var cursor = 0;
+    for (var index = 0; index < ranges.length; index += 1) {
+      var range = ranges[index];
+      var from = Math.max(cursor, Math.min(value.length, range.start));
+      var to = Math.max(from, Math.min(value.length, range.end));
+      if (to <= from) continue;
+      if (from > cursor) parts.push(value.slice(cursor, from));
+      parts.push(
+        h(
+          "mark",
+          {
+            key: "hit-" + String(index) + "-" + String(from),
+            className: range.active === true ? "wsr-findHit wsr-findHitActive" : "wsr-findHit",
+          },
+          value.slice(from, to),
+        ),
+      );
+      cursor = to;
+    }
+    if (cursor < value.length) parts.push(value.slice(cursor));
+    return parts.length === 0 ? value : parts;
+  }
+
+  function markdownTextNodes(root) {
+    var nodes = [];
+    if (!root) return nodes;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    for (var node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.nodeValue === "") continue;
+      var parent = node.parentElement;
+      if (parent && parent.closest("script,style,mark[data-wsr-find]")) continue;
+      nodes.push(node);
+    }
+    return nodes;
+  }
+
+  function clearMarkdownFind(root) {
+    if (root) {
+      var marks = root.querySelectorAll("mark[data-wsr-find]");
+      for (var index = 0; index < marks.length; index += 1) {
+        var mark = marks[index];
+        var parent = mark.parentNode;
+        if (!parent) continue;
+        parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+        parent.normalize();
+      }
+    }
+    try {
+      if (typeof CSS !== "undefined" && CSS && CSS.highlights) {
+        CSS.highlights.delete("wsr-md-find");
+        CSS.highlights.delete("wsr-md-find-active");
+      }
+    } catch (_unavailable) {
+      /* highlight registry unavailable */
+    }
+  }
+
+  function scrollMarkdownToPhysicalLine(root, line) {
+    if (!root) return false;
+    var nodes = root.querySelectorAll("[data-src-line]");
+    var target = Math.max(1, Math.floor(Number(line) || 1));
+    var before = null;
+    var beforeLine = -Infinity;
+    var after = null;
+    var afterLine = Infinity;
+    for (var index = 0; index < nodes.length; index += 1) {
+      var at = parseInt(nodes[index].getAttribute("data-src-line"), 10);
+      if (!Number.isFinite(at)) continue;
+      if (at <= target && at > beforeLine) {
+        before = nodes[index];
+        beforeLine = at;
+      }
+      if (at >= target && at < afterLine) {
+        after = nodes[index];
+        afterLine = at;
+      }
+    }
+    var block = before || after;
+    if (!block) return false;
+    try {
+      block.scrollIntoView({ block: "center", inline: "nearest" });
+      return true;
+    } catch (_unavailable) {
+      return false;
+    }
+  }
+
+  function scrollJsonlToPhysicalLine(root, line) {
+    if (!root) return false;
+    var total = parseInt(root.getAttribute("data-line-count") || "", 10);
+    var target = Math.max(1, Math.floor(Number(line) || 1));
+    if (Number.isFinite(total) && total > 0) target = Math.min(target, total);
+    if (root.getAttribute("data-virtual") === "true") {
+      var viewport = root.clientHeight || 0;
+      var center = Math.max(0, (viewport - JSONL_ROW_HEIGHT) / 2);
+      root.scrollTop = Math.max(0, (target - 1) * JSONL_ROW_HEIGHT - center);
+      return true;
+    }
+    var row = root.querySelector('[data-jsonl-line="' + String(target) + '"]');
+    if (row && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ block: "center", inline: "nearest" });
+      return true;
+    }
+    return false;
+  }
+
+  function findInMarkdownDom(root, query, matchCase, useRegex, patternError) {
+    clearMarkdownFind(root);
+    if (!root || query === "" || patternError !== null) return { matches: [], api: false };
+    var nodes = markdownTextNodes(root);
+    var supportsApi = false;
+    try {
+      supportsApi = typeof CSS !== "undefined" && CSS && CSS.highlights && typeof Highlight === "function";
+    } catch (_unavailable) {
+      supportsApi = false;
+    }
+    if (supportsApi) {
+      var matches = [];
+      var all = new Highlight();
+      for (var n = 0; n < nodes.length; n += 1) {
+        var node = nodes[n];
+        var value = node.nodeValue || "";
+        var scanner = createTextMatchScanner(value, query, { matchCase: matchCase, useRegex: useRegex });
+        scanner.finish();
+        for (var m = 0; m < scanner.length; m += 1) {
+          var hit = scanner.get(m);
+          var range = document.createRange();
+          range.setStart(node, hit.at);
+          range.setEnd(node, hit.at + hit.len);
+          all.add(range);
+          matches.push({ node: node, at: hit.at, len: hit.len });
+        }
+      }
+      if (matches.length > 0) CSS.highlights.set("wsr-md-find", all);
+      return { matches: matches, api: true };
+    }
+    var marks = [];
+    for (var t = 0; t < nodes.length; t += 1) {
+      var textNode = nodes[t];
+      var text = textNode.nodeValue || "";
+      var found = finderMatches(text, query, matchCase, useRegex);
+      if (found.length === 0) continue;
+      var frag = document.createDocumentFragment();
+      var from = 0;
+      for (var f = 0; f < found.length; f += 1) {
+        var item = found[f];
+        if (item.at > from) frag.appendChild(document.createTextNode(text.slice(from, item.at)));
+        var mark = document.createElement("mark");
+        mark.setAttribute("data-wsr-find", String(marks.length));
+        mark.className = "wsr-mdHit";
+        mark.textContent = text.slice(item.at, item.at + item.len);
+        frag.appendChild(mark);
+        marks.push(mark);
+        from = item.at + item.len;
+      }
+      if (from < text.length) frag.appendChild(document.createTextNode(text.slice(from)));
+      if (textNode.parentNode) textNode.parentNode.replaceChild(frag, textNode);
+    }
+    return { matches: marks.map(function (mark) { return { mark: mark }; }), api: false };
+  }
+
+  function activateMarkdownMatch(matches, index) {
+    if (!Array.isArray(matches) || matches.length === 0) {
+      try {
+        if (typeof CSS !== "undefined" && CSS && CSS.highlights) CSS.highlights.delete("wsr-md-find-active");
+      } catch (_unavailable) {
+        /* ignore */
+      }
+      return;
+    }
+    var match = matches[index];
+    if (!match) return;
+    if (match.api !== true) {
+      for (var indexMark = 0; indexMark < matches.length; indexMark += 1) {
+        var mark = matches[indexMark].mark;
+        if (!mark) continue;
+        if (indexMark === index) mark.classList.add("wsr-mdHitActive");
+        else mark.classList.remove("wsr-mdHitActive");
+      }
+      if (match.mark && typeof match.mark.scrollIntoView === "function") {
+        match.mark.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      return;
+    }
+    try {
+      if (typeof CSS === "undefined" || !CSS || !CSS.highlights || typeof Highlight !== "function") return;
+      var range = document.createRange();
+      range.setStart(match.node, match.at);
+      range.setEnd(match.node, match.at + match.len);
+      var active = new Highlight();
+      active.add(range);
+      CSS.highlights.set("wsr-md-find-active", active);
+      if (match.node.parentElement && typeof match.node.parentElement.scrollIntoView === "function") {
+        match.node.parentElement.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    } catch (_unavailable) {
+      /* range detached by a render */
+    }
+  }
+
+
+  var terminalRuntimePromise = null;
+
+  function loadTerminalRuntime() {
+    if (window.__wsrTerminalRuntime) return Promise.resolve(window.__wsrTerminalRuntime);
+    if (terminalRuntimePromise !== null) return terminalRuntimePromise;
+    function loadChunkScript(src) {
+      return new Promise(function (resolve, reject) {
+        var existing = document.querySelector('script[data-wsr-chunk="' + src + '"]');
+        if (existing && existing.getAttribute("data-loaded") === "true") {
+          resolve();
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = src;
+        script.async = true;
+        script.setAttribute("data-wsr-chunk", src);
+        script.addEventListener("load", function () {
+          script.setAttribute("data-loaded", "true");
+          resolve();
+        }, { once: true });
+        script.addEventListener("error", function () {
+          script.remove();
+          reject(new Error("terminal chunk failed: " + src));
+        }, { once: true });
+        document.head.appendChild(script);
+      });
+    }
+    function ensureTerminalCss() {
+      if (document.querySelector('link[data-wsr-chunk="xterm.css"]')) return;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = typeof Api.assetUrl === "function" ? Api.assetUrl("/workspace-region/bundle/xterm.css") : "/workspace-region/bundle/xterm.css";
+      link.setAttribute("data-wsr-chunk", "xterm.css");
+      document.head.appendChild(link);
+    }
+    ensureTerminalCss();
+    function bundleUrl(path) {
+      return typeof Api.assetUrl === "function" ? Api.assetUrl(path) : path;
+    }
+    terminalRuntimePromise = loadChunkScript(bundleUrl("/workspace-region/bundle/xterm.js"))
+      .then(function () { return loadChunkScript(bundleUrl("/workspace-region/bundle/addon-fit.js")); })
+      .then(function () {
+        var terminalValue = typeof window.Terminal === "function" ? window.Terminal : window.Terminal && window.Terminal.Terminal;
+        var fitValue = typeof window.FitAddon === "function" ? window.FitAddon : window.FitAddon && window.FitAddon.FitAddon;
+        if (typeof terminalValue !== "function" || typeof fitValue !== "function") {
+          throw new Error("terminal runtime unavailable");
+        }
+        var runtime = { Terminal: terminalValue, FitAddon: fitValue };
+        window.__wsrTerminalRuntime = runtime;
+        return runtime;
+      })
+      .catch(function (error) {
+        terminalRuntimePromise = null;
+        throw error;
+      });
+    return terminalRuntimePromise;
+  }
+
+  function terminalCssVar(node, name, fallback) {
+    try {
+      if (node && typeof getComputedStyle === "function") {
+        var value = getComputedStyle(node).getPropertyValue(name);
+        if (typeof value === "string" && value.trim() !== "") return value.trim();
+      }
+    } catch (_unavailable) {
+      /* fall through */
+    }
+    return fallback;
+  }
+
+  function terminalThemeOf(node) {
+    var background = terminalCssVar(node, "--panel", "#ffffff");
+    var foreground = terminalCssVar(node, "--text", "#1b2430");
+    return {
+      background: background,
+      foreground: foreground,
+      cursor: foreground,
+      cursorAccent: background,
+      selectionBackground: terminalCssVar(node, "--accent-soft", "rgba(37,99,235,0.2)"),
+    };
+  }
+
+  function terminalFontStack(node) {
+    var mono = terminalCssVar(node, "--font-mono", "");
+    return (mono === "" ? "" : mono + ", ") + "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  }
+
+  function terminalFit(term, fit, state, key) {
+    try {
+      if (!state || state.phase !== "connected" || state.writable !== true) return;
+      var dimensions = fit.proposeDimensions();
+      if (!dimensions) return;
+      var environment = state.environment || {};
+      var cols = Math.min(dimensions.cols, environment.maxCols || dimensions.cols);
+      var rows = Math.min(dimensions.rows, environment.maxRows || dimensions.rows);
+      if (cols < 2 || rows < 1) return;
+      if (term.cols !== cols || term.rows !== rows) {
+        term.resize(cols, rows);
+        postToShell("wsr:term-resize", { key: key, cols: cols, rows: rows });
+      }
+    } catch (_unavailable) {
+      /* a detached emulator simply stops fitting */
+    }
+  }
+
+  function terminalStatusText(t, state) {
+    if (state === null || state === undefined) return t("terminal.status.loading");
+    if (state.issue === "missingTerminal") return t("terminal.missing");
+    if (state.phase === "idle" || state.phase === "loading") return t("terminal.status.loading");
+    if (state.phase === "creating") return t("terminal.status.creating");
+    if (state.phase === "connecting") return t("terminal.status.connecting");
+    if (state.phase === "disconnected") return t("terminal.status.disconnected");
+    if (state.phase === "closed") return t("terminal.status.closed");
+    var info = state.info;
+    if (info && info.state === "exited") {
+      return tf(t, "terminal.status.exited", { code: String(info.exitCode === null || info.exitCode === undefined ? "—" : info.exitCode) });
+    }
+    if (info && info.state === "failed") return t("terminal.status.failed");
+    if (state.phase === "failed") {
+      return state.error ? tf(t, "terminal.failedDetail", { message: state.error }) : t("terminal.status.failed");
+    }
+    if (state.phase === "connected" && info && info.state === "running" && state.writable !== true) {
+      return t("terminal.status.readonly");
+    }
+    return "";
+  }
+
+  function cacheKeyFor(workspaceId, row) {
+    if (row.external === true) return "token:" + String(row.token || "");
+    return "ws:" + String(workspaceId) + "\u0000" + String(row.path);
+  }
+
+  function cacheGet(key) {
+    var hit = textCache.get(key);
+    if (hit === undefined) return undefined;
+    textCache.delete(key);
+    textCache.set(key, hit);
+    return hit;
+  }
+
+  function cacheSet(key, value) {
+    textCache.delete(key);
+    textCache.set(key, value);
+    while (textCache.size > TEXT_CACHE_MAX) {
+      var oldest = textCache.keys().next();
+      if (oldest.done) break;
+      textCache.delete(oldest.value);
+    }
+  }
+
+  function cacheDelete(key) {
+    textCache.delete(key);
+  }
+
+  function cacheClear() {
+    textCache.clear();
+  }
+
+  /** Physical lines (CRLF / CR / LF), trailing terminator does not add a line. */
+  function physicalLines(text, authoritative) {
+    var source = typeof text === "string" ? text : "";
+    var target = typeof authoritative === "number" && Number.isFinite(authoritative) && authoritative >= 0
+      ? Math.floor(authoritative)
+      : undefined;
+    if (source === "") {
+      if (target === undefined || target === 0) return [];
+      var empty = [];
+      for (var index = 0; index < target; index += 1) empty.push("");
+      return empty;
+    }
+    var lines = source.split(/\r\n|\r|\n/);
+    if (lines.length > 0 && (source.endsWith("\n") || source.endsWith("\r"))) lines.pop();
+    if (target !== undefined) {
+      while (lines.length < target) lines.push("");
+    }
+    return lines;
+  }
+
+  function utf8ByteMap(text) {
+    var map = new Map();
+    var encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+    var bytes = 0;
+    var index = 0;
+    map.set(0, 0);
+    for (var char of text) {
+      bytes += encoder === null ? char.length : encoder.encode(char).length;
+      index += char.length;
+      map.set(bytes, index);
+    }
+    return map;
+  }
+
+  function highlightSegments(text, ranges) {
+    var value = typeof text === "string" ? text : "";
+    if (value === "" || !Array.isArray(ranges) || ranges.length === 0) return [value];
+    var byteMap = utf8ByteMap(value);
+    var parts = [];
+    var cursor = 0;
+    var mark = 0;
+    for (var index = 0; index < ranges.length; index += 1) {
+      var range = ranges[index];
+      if (!Array.isArray(range) || range.length < 2) continue;
+      var start = byteMap.has(range[0]) ? byteMap.get(range[0]) : range[0];
+      var end = byteMap.has(range[1]) ? byteMap.get(range[1]) : range[1];
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      var from = Math.max(cursor, Math.max(0, Math.min(value.length, start)));
+      var to = Math.max(from, Math.max(0, Math.min(value.length, end)));
+      if (to <= from) continue;
+      if (from > cursor) parts.push(value.slice(cursor, from));
+      parts.push(h("mark", { key: "hit-" + String(mark), className: "wsr-hitMark" }, value.slice(from, to)));
+      mark += 1;
+      cursor = to;
+    }
+    if (cursor < value.length) parts.push(value.slice(cursor));
+    return parts.length === 0 ? [value] : parts;
+  }
+
+  function sortEntries(entries, sort) {
+    var key = sort && sort.key === "type" ? "type" : "name";
+    var dirsFirst = !sort || sort.dirsFirst !== false;
+    var copy = entries.slice();
+    copy.sort(function (left, right) {
+      if (dirsFirst && left.type !== right.type) return left.type === "directory" ? -1 : 1;
+      if (key === "type" && left.type !== right.type) return left.type < right.type ? -1 : 1;
+      var cmp = String(left.name).localeCompare(String(right.name));
+      if (cmp !== 0) return cmp;
+      return left.path < right.path ? -1 : left.path > right.path ? 1 : 0;
+    });
+    return copy;
+  }
+
+  function fitRatioList(raw, count) {
+    if (!Array.isArray(raw) || raw.length === 0) {
+      var even = [];
+      for (var index = 0; index < Math.max(1, count); index += 1) even.push(1 / Math.max(1, count));
+      return even;
+    }
+    var clean = raw.slice(0, count).map(function (value) {
+      return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+    });
+    if (clean.length < count) {
+      var sum = clean.reduce(function (a, b) { return a + b; }, 0);
+      var fill = sum > 0 ? sum / clean.length : 1;
+      while (clean.length < count) clean.push(fill);
+    }
+    var total = clean.reduce(function (a, b) { return a + b; }, 0);
+    if (!(total > 0)) {
+      var equal = [];
+      for (var at = 0; at < count; at += 1) equal.push(1 / count);
+      return equal;
+    }
+    return clean.map(function (value) { return value / total; });
+  }
+
+  function dragPaneRatios(ratios, index, raw, spanPx) {
+    var sizes = ratios.slice();
+    var count = sizes.length;
+    if (index < 1 || index >= count) return sizes;
+    var minPx = Math.min(96, spanPx / (count * 2));
+    var floor = minPx / Math.max(1, spanPx);
+    var leftOfPair = 0;
+    for (var at = 0; at < index - 1; at += 1) leftOfPair += sizes[at];
+    var pairTotal = sizes[index - 1] + sizes[index];
+    var lower = leftOfPair + Math.min(floor, pairTotal / 2);
+    var upper = leftOfPair + pairTotal - Math.min(floor, pairTotal / 2);
+    var pointer = Number.isFinite(raw) ? raw : lower;
+    var divider = Math.min(upper, Math.max(lower, pointer));
+    var nextLeft = divider - leftOfPair;
+    var nextRight = pairTotal - nextLeft;
+    var out = sizes.slice();
+    out[index - 1] = nextLeft;
+    out[index] = nextRight;
+    var sum = out.reduce(function (a, b) { return a + b; }, 0);
+    return sum > 0 ? out.map(function (value) { return value / sum; }) : sizes;
+  }
+
+  function copiedText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
+      }
+    } catch (_unavailable) {
+      /* fall through to legacy path */
+    }
+    try {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return Promise.resolve(ok === true);
+    } catch (_failed) {
+      return Promise.resolve(false);
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Dialogs + settings                                                    *
+   * ------------------------------------------------------------------ */
+
+  function Dialog(props) {
+    var t = props.t;
+    var tone = props.tone === "danger" ? "danger" : "";
+    useEffect(function () {
+      function onKey(event) {
+        if (event.key === "Escape" && typeof props.onCancel === "function") {
+          event.preventDefault();
+          props.onCancel();
+        }
+      }
+      window.addEventListener("keydown", onKey);
+      return function () { window.removeEventListener("keydown", onKey); };
+    }, [props.onCancel]);
+    return h(
+      "div",
+      {
+        className: "wsr-overlay",
+        role: "presentation",
+        onMouseDown: function (event) {
+          if (event.target === event.currentTarget && typeof props.onCancel === "function" && props.busy !== true) {
+            props.onCancel();
+          }
+        },
+      },
+      h(
+        "div",
+        { className: "wsr-dialog" + (tone === "danger" ? " wsr-dialogDanger" : ""), role: "dialog", "aria-modal": "true", "aria-label": props.title || "dialog" },
+        h("div", { className: "wsr-dialogTitle" }, props.title || ""),
+        props.message ? h("div", { className: "wsr-dialogMessage" }, props.message) : null,
+        props.children || null,
+        h(
+          "div",
+          { className: "wsr-dialogActions" },
+          (props.actions || []).map(function (action, index) {
+            var variant = action.tone === "primary" ? "primary" : action.tone === "danger" ? "danger" : "ghost";
+            return h(
+              Button,
+              {
+                key: action.label + "-" + String(index),
+                variant: variant,
+                size: "sm",
+                disabled: props.busy === true || action.disabled === true,
+                onClick: action.onClick,
+              },
+              action.label,
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  function ContextMenu(props) {
+    var open = props.open === true;
+    var items = Array.isArray(props.items) ? props.items : [];
+    var onCloseRef = useRef(props.onClose);
+    onCloseRef.current = props.onClose;
+    useEffect(function () {
+      if (!open) return undefined;
+      function onDown(event) {
+        var target = event.target;
+        if (target && typeof target.closest === "function" && target.closest(".wsr-menu") !== null) return;
+        if (typeof onCloseRef.current === "function") onCloseRef.current();
+      }
+      function onKey(event) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          if (typeof onCloseRef.current === "function") onCloseRef.current();
+        }
+      }
+      window.addEventListener("mousedown", onDown, true);
+      window.addEventListener("keydown", onKey, true);
+      return function () {
+        window.removeEventListener("mousedown", onDown, true);
+        window.removeEventListener("keydown", onKey, true);
+      };
+    }, [open]);
+    if (!open) return null;
+    var viewportWidth = typeof window.innerWidth === "number" ? window.innerWidth : 800;
+    var viewportHeight = typeof window.innerHeight === "number" ? window.innerHeight : 600;
+    var width = 210;
+    var estimatedHeight = items.length * 28 + 12;
+    var left = Math.max(4, Math.min(typeof props.x === "number" ? props.x : 4, viewportWidth - width - 4));
+    var top = Math.max(4, Math.min(typeof props.y === "number" ? props.y : 4, viewportHeight - Math.min(viewportHeight - 8, estimatedHeight) - 4));
+    var firstActionable = -1;
+    for (var seed = 0; seed < items.length; seed += 1) {
+      var candidate = items[seed];
+      if (candidate && candidate.separator !== true && candidate.header !== true && candidate.disabled !== true) {
+        firstActionable = seed;
+        break;
+      }
+    }
+    function onMenuKeyDown(event) {
+      var buttons = Array.from(event.currentTarget.querySelectorAll("button:not(:disabled)"));
+      if (buttons.length === 0) return;
+      var active = buttons.indexOf(document.activeElement);
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        buttons[(active + 1 + buttons.length) % buttons.length].focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        buttons[(active - 1 + buttons.length) % buttons.length].focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        buttons[0].focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        buttons[buttons.length - 1].focus();
+      }
+    }
+    return h(
+      "div",
+      {
+        className: "wsr-menu",
+        role: "menu",
+        style: { left: String(left) + "px", top: String(top) + "px", width: String(width) + "px" },
+        onContextMenu: function (event) { event.preventDefault(); },
+        onKeyDown: onMenuKeyDown,
+      },
+      items.map(function (item, index) {
+        if (!item) return null;
+        if (item.separator === true) return h("div", { key: "sep-" + String(index), className: "wsr-menuSep", role: "separator" });
+        if (item.header === true) return h("div", { key: "header-" + String(index), className: "wsr-menuHeader", role: "presentation" }, item.label);
+        return h(
+          "button",
+          {
+            key: item.id || "item-" + String(index),
+            type: "button",
+            role: item.checked === undefined ? "menuitem" : "menuitemradio",
+            "aria-checked": item.checked === undefined ? undefined : item.checked === true ? "true" : "false",
+            className: "wsr-menuRow" + (item.danger === true ? " wsr-menuDanger" : "") + (item.checked === true ? " wsr-menuChecked" : ""),
+            disabled: item.disabled === true,
+            autoFocus: index === firstActionable,
+            onClick: function () { if (typeof props.onSelect === "function") props.onSelect(item.id); },
+          },
+          item.label,
+          item.checked === true ? h("span", { className: "wsr-menuCheck", "aria-hidden": "true" }, "✓") : null,
+        );
+      }),
+    );
+  }
+
+  function FindBar(props) {
+    var t = props.t;
+    var inputRef = useRef(null);
+    var focusTick = typeof props.focusTick === "number" ? props.focusTick : 0;
+    var lastFocusRef = useRef(0);
+    useEffect(function () {
+      if (focusTick <= 0 || focusTick === lastFocusRef.current) return;
+      lastFocusRef.current = focusTick;
+      var input = inputRef.current;
+      if (input) {
+        input.focus();
+        if (typeof input.select === "function") input.select();
+      }
+    }, [focusTick]);
+    var hasError = typeof props.error === "string" && props.error !== "";
+    var count = typeof props.count === "number" ? props.count : 0;
+    var index = typeof props.index === "number" ? props.index : -1;
+    var replaceOpen = props.replaceOpen === true;
+    var canApplyReplace = props.canApplyReplace === true;
+    return h(
+      "div",
+      { className: "wsr-findBar", "data-wsr-find": "true" },
+      h(
+        "div",
+        { className: "wsr-findRow" },
+        props.canReplace === true
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-iconBtn",
+                "aria-label": t("file.find.replaceToggle"),
+                title: t("file.find.replaceToggle"),
+                "aria-pressed": replaceOpen ? "true" : "false",
+                "aria-expanded": replaceOpen ? "true" : "false",
+                onClick: props.onToggleReplace,
+              },
+              replaceOpen ? "▾" : "▸",
+            )
+          : null,
+        h("input", {
+          ref: inputRef,
+          className: "wsr-findInput",
+          type: "search",
+          autoFocus: true,
+          value: typeof props.value === "string" ? props.value : "",
+          placeholder: t("file.find.placeholder"),
+          "aria-label": t("file.find.placeholder"),
+          "data-error": hasError ? "true" : undefined,
+          onChange: function (event) { if (typeof props.onChange === "function") props.onChange(event.target.value); },
+          onKeyDown: function (event) {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              if (event.shiftKey) props.onPrev();
+              else props.onNext();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              props.onClose();
+            }
+          },
+        }),
+        props.onToggleMatchCase
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-findOpt",
+                "data-pressed": props.matchCase === true ? "true" : undefined,
+                "aria-pressed": props.matchCase === true ? "true" : "false",
+                "aria-label": t("file.find.matchCase"),
+                title: t("file.find.matchCase"),
+                onClick: props.onToggleMatchCase,
+              },
+              "Aa",
+            )
+          : null,
+        props.onToggleRegex
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-findOpt",
+                "data-pressed": props.useRegex === true ? "true" : undefined,
+                "aria-pressed": props.useRegex === true ? "true" : "false",
+                "aria-label": t("file.find.regex"),
+                title: t("file.find.regex"),
+                onClick: props.onToggleRegex,
+              },
+              ".*",
+            )
+          : null,
+        hasError
+          ? h("span", { className: "wsr-findErr", title: props.error }, t("file.find.regexError"))
+          : props.value !== ""
+            ? h("span", { className: "wsr-findCount" }, count === 0 || index < 0 ? "0/0" : String(index + 1) + "/" + String(count))
+            : null,
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.find.prev"),
+            title: t("file.find.prev"),
+            disabled: count === 0,
+            onClick: props.onPrev,
+          },
+          h(Icon, { name: "chevronUp", size: 12 }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.find.next"),
+            title: t("file.find.next"),
+            disabled: count === 0,
+            onClick: props.onNext,
+          },
+          h(Icon, { name: "chevronDown", size: 12 }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.find.close"),
+            title: t("file.find.close"),
+            onClick: props.onClose,
+          },
+          h(Icon, { name: "close", size: 12 }),
+        ),
+      ),
+      props.canReplace === true && replaceOpen
+        ? h(
+            "div",
+            { className: "wsr-findRow" },
+            h("input", {
+              className: "wsr-findInput wsr-replaceInput",
+              type: "text",
+              value: typeof props.replaceValue === "string" ? props.replaceValue : "",
+              placeholder: t("file.find.replacePlaceholder"),
+              "aria-label": t("file.find.replacePlaceholder"),
+              onChange: function (event) { if (typeof props.onReplaceChange === "function") props.onReplaceChange(event.target.value); },
+              onKeyDown: function (event) {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (props.onReplaceOne) props.onReplaceOne();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  props.onClose();
+                }
+              },
+            }),
+            h(
+              Button,
+              {
+                variant: "subtle",
+                size: "sm",
+                disabled: canApplyReplace !== true,
+                onClick: props.onReplaceOne,
+              },
+              t("file.find.replaceOne"),
+            ),
+            h(
+              Button,
+              {
+                variant: "subtle",
+                size: "sm",
+                disabled: canApplyReplace !== true,
+                onClick: props.onReplaceAll,
+              },
+              t("file.find.replaceAll"),
+            ),
+          )
+        : null,
+    );
+  }
+
+  function GoToLineBar(props) {
+    var t = props.t;
+    var inputRef = useRef(null);
+    var focusTick = typeof props.focusTick === "number" ? props.focusTick : 0;
+    var lastFocusRef = useRef(0);
+    useEffect(function () {
+      if (focusTick <= 0 || focusTick === lastFocusRef.current) return;
+      lastFocusRef.current = focusTick;
+      var input = inputRef.current;
+      if (input) {
+        input.focus();
+        if (typeof input.select === "function") input.select();
+      }
+    }, [focusTick]);
+    var lineCount = typeof props.lineCount === "number" && props.lineCount > 0 ? Math.floor(props.lineCount) : 1;
+    var hasError = typeof props.error === "string" && props.error !== "";
+    function submit() {
+      if (typeof props.onSubmit === "function") props.onSubmit();
+    }
+    return h(
+      "div",
+      { className: "wsr-findBar wsr-goToLineBar", "data-wsr-go-to-line": "true" },
+      h(
+        "div",
+        { className: "wsr-findRow" },
+        h("span", { className: "wsr-goToLineLabel", "aria-hidden": "true" }, "#"),
+        h("input", {
+          ref: inputRef,
+          className: "wsr-findInput wsr-goToLineInput",
+          type: "text",
+          inputMode: "numeric",
+          autoFocus: true,
+          value: typeof props.value === "string" ? props.value : "",
+          "data-error": hasError ? "true" : undefined,
+          placeholder: t("file.goToLine.placeholder"),
+          "aria-label": t("file.goToLine.inputLabel"),
+          onChange: function (event) { if (typeof props.onChange === "function") props.onChange(event.target.value); },
+          onKeyDown: function (event) {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              submit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (typeof props.onClose === "function") props.onClose();
+            }
+          },
+        }),
+        h("span", { className: "wsr-goToLineRange", "aria-hidden": "true" }, "1–" + String(lineCount)),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.goToLine.close"),
+            title: t("file.goToLine.close"),
+            onClick: props.onClose,
+          },
+          h(Icon, { name: "close", size: 12 }),
+        ),
+      ),
+      hasError
+        ? h(
+            "div",
+            { className: "wsr-findRow" },
+            h("span", { className: "wsr-findErr" }, tf(t, "file.goToLine.invalid", { max: String(lineCount) })),
+          )
+        : null,
+    );
+  }
+
+  function PromptDialog(props) {
+    var t = props.t;
+    var valuePair = useState(typeof props.initialValue === "string" ? props.initialValue : "");
+    var value = valuePair[0];
+    var setValue = valuePair[1];
+    function submit() {
+      var name = value.trim();
+      if (name === "") return;
+      if (typeof props.onSubmit === "function") props.onSubmit(name);
+    }
+    return h(
+      "div",
+      {
+        className: "wsr-overlay",
+        role: "presentation",
+        onMouseDown: function (event) {
+          if (event.target === event.currentTarget && typeof props.onCancel === "function") props.onCancel();
+        },
+      },
+      h(
+        "div",
+        { className: "wsr-dialog", role: "dialog", "aria-modal": "true", "aria-label": props.title || "" },
+        h("div", { className: "wsr-dialogTitle" }, props.title || ""),
+        h("input", {
+          className: "wsr-input",
+          autoFocus: true,
+          value: value,
+          placeholder: props.placeholder || "",
+          "aria-label": props.title || "",
+          onChange: function (event) { setValue(event.target.value); },
+          onKeyDown: function (event) {
+            if (event.isComposing === true) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              submit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              if (typeof props.onCancel === "function") props.onCancel();
+            }
+          },
+        }),
+        h(
+          "div",
+          { className: "wsr-dialogActions" },
+          h(
+            Button,
+            {
+              variant: "ghost",
+              size: "sm",
+              onClick: props.onCancel,
+            },
+            t("search.preset.cancel"),
+          ),
+          h(
+            Button,
+            {
+              variant: "primary",
+              size: "sm",
+              disabled: value.trim() === "",
+              onClick: submit,
+            },
+            t("search.preset.saveAction"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function SettingsSheet(props) {
+    var t = props.t;
+    var prefs = props.prefs;
+    var commitPrefs = props.commitPrefs;
+    function themeButton(value, label) {
+      return h(
+        Button,
+        {
+          variant: prefs.theme === value ? "primary" : "subtle",
+          size: "sm",
+          "data-theme-choice": value,
+          onClick: function () { commitPrefs({ theme: value }); },
+        },
+        label,
+      );
+    }
+    function toggleRow(labelKey, value, onChange) {
+      return h(
+        "div",
+        { className: "wsr-settingRow" },
+        h("span", { className: "wsr-settingLabel" }, t(labelKey)),
+        h(Switch, { checked: value === true, label: t(labelKey), onChange: onChange }),
+      );
+    }
+    return h(
+      "section",
+      { className: "wsr-settings", "aria-label": t("settings.title") },
+      h(
+        "div",
+        { className: "wsr-settingsHead" },
+        h("span", { className: "wsr-settingsTitle" }, h(Icon, { name: "settings", size: 14 }), t("settings.title")),
+        h(
+          Tooltip,
+          { label: t("settings.close") },
+          h(Button, { variant: "ghost", size: "sm", "aria-label": t("settings.close"), onClick: props.onClose }, h(Icon, { name: "close", size: 13 })),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-settingsBody" },
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.theme")),
+          h(
+            "div",
+            { className: "wsr-choiceRow" },
+            themeButton("system", t("settings.themeSystem")),
+            themeButton("light", t("settings.themeLight")),
+            themeButton("dark", t("settings.themeDark")),
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.language")),
+          h(
+            "div",
+            { className: "wsr-choiceRow" },
+            h(
+              Button,
+              {
+                variant: prefs.lang === "zh" ? "primary" : "subtle",
+                size: "sm",
+                "data-lang-choice": "zh",
+                onClick: function () { commitPrefs({ lang: "zh" }); },
+              },
+              t("settings.langZh"),
+            ),
+            h(
+              Button,
+              {
+                variant: prefs.lang === "en" ? "primary" : "subtle",
+                size: "sm",
+                "data-lang-choice": "en",
+                onClick: function () { commitPrefs({ lang: "en" }); },
+              },
+              t("settings.langEn"),
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          toggleRow("settings.wrapLines", prefs.wrapLines, function (next) { commitPrefs({ wrapLines: next }); }),
+          toggleRow("settings.autoSave", prefs.autoSave, function (next) { commitPrefs({ autoSave: next }); }),
+          toggleRow("settings.treeCompact", prefs.treeCompact, function (next) { commitPrefs({ treeCompact: next }); }),
+          toggleRow("settings.mdToc", prefs.mdToc === true, function (next) { commitPrefs({ mdToc: next }); }),
+        ),
+        h("div", { className: "wsr-settingNote" }, t("settings.about")),
+        h(
+          "div",
+          { className: "wsr-settingsFoot" },
+          h(
+            Button,
+            {
+              variant: "ghost",
+              size: "sm",
+              onClick: function () {
+                commitPrefs({
+                  theme: "system",
+                  lang: prefs.lang,
+                  wrapLines: true,
+                  autoSave: true,
+                  treeCompact: true,
+                  treeSort: { key: "name", dirsFirst: true },
+                  mdToc: false,
+                  search: State.DEFAULT_SEARCH_PREFS,
+                });
+              },
+            },
+            t("settings.reset"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /* ------------------------------------------------------------------ *
+   * File viewers                                                          *
+   * ------------------------------------------------------------------ */
+
+  function useFileText(client, workspaceId, sessionId, row, reloadTick) {
+    var key = cacheKeyFor(workspaceId, row);
+    var initial = cacheGet(key);
+    var statePair = useState(function () {
+      if (initial !== undefined) {
+        return { status: "ready", text: initial.text, lines: initial.lines, bytes: initial.bytes || 0, loadingMore: false, error: "" };
+      }
+      return { status: "loading", text: "", lines: 0, bytes: 0, loadingMore: false, error: "" };
+    });
+    var state = statePair[0];
+    var setState = statePair[1];
+
+    useEffect(function () {
+      var alive = true;
+      var controller = new AbortController();
+      var cacheKey = cacheKeyFor(workspaceId, row);
+      if (row.external !== true && (typeof sessionId !== "string" || sessionId === "")) {
+        setState({ status: "error", text: "", lines: 0, bytes: 0, loadingMore: false, error: "session-unknown" });
+        return function () { alive = false; };
+      }
+      if (row.external === true && (typeof row.token !== "string" || row.token === "")) {
+        setState({ status: "error", text: "", lines: 0, bytes: 0, loadingMore: false, error: "unknown-token" });
+        return function () { alive = false; };
+      }
+      var cached = cacheGet(cacheKey);
+      if (cached !== undefined) {
+        setState({ status: "ready", text: cached.text, lines: cached.lines, bytes: cached.bytes || 0, loadingMore: false, error: "" });
+        return function () { alive = false; };
+      }
+      setState({ status: "loading", text: "", lines: 0, bytes: 0, loadingMore: false, error: "" });
+      var fullText = "";
+      var totalLines = 0;
+      var pageCount = 0;
+      var lastBytes = 0;
+      (async function () {
+        try {
+          var offset = 1;
+          var limit = 2000;
+          for (;;) {
+            var payload;
+            if (row.external === true) {
+              payload = await client.resRead({ token: row.token, offset: offset, limit: limit }, controller.signal);
+            } else {
+              payload = await client.resRead(
+                { sessionId: sessionId, path: Api.wirePath(row.path), offset: offset, limit: limit },
+                controller.signal,
+              );
+            }
+            if (!alive) return;
+            var text = typeof payload.text === "string" ? payload.text : "";
+            var lines = typeof payload.lines === "number" ? payload.lines : 0;
+            if (pageCount > 0 && fullText !== "" && !fullText.endsWith("\n")) fullText += "\n";
+            fullText += text;
+            pageCount += 1;
+            totalLines += lines;
+            if (typeof payload.bytes === "number") lastBytes = payload.bytes;
+            var eof = payload.eof === true || lines === 0;
+            setState({
+              status: "ready",
+              text: fullText,
+              lines: totalLines,
+              bytes: lastBytes,
+              loadingMore: !eof,
+              error: "",
+            });
+            if (eof) break;
+            offset += Math.max(1, lines);
+          }
+          cacheSet(cacheKey, { text: fullText, lines: totalLines, bytes: lastBytes });
+          if (alive) {
+            setState({
+              status: "ready",
+              text: fullText,
+              lines: totalLines,
+              bytes: lastBytes,
+              loadingMore: false,
+              error: "",
+            });
+          }
+        } catch (error) {
+          if (!alive || controller.signal.aborted || (error && error.name === "AbortError")) return;
+          setState({
+            status: "error",
+            text: "",
+            lines: 0,
+            bytes: 0,
+            loadingMore: false,
+            error: Api.errorMessage(error),
+          });
+        }
+      })();
+      return function () {
+        alive = false;
+        controller.abort();
+      };
+    }, [client, workspaceId, sessionId, row.key, row.path, row.external, row.token, reloadTick, key]);
+
+    return state;
+  }
+
+  function ImageViewer(props) {
+    var client = props.client;
+    var sessionId = props.sessionId;
+    var row = props.row;
+    var t = props.t;
+    var seqPair = useState(0);
+    var seq = seqPair[0];
+    var setSeq = seqPair[1];
+    var failedPair = useState(false);
+    var failed = failedPair[0];
+    var setFailed = failedPair[1];
+    useEffect(function () {
+      setFailed(false);
+    }, [row.key, row.token, seq]);
+    var source = row.external === true
+      ? client.resRawUrl(row.token)
+      : client.rawUrl(sessionId, row.path);
+    if (seq > 0) source += "&_wsr=" + String(seq);
+    return h(
+      "div",
+      { className: "wsr-viewer" },
+      h(
+        "div",
+        { className: "wsr-viewerHead" },
+        h("span", { id: "fileTitle", className: "wsr-fileTitle", title: row.path }, row.name || Api.baseName(row.path)),
+        h("span", { id: "fileMeta", className: "wsr-fileMeta" }, row.external === true ? row.path : ""),
+        h(
+          "div",
+          { className: "wsr-viewerActions" },
+          h(
+            Tooltip,
+            { label: t("file.refresh") },
+            h(
+              Button,
+              { variant: "ghost", size: "sm", "aria-label": t("file.refresh"), onClick: function () { setSeq(function (value) { return value + 1; }); } },
+              h(Icon, { name: "refresh", size: 13 }),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-imageWrap", id: "preview" },
+        failed
+          ? h("div", { className: "wsr-empty" }, t("file.unsupportedImage"))
+          : h("img", { key: seq, className: "wsr-image", src: source, alt: row.name || row.path, onError: function () { setFailed(true); } }),
+      ),
+    );
+  }
+
+  function TextFileViewer(props) {
+    var client = props.client;
+    var workspaceId = props.workspaceId;
+    var sessionId = props.sessionId;
+    var row = props.row;
+    var prefs = props.prefs;
+    var t = props.t;
+    var draftStoreRef = props.draftStoreRef;
+    var saveHandlersRef = props.saveHandlersRef;
+    var saveDraftByKey = props.saveDraftByKey;
+    var reloadTick = props.reloadTick;
+    var onDirty = props.onDirty;
+    var setStatus = props.setStatus;
+    var paneIndex = typeof props.paneIndex === "number" ? props.paneIndex : 0;
+    var commitPrefs = typeof props.commitPrefs === "function" ? props.commitPrefs : function () {};
+
+    var cacheKey = cacheKeyFor(workspaceId, row);
+    var ext = extOf(row.path);
+    var isMarkdown = isMarkdownPath(row.path);
+    var isHtml = ext === "html" || ext === "htm";
+    var isJsonl = ext === "jsonl" || ext === "ndjson";
+
+    var localReloadPair = useState(0);
+    var localReload = localReloadPair[0];
+    var setLocalReload = localReloadPair[1];
+    var textState = useFileText(client, workspaceId, sessionId, row, reloadTick + localReload);
+
+    var mdRendererPair = useState(null);
+    var mdRenderer = mdRendererPair[0];
+    var setMdRenderer = mdRendererPair[1];
+    var mdFailedPair = useState(false);
+    var mdFailed = mdFailedPair[0];
+    var setMdFailed = mdFailedPair[1];
+    var mdModePair = useState(isMarkdown === true ? "preview" : "source");
+    var mdMode = mdModePair[0];
+    var setMdMode = mdModePair[1];
+    var htmlModePair = useState("preview");
+    var htmlMode = htmlModePair[0];
+    var setHtmlMode = htmlModePair[1];
+
+    useEffect(function () {
+      if (isMarkdown !== true) return undefined;
+      var alive = true;
+      loadMarkdownRenderer()
+        .then(function (renderer) {
+          if (alive) setMdRenderer(renderer);
+        })
+        .catch(function () {
+          if (!alive) return;
+          setMdFailed(true);
+          setMdMode("source");
+        });
+      return function () { alive = false; };
+    }, [isMarkdown]);
+
+    var initialSnapRef = useRef(null);
+    if (initialSnapRef.current === null) {
+      var stored = draftStoreRef.current.get(row.key);
+      initialSnapRef.current = stored || undefined;
+    }
+    var initialSnap = initialSnapRef.current;
+
+    var editingPair = useState(initialSnap !== undefined && initialSnap.editing === true);
+    var editing = editingPair[0];
+    var setEditing = editingPair[1];
+    var editorReadyPair = useState(initialSnap !== undefined && initialSnap.editing === true);
+    var editorReady = editorReadyPair[0];
+    var setEditorReady = editorReadyPair[1];
+    var draftPair = useState(initialSnap !== undefined && typeof initialSnap.draft === "string" ? initialSnap.draft : "");
+    var draft = draftPair[0];
+    var setDraft = draftPair[1];
+    var baselineTextPair = useState(initialSnap !== undefined && typeof initialSnap.baselineText === "string" ? initialSnap.baselineText : "");
+    var baselineText = baselineTextPair[0];
+    var setBaselineText = baselineTextPair[1];
+    var baselineMtimePair = useState(initialSnap !== undefined && typeof initialSnap.baselineMtime === "number" ? initialSnap.baselineMtime : undefined);
+    var baselineMtime = baselineMtimePair[0];
+    var setBaselineMtime = baselineMtimePair[1];
+    var savingPair = useState(false);
+    var saving = savingPair[0];
+    var setSaving = savingPair[1];
+    var saveErrorPair = useState("");
+    var saveError = saveErrorPair[0];
+    var setSaveError = saveErrorPair[1];
+    var conflictPair = useState(false);
+    var conflict = conflictPair[0];
+    var setConflict = conflictPair[1];
+    var savedAtPair = useState(0);
+    var savedAt = savedAtPair[0];
+    var setSavedAt = savedAtPair[1];
+
+    var findOpenPair = useState(false);
+    var findOpen = findOpenPair[0];
+    var setFindOpen = findOpenPair[1];
+    var findQueryPair = useState("");
+    var findQuery = findQueryPair[0];
+    var setFindQuery = findQueryPair[1];
+    var findIndexPair = useState(0);
+    var findIndex = findIndexPair[0];
+    var setFindIndex = findIndexPair[1];
+    var findMatchCasePair = useState(false);
+    var findMatchCase = findMatchCasePair[0];
+    var setFindMatchCase = findMatchCasePair[1];
+    var findUseRegexPair = useState(false);
+    var findUseRegex = findUseRegexPair[0];
+    var setFindUseRegex = findUseRegexPair[1];
+    var findFocusTickPair = useState(0);
+    var findFocusTick = findFocusTickPair[0];
+    var setFindFocusTick = findFocusTickPair[1];
+    var findNavTickPair = useState(0);
+    var findNavTick = findNavTickPair[0];
+    var setFindNavTick = findNavTickPair[1];
+    var replaceOpenPair = useState(false);
+    var replaceOpen = replaceOpenPair[0];
+    var setReplaceOpen = replaceOpenPair[1];
+    var replaceValuePair = useState("");
+    var replaceValue = replaceValuePair[0];
+    var setReplaceValue = replaceValuePair[1];
+    var mdFindCountPair = useState(0);
+    var mdFindCount = mdFindCountPair[0];
+    var setMdFindCount = mdFindCountPair[1];
+
+    var goToOpenPair = useState(false);
+    var goToOpen = goToOpenPair[0];
+    var setGoToOpen = goToOpenPair[1];
+    var goToValuePair = useState("");
+    var goToValue = goToValuePair[0];
+    var setGoToValue = goToValuePair[1];
+    var goToErrorPair = useState("");
+    var goToError = goToErrorPair[0];
+    var setGoToError = goToErrorPair[1];
+    var goToFocusTickPair = useState(0);
+    var goToFocusTick = goToFocusTickPair[0];
+    var setGoToFocusTick = goToFocusTickPair[1];
+
+    var jsonlScrollTopPair = useState(0);
+    var jsonlScrollTop = jsonlScrollTopPair[0];
+    var setJsonlScrollTop = jsonlScrollTopPair[1];
+    var jsonlHeightPair = useState(0);
+    var jsonlHeight = jsonlHeightPair[0];
+    var setJsonlHeight = jsonlHeightPair[1];
+    var scanVersionPair = useState(0);
+    var scanVersion = scanVersionPair[0];
+    var setScanVersion = scanVersionPair[1];
+
+    var draftRef = useRef(draft);
+    draftRef.current = draft;
+    var baselineRef = useRef(baselineText);
+    baselineRef.current = baselineText;
+    var baselineMtimeRef = useRef(baselineMtime);
+    baselineMtimeRef.current = baselineMtime;
+    var savingRef = useRef(false);
+    var saveRef = useRef(null);
+    var onDirtyRef = useRef(onDirty);
+    onDirtyRef.current = onDirty;
+    var editorRef = useRef(null);
+    var codeRef = useRef(null);
+    var jsonlRef = useRef(null);
+    var mdBodyRef = useRef(null);
+    var mdFindRef = useRef({ matches: [], api: false });
+    var scannerRef = useRef(null);
+    var lastEditorRevealRef = useRef(-1);
+
+    var physical = useMemo(
+      function () {
+        if (textState.status !== "ready" && textState.text === "") return [];
+        return physicalLines(textState.text, textState.lines);
+      },
+      [textState.status, textState.text, textState.lines],
+    );
+    var lineCount = physical.length;
+    var virtual = editing !== true && (lineCount > 1500 || (typeof textState.text === "string" && textState.text.length > 400000));
+    var wrap = prefs.wrapLines !== false && virtual !== true;
+    var showMarkdown = isMarkdown === true && editing !== true && mdMode === "preview" && mdFailed !== true;
+    var showHtml = isHtml === true && editing !== true && htmlMode === "preview";
+    var showJsonl = isJsonl === true && editing !== true;
+    var showCode = editing !== true && showMarkdown !== true && showHtml !== true && showJsonl !== true;
+    var showFindBar = findOpen === true && (editing === true || showMarkdown === true || showCode === true || showJsonl === true);
+    var canFind = editing === true || (textState.status === "ready" && showHtml !== true);
+    var canGoToLine = editing === true || (textState.status === "ready" && lineCount > 0 && showHtml !== true);
+
+    var mdHtml = useMemo(
+      function () {
+        if (showMarkdown !== true || mdRenderer === null || textState.status !== "ready") return "";
+        try {
+          return sanitizeMarkdownHtml(mdRenderer.renderMarkdown(textState.text));
+        } catch (_renderFailed) {
+          return "";
+        }
+      },
+      [showMarkdown, mdRenderer, textState.status, textState.text],
+    );
+    var toc = useMemo(
+      function () {
+        if (showMarkdown !== true || mdRenderer === null || textState.status !== "ready") return [];
+        try {
+          return typeof mdRenderer.markdownToc === "function" ? mdRenderer.markdownToc(textState.text) : [];
+        } catch (_tocFailed) {
+          return [];
+        }
+      },
+      [showMarkdown, mdRenderer, textState.status, textState.text],
+    );
+    var tocOpen = prefs.mdToc === true;
+
+    var findSubject = editing === true ? draft : textState.text;
+    var scanSubject = editing === true || showCode === true || showJsonl === true ? findSubject : "";
+    var findPatternError = useMemo(
+      function () { return finderPatternError(findQuery, findUseRegex); },
+      [findQuery, findUseRegex],
+    );
+    var scanner = useMemo(
+      function () {
+        var next = createTextMatchScanner(scanSubject, findQuery, {
+          matchCase: findMatchCase,
+          useRegex: findUseRegex,
+        });
+        if (findQuery !== "" && scanSubject !== "") next.scanChunk(256 * 1024);
+        scannerRef.current = next;
+        return next;
+      },
+      [scanSubject, findQuery, findMatchCase, findUseRegex],
+    );
+    var rawMatches = useMemo(
+      function () {
+        var out = [];
+        if (scanner !== null) {
+          for (var index = 0; index < scanner.length; index += 1) out.push(scanner.get(index));
+        }
+        return out;
+      },
+      [scanner, scanVersion],
+    );
+    var rawMatchCount = findPatternError !== null ? 0 : scanner.length;
+    var totalMatches = showMarkdown === true ? mdFindCount : rawMatchCount;
+    var activeIndex = totalMatches > 0 && findOpen === true
+      ? Math.min(Math.max(0, findIndex), totalMatches - 1)
+      : -1;
+    var currentMatch = activeIndex >= 0 && showMarkdown !== true ? rawMatches[activeIndex] : undefined;
+    var lineStarts = useMemo(
+      function () { return physicalLineStarts(textState.text); },
+      [textState.text],
+    );
+    var findLineRanges = useMemo(
+      function () {
+        if (showCode !== true || findOpen !== true || findQuery === "" || findPatternError !== null || activeIndex < 0) {
+          return new Map();
+        }
+        return buildFindLineRanges(physical, lineStarts, rawMatches, activeIndex);
+      },
+      [showCode, findOpen, findQuery, findPatternError, activeIndex, physical, lineStarts, rawMatches],
+    );
+
+    var viewportPair = useState(600);
+    var viewportH = viewportPair[0];
+    var setViewportH = viewportPair[1];
+    var scrollTopPair = useState(0);
+    var scrollTop = scrollTopPair[0];
+    var setScrollTop = scrollTopPair[1];
+
+    useEffect(function () {
+      if (!virtual) return undefined;
+      var box = codeRef.current;
+      if (!box) return undefined;
+      function measure() {
+        var height = box.clientHeight || 600;
+        setViewportH(function (previous) { return previous === height ? previous : height; });
+      }
+      measure();
+      if (typeof ResizeObserver === "function") {
+        var observer = new ResizeObserver(measure);
+        observer.observe(box);
+        return function () { observer.disconnect(); };
+      }
+      window.addEventListener("resize", measure);
+      return function () { window.removeEventListener("resize", measure); };
+    }, [virtual, showCode]);
+
+    function scrollToLine(line) {
+      var box = codeRef.current;
+      if (!box) return;
+      var target = Math.max(1, Math.floor(line || 1));
+      if (virtual) {
+        var nextTop = Math.max(0, (target - 1) * 20 - 40);
+        box.scrollTop = nextTop;
+        setScrollTop(nextTop);
+        return;
+      }
+      var node = box.querySelector('[data-line="' + String(target) + '"]');
+      if (!node) return;
+      var top = node.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      box.scrollTop = Math.max(0, top - Math.floor(box.clientHeight / 3));
+    }
+
+    function jumpToLine(line) {
+      var target = Math.max(1, Math.min(Math.max(1, lineCount), Math.floor(Number(line) || 1)));
+      if (editing === true) {
+        var area = editorRef.current;
+        if (!area) return;
+        var display = textareaDisplayText(draftRef.current);
+        var rows = display.split("\n");
+        var offset = 0;
+        for (var index = 0; index < target - 1 && index < rows.length; index += 1) {
+          offset += rows[index].length + 1;
+        }
+        try {
+          if (typeof area.focus === "function") area.focus();
+          if (typeof area.setSelectionRange === "function") area.setSelectionRange(offset, offset);
+        } catch (_unavailable) {
+          /* selection is best effort */
+        }
+        scrollTextareaToLine(area, target);
+        return;
+      }
+      if (showMarkdown === true) {
+        scrollMarkdownToPhysicalLine(mdBodyRef.current, target);
+      } else if (showJsonl === true) {
+        scrollJsonlToPhysicalLine(jsonlRef.current, target);
+        if (jsonlRef.current) setJsonlScrollTop(jsonlRef.current.scrollTop);
+      } else if (showCode === true) {
+        scrollToLine(target);
+      }
+    }
+
+    var cursorLine = typeof row.cursorLine === "number" && row.cursorLine > 1 ? row.cursorLine : 1;
+    useEffect(function () {
+      if (editing || textState.status !== "ready" || cursorLine <= 1) return undefined;
+      var raf = window.requestAnimationFrame(function () {
+        if (showMarkdown === true) scrollMarkdownToPhysicalLine(mdBodyRef.current, cursorLine);
+        else if (showJsonl === true) scrollJsonlToPhysicalLine(jsonlRef.current, cursorLine);
+        else if (showCode === true) scrollToLine(cursorLine);
+      });
+      return function () { window.cancelAnimationFrame(raf); };
+    }, [editing, textState.status, textState.text, cursorLine, row.key, localReload, showMarkdown, showJsonl, showCode, mdHtml]);
+
+    useEffect(function () {
+      if (showMarkdown !== true || mdHtml === "") return undefined;
+      var root = mdBodyRef.current;
+      if (!root) return undefined;
+      var nodes = Array.prototype.slice.call(root.querySelectorAll("[data-mermaid]"));
+      if (nodes.length === 0) return undefined;
+      var alive = true;
+      loadMermaidRuntime()
+        .then(function (mermaid) {
+          if (!alive || !mermaid || typeof mermaid.render !== "function") return;
+          try {
+            if (typeof mermaid.initialize === "function") {
+              mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+            }
+          } catch (_initFailed) {
+            /* render may still work with defaults */
+          }
+          nodes.forEach(function (node, index) {
+            var source = node.getAttribute("data-mermaid") || "";
+            var id = "wsr-mmd-" + String(Date.now()) + "-" + String(index);
+            try {
+              Promise.resolve(mermaid.render(id, source))
+                .then(function (result) {
+                  if (!alive || !result || typeof result.svg !== "string") return;
+                  node.innerHTML = result.svg;
+                  node.setAttribute("data-mermaid-rendered", "true");
+                })
+                .catch(function () {
+                  /* keep the source code block on render failure */
+                });
+            } catch (_renderFailed) {
+              /* keep the source code block */
+            }
+          });
+        })
+        .catch(function () {
+          /* no mermaid runtime: keep the code block */
+        });
+      return function () { alive = false; };
+    }, [showMarkdown, mdHtml]);
+
+    useEffect(function () {
+      if (showMarkdown !== true) {
+        mdFindRef.current = { matches: [], api: false };
+        setMdFindCount(0);
+        return undefined;
+      }
+      var root = mdBodyRef.current;
+      var result = findInMarkdownDom(root, findQuery, findMatchCase, findUseRegex, findPatternError);
+      mdFindRef.current = result;
+      setMdFindCount(result.matches.length);
+      return function () { clearMarkdownFind(root); };
+    }, [showMarkdown, mdHtml, findQuery, findMatchCase, findUseRegex, findPatternError, editing]);
+
+    useEffect(function () {
+      if (showMarkdown !== true) return;
+      activateMarkdownMatch(mdFindRef.current.matches, activeIndex);
+    }, [showMarkdown, activeIndex, mdFindCount, mdHtml, findQuery, editing]);
+
+    useEffect(function () {
+      var job = scanner;
+      if (!job || job.complete || findQuery === "" || findPatternError !== null) return undefined;
+      var cancelled = false;
+      var timer = null;
+      function tick() {
+        if (cancelled || scannerRef.current !== job) return;
+        job.scanChunk(512 * 1024);
+        setScanVersion(function (value) { return value + 1; });
+        if (!job.complete) timer = window.setTimeout(tick, 0);
+      }
+      timer = window.setTimeout(tick, 0);
+      return function () {
+        cancelled = true;
+        if (timer !== null) window.clearTimeout(timer);
+      };
+    }, [scanner, findQuery, findPatternError]);
+
+    useEffect(function () {
+      if (findOpen !== true || findQuery === "" || findPatternError !== null) return;
+      if (editing === true || showMarkdown === true || showHtml === true) return;
+      if (activeIndex < 0 || !currentMatch) return;
+      var line = lineIndexForOffset(lineStarts, currentMatch.at) + 1;
+      if (showJsonl === true) {
+        scrollJsonlToPhysicalLine(jsonlRef.current, line);
+        if (jsonlRef.current) setJsonlScrollTop(jsonlRef.current.scrollTop);
+      } else if (showCode === true) {
+        scrollToLine(line);
+      }
+    }, [findOpen, findQuery, findPatternError, editing, showMarkdown, showHtml, showJsonl, showCode, activeIndex, currentMatch, lineStarts]);
+
+    useEffect(function () {
+      if (findNavTick <= 0 || lastEditorRevealRef.current === findNavTick) return;
+      if (findOpen !== true || editing !== true || findPatternError !== null) return;
+      if (activeIndex < 0 || !currentMatch) return;
+      lastEditorRevealRef.current = findNavTick;
+      var area = editorRef.current;
+      if (!area) return;
+      selectTextareaText(area, draftRef.current, currentMatch.at, currentMatch.at + currentMatch.len);
+      var line = lineIndexForOffset(physicalLineStarts(draftRef.current), currentMatch.at) + 1;
+      scrollTextareaToLine(area, line);
+    }, [findNavTick, findOpen, editing, findPatternError, activeIndex, currentMatch]);
+
+    var jsonlVirtual = showJsonl === true && lineCount > JSONL_VIRTUAL_LINES;
+    useEffect(function () {
+      if (jsonlVirtual !== true) return undefined;
+      var list = jsonlRef.current;
+      if (!list) return undefined;
+      function measure() {
+        var height = list.clientHeight || 600;
+        setJsonlHeight(function (previous) { return previous === height ? previous : height; });
+      }
+      measure();
+      if (typeof ResizeObserver === "function") {
+        var observer = new ResizeObserver(measure);
+        observer.observe(list);
+        return function () { observer.disconnect(); };
+      }
+      window.addEventListener("resize", measure);
+      return function () { window.removeEventListener("resize", measure); };
+    }, [jsonlVirtual, showJsonl]);
+
+    useEffect(function () {
+      if (canFind !== true) return undefined;
+      function onFind(event) {
+        var detail = event && event.detail;
+        if (!detail || detail.paneIndex !== paneIndex) return;
+        if (typeof detail.selection === "string" && detail.selection.trim() !== "") {
+          setFindQuery(detail.selection.replace(/\s+/g, " ").trim());
+          setFindIndex(0);
+        }
+        setFindOpen(true);
+        setFindFocusTick(function (value) { return value + 1; });
+        detail.handled = true;
+      }
+      function onGoToLine(event) {
+        var detail = event && event.detail;
+        if (!detail || detail.paneIndex !== paneIndex) return;
+        if (canGoToLine !== true) return;
+        setGoToOpen(true);
+        setGoToError("");
+        setGoToFocusTick(function (value) { return value + 1; });
+        detail.handled = true;
+      }
+      window.addEventListener("wsr:find-in-file", onFind);
+      window.addEventListener("wsr:go-to-line", onGoToLine);
+      return function () {
+        window.removeEventListener("wsr:find-in-file", onFind);
+        window.removeEventListener("wsr:go-to-line", onGoToLine);
+      };
+    }, [paneIndex, canFind, canGoToLine]);
+
+    var dirty = editing === true && editorReady === true && draft !== baselineText;
+    useEffect(function () {
+      if (typeof onDirtyRef.current === "function") onDirtyRef.current(row.key, dirty);
+    }, [row.key, dirty]);
+
+    async function saveLocal(options) {
+      if (savingRef.current) return false;
+      var keepEditing = options === true || (options !== null && typeof options === "object" && options.keepEditing === true);
+      var content = draftRef.current;
+      savingRef.current = true;
+      setSaving(true);
+      var result;
+      try {
+        result = await saveDraftByKey(row.key, {
+          draft: content,
+          baselineText: baselineRef.current,
+          baselineMtime: baselineMtimeRef.current,
+          row: row,
+        });
+      } catch (error) {
+        result = { ok: false, error: Api.errorMessage(error) };
+      }
+      savingRef.current = false;
+      setSaving(false);
+      if (result && result.ok === true) {
+        setBaselineText(content);
+        var nextMtime = typeof result.mtimeMs === "number" ? result.mtimeMs : baselineMtimeRef.current;
+        setBaselineMtime(nextMtime);
+        setSaveError("");
+        setConflict(false);
+        setSavedAt(Date.now());
+        if (keepEditing) {
+          draftStoreRef.current.set(row.key, {
+            editing: true,
+            draft: draftRef.current,
+            baselineText: content,
+            baselineMtime: nextMtime,
+          });
+        } else {
+          draftStoreRef.current.delete(row.key);
+          setEditing(false);
+          setEditorReady(false);
+        }
+        setLocalReload(function (value) { return value + 1; });
+        return true;
+      }
+      if (result && result.conflict === true) {
+        setConflict(true);
+        setSaveError("");
+      } else {
+        setSaveError(result && result.error ? result.error : "save failed");
+      }
+      return false;
+    }
+    saveRef.current = saveLocal;
+
+    useEffect(function () {
+      var handlers = saveHandlersRef.current;
+      function handler() {
+        return saveRef.current === null ? Promise.resolve(false) : Promise.resolve(saveRef.current(true));
+      }
+      handlers.set(row.key, handler);
+      return function () {
+        if (handlers.get(row.key) === handler) handlers.delete(row.key);
+      };
+    }, [row.key, saveHandlersRef]);
+
+    useEffect(function () {
+      if (!editing || editorReady !== true || prefs.autoSave !== true) return undefined;
+      if (draft === baselineText || conflict === true || saving === true || saveError !== "") return undefined;
+      var timer = window.setTimeout(function () {
+        if (saveRef.current !== null) void saveRef.current({ keepEditing: true });
+      }, 800);
+      return function () { window.clearTimeout(timer); };
+    }, [editing, editorReady, prefs.autoSave, draft, baselineText, conflict, saving, saveError]);
+
+    async function startEdit() {
+      if (editing || textState.status !== "ready" || textState.loadingMore === true) return;
+      setSaveError("");
+      setConflict(false);
+      try {
+        var mtime;
+        if (row.external === true) {
+          var page = await client.resRead({ token: row.token, offset: 1, limit: 1 });
+          mtime = page.mtimeMs;
+        } else {
+          var info = await client.fs("stat", { sessionId: sessionId, path: row.path });
+          mtime = info.mtimeMs;
+        }
+        var base = textState.text;
+        var numericMtime = typeof mtime === "number" ? mtime : undefined;
+        setBaselineText(base);
+        setBaselineMtime(numericMtime);
+        setDraft(base);
+        draftRef.current = base;
+        setEditing(true);
+        setEditorReady(true);
+        draftStoreRef.current.set(row.key, {
+          editing: true,
+          draft: base,
+          baselineText: base,
+          baselineMtime: numericMtime,
+        });
+      } catch (error) {
+        setSaveError(Api.errorMessage(error));
+      }
+    }
+
+    function setDraftValue(next) {
+      setDraft(next);
+      draftRef.current = next;
+      if (saveError !== "") setSaveError("");
+      draftStoreRef.current.set(row.key, {
+        editing: true,
+        draft: next,
+        baselineText: baselineRef.current,
+        baselineMtime: baselineMtimeRef.current,
+      });
+    }
+
+    function changeDraft(event) {
+      setDraftValue(event.target.value);
+    }
+
+    function cancelEdit() {
+      draftStoreRef.current.delete(row.key);
+      setEditing(false);
+      setEditorReady(false);
+      setDraft("");
+      setBaselineText("");
+      setConflict(false);
+      setSaveError("");
+    }
+
+    function reloadFromDisk() {
+      cacheDelete(cacheKey);
+      draftStoreRef.current.delete(row.key);
+      setEditing(false);
+      setEditorReady(false);
+      setConflict(false);
+      setSaveError("");
+      setLocalReload(function (value) { return value + 1; });
+    }
+
+    function refreshPreview() {
+      if (editing) return;
+      cacheDelete(cacheKey);
+      setLocalReload(function (value) { return value + 1; });
+    }
+
+    function copyPath() {
+      void copiedText(row.path).then(function (ok) {
+        if (typeof setStatus === "function") setStatus({ text: ok ? t("file.copied") : t("file.copyFailed"), tone: ok ? "" : "error" });
+      });
+    }
+
+    function openFind(selection) {
+      if (typeof selection === "string" && selection.trim() !== "") {
+        setFindQuery(selection.replace(/\s+/g, " ").trim());
+        setFindIndex(0);
+      }
+      setFindOpen(true);
+      setFindFocusTick(function (value) { return value + 1; });
+    }
+
+    function closeFind() {
+      setFindOpen(false);
+      setFindQuery("");
+      setFindIndex(0);
+      setReplaceOpen(false);
+    }
+
+    function changeFindQuery(value) {
+      setFindQuery(value);
+      setFindIndex(0);
+    }
+
+    function stepFind(delta) {
+      if (findPatternError !== null) return;
+      var count = totalMatches;
+      if (showMarkdown !== true) {
+        var job = scannerRef.current;
+        if (job && findQuery !== "") {
+          if (!job.complete) {
+            job.finish();
+            setScanVersion(function (value) { return value + 1; });
+          }
+          count = job.length;
+        }
+      }
+      if (count <= 0) return;
+      var base = activeIndex < 0 ? 0 : Math.min(activeIndex, count - 1);
+      var next = ((base + delta) % count + count) % count;
+      setFindIndex(next);
+      setFindNavTick(function (value) { return value + 1; });
+    }
+
+    var canApplyReplace = editing === true && findQuery !== "" && findPatternError === null && activeIndex >= 0 && saving !== true;
+
+    function replaceCurrent() {
+      if (!canApplyReplace || !currentMatch) return;
+      var source = draftRef.current;
+      var next = source.slice(0, currentMatch.at) + replaceValue + source.slice(currentMatch.at + currentMatch.len);
+      setDraftValue(next);
+    }
+
+    function replaceAll() {
+      if (editing !== true || findQuery === "" || findPatternError !== null) return;
+      var next = finderReplaceAll(draftRef.current, findQuery, replaceValue, findMatchCase, findUseRegex);
+      setDraftValue(next);
+      setFindIndex(0);
+    }
+
+    function openGoToLine() {
+      if (canGoToLine !== true) return;
+      setGoToOpen(true);
+      setGoToError("");
+      setGoToFocusTick(function (value) { return value + 1; });
+    }
+
+    function closeGoToLine() {
+      setGoToOpen(false);
+      setGoToValue("");
+      setGoToError("");
+    }
+
+    function submitGoToLine() {
+      if (lineCount <= 0) {
+        closeGoToLine();
+        return;
+      }
+      var parsed = parseLineNumberInput(goToValue);
+      if (parsed === null) {
+        setGoToError("invalid");
+        return;
+      }
+      var line = Math.min(Math.max(1, parsed), lineCount);
+      jumpToLine(line);
+      closeGoToLine();
+    }
+
+    var metaText = "";
+    if (textState.status === "ready" && lineCount > 0) {
+      metaText = (savedAt > 0 && !dirty && !saveError && !conflict && !editing ? t("file.saved") + " · " : "") +
+        tf(t, "file.lineMeta", {
+          lines: String(lineCount),
+          size: Api.formatSize(textState.bytes),
+        });
+    } else if (savedAt > 0 && !editing) {
+      metaText = t("file.saved");
+    }
+
+    function codeRow(lineNumber, lineText) {
+      var ranges = findLineRanges.get(lineNumber - 1);
+      return h(
+        "div",
+        { key: lineNumber, className: "wsr-codeRow", "data-line": lineNumber },
+        h("span", { className: "wsr-codeNo", "aria-hidden": "true" }, String(lineNumber)),
+        h("span", { className: "wsr-codeText" }, ranges && ranges.length > 0 ? renderHighlightedLine(lineText, ranges) : lineText),
+      );
+    }
+
+    function jsonlRow(index, lineText, isVirtual) {
+      var record = parseJsonlLine(lineText);
+      if (record.ok === false) {
+        if (record.error === "") {
+          return isVirtual
+            ? h("div", { key: index, className: "wsr-jsonlRow", "data-jsonl-line": index + 1, style: { visibility: "hidden" }, "aria-hidden": "true" })
+            : null;
+        }
+        return h(
+          "div",
+          { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow wsr-jsonlRowError" },
+          String(index + 1) + ": " + record.error,
+        );
+      }
+      return h(
+        "div",
+        { key: index, "data-jsonl-line": index + 1, className: "wsr-jsonlRow" },
+        h("div", { className: "wsr-jsonlIndex" }, String(index + 1)),
+        h("div", { className: "wsr-jsonlSummary", title: JSON.stringify(record.value) }, summarizeJsonl(record.value)),
+      );
+    }
+
+    var body;
+    if (editing === true && editorReady === true) {
+      body = h(
+        "div",
+        { className: "wsr-editor" },
+        conflict
+          ? h(
+              "div",
+              { className: "wsr-banner wsr-bannerWarn", role: "alert" },
+              h("span", null, t("file.conflict")),
+              h(
+                Button,
+                { variant: "subtle", size: "sm", onClick: reloadFromDisk },
+                t("file.reload"),
+              ),
+              h(
+                Button,
+                { variant: "ghost", size: "sm", onClick: function () { setConflict(false); } },
+                t("file.keepEditing"),
+              ),
+            )
+          : null,
+        saveError !== ""
+          ? h("div", { className: "wsr-banner wsr-bannerError", role: "alert" }, tf(t, "file.saveFailed", { message: saveError }))
+          : null,
+        h("textarea", {
+          id: "editor",
+          ref: editorRef,
+          className: "wsr-editorArea",
+          value: draft,
+          spellCheck: false,
+          wrap: prefs.wrapLines !== false ? "soft" : "off",
+          "aria-label": row.path,
+          onChange: changeDraft,
+        }),
+      );
+    } else if (textState.status === "error") {
+      body = h("div", { className: "wsr-empty", id: "preview" }, tf(t, "file.readFailed", { message: textState.error }));
+    } else if (textState.status === "loading" && textState.text === "") {
+      body = h("div", { className: "wsr-empty", id: "preview" }, t("file.reading"));
+    } else if (textState.status === "ready" && lineCount === 0) {
+      body = h("div", { className: "wsr-empty", id: "preview" }, textState.loadingMore === true ? t("file.reading") : t("file.empty"));
+    } else if (showMarkdown === true) {
+      if (mdRenderer === null) {
+        body = h("div", { className: "wsr-empty", id: "preview" }, t("file.rendering"));
+      } else {
+        var tocPanel = tocOpen === true && toc.length > 0
+          ? h(
+              "nav",
+              { className: "wsr-toc", "aria-label": t("file.toc") },
+              h("div", { className: "wsr-tocTitle" }, t("file.toc")),
+              toc.map(function (item) {
+                return h(
+                  "a",
+                  {
+                    key: item.id,
+                    className: "wsr-tocRow",
+                    style: { paddingLeft: String((item.level - 1) * 8 + 6) + "px" },
+                    href: "#" + item.id,
+                    title: item.label,
+                    onClick: function (event) {
+                      event.preventDefault();
+                      var root = mdBodyRef.current;
+                      if (!root) return;
+                      var target = root.querySelector('[id="' + item.id + '"]');
+                      if (target && typeof target.scrollIntoView === "function") {
+                        target.scrollIntoView({ block: "start", inline: "nearest" });
+                      }
+                    },
+                  },
+                  item.label,
+                );
+              }),
+            )
+          : null;
+        body = h(
+          "div",
+          { className: "wsr-mdPane", id: "preview" },
+          tocPanel,
+          h(
+            "div",
+            { className: "wsr-mdScroll" },
+            textState.loadingMore === true ? h("div", { className: "wsr-banner" }, t("file.loadingMore")) : null,
+            h("div", {
+              ref: mdBodyRef,
+              className: "wsr-markdownBody",
+              dangerouslySetInnerHTML: { __html: mdHtml },
+            }),
+          ),
+        );
+      }
+    } else if (showHtml === true) {
+      body = h("iframe", {
+        className: "wsr-htmlFrame",
+        id: "preview",
+        title: row.name || Api.baseName(row.path),
+        sandbox: HTML_IFRAME_SANDBOX,
+        srcDoc: textState.text,
+      });
+    } else if (showJsonl === true) {
+      var jsonlRows;
+      if (jsonlVirtual === true) {
+        var overscan = 8;
+        var viewportHeight = jsonlHeight > 0 ? jsonlHeight : 600;
+        var firstVisible = Math.max(0, Math.floor(jsonlScrollTop / JSONL_ROW_HEIGHT) - overscan);
+        var lastVisible = Math.min(lineCount, firstVisible + Math.ceil(viewportHeight / JSONL_ROW_HEIGHT) + overscan * 2);
+        var virtualItems = [];
+        for (var rowIndex = firstVisible; rowIndex < lastVisible; rowIndex += 1) {
+          virtualItems.push(jsonlRow(rowIndex, physical[rowIndex] || "", true));
+        }
+        jsonlRows = [
+          firstVisible > 0
+            ? h("div", {
+                key: "spacer-top",
+                className: "wsr-jsonlSpacer",
+                style: { height: String(firstVisible * JSONL_ROW_HEIGHT) + "px" },
+                "aria-hidden": "true",
+              })
+            : null,
+          virtualItems,
+          lastVisible < lineCount
+            ? h("div", {
+                key: "spacer-bottom",
+                className: "wsr-jsonlSpacer",
+                style: { height: String((lineCount - lastVisible) * JSONL_ROW_HEIGHT) + "px" },
+                "aria-hidden": "true",
+              })
+            : null,
+        ];
+      } else {
+        jsonlRows = physical.map(function (lineText, index) { return jsonlRow(index, lineText, false); });
+      }
+      body = h(
+        "div",
+        { className: "wsr-codePane" },
+        textState.loadingMore === true
+          ? h("div", { className: "wsr-banner" }, t("file.loadingMore"))
+          : null,
+        h(
+          "div",
+          jsonlVirtual === true
+            ? {
+                id: "preview",
+                className: "wsr-jsonl",
+                ref: jsonlRef,
+                "data-virtual": "true",
+                "data-line-count": String(lineCount),
+                onScroll: function (event) {
+                  setJsonlScrollTop(event.currentTarget.scrollTop);
+                },
+              }
+            : { id: "preview", className: "wsr-jsonl", ref: jsonlRef },
+          jsonlRows,
+        ),
+      );
+    } else {
+      var rows;
+      if (virtual === true) {
+        var start = Math.max(0, Math.floor(scrollTop / 20) - 8);
+        var count = Math.ceil(viewportH / 20) + 16;
+        var end = Math.min(lineCount, start + count);
+        var items = [];
+        for (var index = start; index < end; index += 1) items.push(codeRow(index + 1, physical[index]));
+        rows = h(
+          React.Fragment,
+          null,
+          h("div", { className: "wsr-codeSpacer", style: { height: String(start * 20) + "px" } }),
+          items,
+          h("div", { className: "wsr-codeSpacer", style: { height: String(Math.max(0, (lineCount - end) * 20)) + "px" } }),
+        );
+      } else {
+        rows = physical.map(function (lineText, index) { return codeRow(index + 1, lineText); });
+      }
+      body = h(
+        "div",
+        { className: "wsr-codePane" },
+        textState.loadingMore === true
+          ? h("div", { className: "wsr-banner" }, t("file.loadingMore"))
+          : null,
+        h(
+          "div",
+          {
+            id: "preview",
+            className: "wsr-code",
+            ref: codeRef,
+            "data-wrap": wrap ? "true" : "false",
+            "data-virtual": virtual ? "true" : "false",
+            style: { "--wsr-line-digits": String(Math.max(1, String(Math.max(1, lineCount)).length)) },
+            onScroll: function (event) {
+              if (virtual === true) setScrollTop(event.currentTarget.scrollTop);
+            },
+          },
+          rows,
+        ),
+      );
+    }
+
+    var findBar = showFindBar === true
+      ? h(FindBar, {
+          t: t,
+          value: findQuery,
+          onChange: changeFindQuery,
+          error: findPatternError,
+          matchCase: findMatchCase,
+          onToggleMatchCase: function () {
+            setFindMatchCase(function (value) { return !value; });
+            setFindIndex(0);
+          },
+          useRegex: findUseRegex,
+          onToggleRegex: function () {
+            setFindUseRegex(function (value) { return !value; });
+            setFindIndex(0);
+          },
+          count: totalMatches,
+          index: activeIndex,
+          onPrev: function () { stepFind(-1); },
+          onNext: function () { stepFind(1); },
+          onClose: closeFind,
+          focusTick: findFocusTick,
+          canReplace: editing === true,
+          replaceOpen: replaceOpen,
+          onToggleReplace: function () { setReplaceOpen(function (value) { return !value; }); },
+          replaceValue: replaceValue,
+          onReplaceChange: setReplaceValue,
+          onReplaceOne: replaceCurrent,
+          onReplaceAll: replaceAll,
+          canApplyReplace: canApplyReplace,
+        })
+      : null;
+    var goToLineBar = goToOpen === true
+      ? h(GoToLineBar, {
+          t: t,
+          value: goToValue,
+          onChange: function (value) {
+            setGoToValue(value);
+            if (goToError !== "") setGoToError("");
+          },
+          lineCount: Math.max(1, lineCount),
+          error: goToError,
+          focusTick: goToFocusTick,
+          onSubmit: submitGoToLine,
+          onClose: closeGoToLine,
+        })
+      : null;
+
+    return h(
+      "div",
+      { className: "wsr-viewer" },
+      h(
+        "div",
+        { className: "wsr-viewerHead" },
+        h("span", { id: "fileTitle", className: "wsr-fileTitle", title: row.path }, row.name || Api.baseName(row.path)),
+        h("span", { id: "fileMeta", className: "wsr-fileMeta", title: row.path }, metaText),
+        h(
+          "div",
+          { className: "wsr-viewerActions" },
+          dirty ? h("span", { className: "wsr-dirtyDot", title: t("file.unsaved"), "aria-label": t("file.unsaved") }, "●") : null,
+          canFind === true
+            ? h(
+                Tooltip,
+                { label: t("file.find.toggle") },
+                h(
+                  Button,
+                  {
+                    id: "toggleFind",
+                    variant: "ghost",
+                    size: "sm",
+                    "aria-label": t("file.find.toggle"),
+                    "data-pressed": showFindBar === true ? "true" : undefined,
+                    onClick: function () {
+                      if (showFindBar === true) closeFind();
+                      else openFind();
+                    },
+                  },
+                  h(Icon, { name: "search", size: 13 }),
+                ),
+              )
+            : null,
+          canGoToLine === true
+            ? h(
+                Tooltip,
+                { label: t("file.goToLine.placeholder") },
+                h(
+                  Button,
+                  {
+                    id: "toggleGoToLine",
+                    variant: "ghost",
+                    size: "sm",
+                    "aria-label": t("file.goToLine.inputLabel"),
+                    "data-pressed": goToOpen === true ? "true" : undefined,
+                    onClick: openGoToLine,
+                  },
+                  "#",
+                ),
+              )
+            : null,
+          isMarkdown === true && editing !== true && mdFailed !== true
+            ? h(
+                Button,
+                {
+                  id: "toggleMarkdown",
+                  variant: "ghost",
+                  size: "sm",
+                  onClick: function () {
+                    setMdMode(function (value) { return value === "preview" ? "source" : "preview"; });
+                  },
+                },
+                mdMode === "preview" ? t("file.mdSource") : t("file.mdPreview"),
+              )
+            : null,
+          isMarkdown === true && editing !== true && toc.length > 0
+            ? h(
+                Tooltip,
+                { label: t("file.toc") },
+                h(
+                  Button,
+                  {
+                    id: "toggleToc",
+                    variant: "ghost",
+                    size: "sm",
+                    "aria-label": t("file.toc"),
+                    "data-pressed": tocOpen === true ? "true" : undefined,
+                    onClick: function () { commitPrefs({ mdToc: !tocOpen }); },
+                  },
+                  h(Icon, { name: "changes", size: 13 }),
+                ),
+              )
+            : null,
+          isHtml === true && editing !== true
+            ? h(
+                Button,
+                {
+                  id: "toggleHtml",
+                  variant: "ghost",
+                  size: "sm",
+                  onClick: function () {
+                    setHtmlMode(function (value) { return value === "preview" ? "source" : "preview"; });
+                  },
+                },
+                htmlMode === "preview" ? t("file.mdSource") : t("file.mdPreview"),
+              )
+            : null,
+          h(
+            Tooltip,
+            { label: t("file.copy") },
+            h(
+              Button,
+              { variant: "ghost", size: "sm", "aria-label": t("file.copy"), onClick: copyPath },
+              h(Icon, { name: "copy", size: 13 }),
+            ),
+          ),
+          h(
+            Tooltip,
+            { label: t("file.refresh") },
+            h(
+              Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                "aria-label": t("file.refresh"),
+                disabled: editing === true,
+                onClick: refreshPreview,
+              },
+              h(Icon, { name: "refresh", size: 13 }),
+            ),
+          ),
+          editing === true
+            ? h(
+                React.Fragment,
+                null,
+                saving === true ? h("span", { className: "wsr-viewerNote" }, t("file.saving")) : null,
+                h(
+                  Button,
+                  {
+                    variant: "primary",
+                    size: "sm",
+                    id: "saveFile",
+                    disabled: saving === true || dirty !== true,
+                    onClick: function () { void saveLocal({ keepEditing: false }); },
+                  },
+                  h(Icon, { name: "save", size: 13 }),
+                  t("file.save"),
+                ),
+                h(
+                  Button,
+                  {
+                    variant: "ghost",
+                    size: "sm",
+                    id: "cancelEdit",
+                    disabled: saving === true,
+                    onClick: cancelEdit,
+                  },
+                  t("file.cancel"),
+                ),
+              )
+            : h(
+                Button,
+                {
+                  variant: "subtle",
+                  size: "sm",
+                  id: "editFile",
+                  disabled: textState.status !== "ready" || textState.loadingMore === true,
+                  onClick: function () { void startEdit(); },
+                },
+                h(Icon, { name: "edit", size: 13 }),
+                t("file.edit"),
+              ),
+        ),
+      ),
+      findBar,
+      goToLineBar,
+      body,
+    );
+  }
+
+  function FileViewer(props) {
+    var row = props.row;
+    if (isImagePath(row.path) === true) return h(ImageViewer, props);
+    return h(TextFileViewer, props);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Changes + Git views                                                   *
+   * ------------------------------------------------------------------ */
+
+  function ChangesView(props) {
+    var client = props.client;
+    var sessionId = props.sessionId;
+    var git = props.git;
+    var gitRevision = props.gitRevision;
+    var refreshGit = props.refreshGit;
+    var t = props.t;
+    var setStatus = props.setStatus;
+    var embedded = props.embedded === true;
+
+    var status = git.status;
+    var entries = status && Array.isArray(status.entries) ? status.entries : [];
+    var isSvn = status !== null && status !== undefined && (status.isSvn === true || status.vcs === "svn");
+    var selectedPair = useState(null);
+    var selectedPath = selectedPair[0];
+    var setSelectedPath = selectedPair[1];
+    var diffPair = useState({ loading: false, text: "", staged: "", error: "" });
+    var diff = diffPair[0];
+    var setDiff = diffPair[1];
+    var busyPair = useState(false);
+    var busy = busyPair[0];
+    var setBusy = busyPair[1];
+    var messagePair = useState("");
+    var message = messagePair[0];
+    var setMessage = messagePair[1];
+    var noticePair = useState(null);
+    var notice = noticePair[0];
+    var setNotice = noticePair[1];
+    var confirmPair = useState(null);
+    var confirm = confirmPair[0];
+    var setConfirm = confirmPair[1];
+
+    useEffect(function () {
+      if (selectedPath !== null && entries.some(function (entry) { return entry.path === selectedPath; })) return;
+      if (entries.length > 0) setSelectedPath(entries[0].path);
+      else setSelectedPath(null);
+    }, [status, entries.length, selectedPath]);
+
+    useEffect(function () {
+      if (selectedPath === null || typeof sessionId !== "string" || sessionId === "") {
+        setDiff({ loading: false, text: "", staged: "", error: "" });
+        return undefined;
+      }
+      var alive = true;
+      setDiff({ loading: true, text: "", staged: "", error: "" });
+      client.git("diff", { sessionId: sessionId, path: selectedPath, vcs: isSvn ? "svn" : "git" })
+        .then(function (result) {
+          if (!alive) return;
+          setDiff({
+            loading: false,
+            text: typeof result.unstaged === "string" ? result.unstaged : "",
+            staged: typeof result.staged === "string" ? result.staged : "",
+            error: "",
+          });
+        })
+        .catch(function (error) {
+          if (!alive) return;
+          setDiff({ loading: false, text: "", staged: "", error: Api.errorMessage(error) });
+        });
+      return function () { alive = false; };
+    }, [client, sessionId, selectedPath, isSvn, gitRevision]);
+
+    function isStaged(entry) {
+      var xy = typeof entry.xy === "string" ? entry.xy : "";
+      return xy[0] !== " " && xy[0] !== "?" && xy[0] !== "!" && xy[0] !== "";
+    }
+
+    function runWrite(method, payload) {
+      if (busy === true) return;
+      setBusy(true);
+      setNotice(null);
+      client.git(method, Object.assign({ sessionId: sessionId }, payload || {}))
+        .then(function () {
+          setNotice({ kind: "done", text: t("git.done") });
+          refreshGit();
+        })
+        .catch(function (error) {
+          setNotice({ kind: "error", text: tf(t, "git.actionFailed", { message: Api.errorMessage(error) }) });
+        })
+        .finally(function () { setBusy(false); });
+    }
+
+    function commitNow() {
+      var text = message.trim();
+      if (text === "") {
+        setNotice({ kind: "error", text: t("git.commitMessageRequired") });
+        return;
+      }
+      setBusy(true);
+      setNotice(null);
+      client.git("commit", { sessionId: sessionId, message: text })
+        .then(function () {
+          setMessage("");
+          setNotice({ kind: "done", text: t("git.done") });
+          refreshGit();
+        })
+        .catch(function (error) {
+          setNotice({ kind: "error", text: tf(t, "git.actionFailed", { message: Api.errorMessage(error) }) });
+        })
+        .finally(function () {
+          setBusy(false);
+          setConfirm(null);
+        });
+    }
+
+    var staged = entries.filter(isStaged);
+    var unstaged = entries.filter(function (entry) { return !isStaged(entry); });
+
+    function changeRow(entry) {
+      var stagedEntry = isStaged(entry);
+      return h(
+        "div",
+        {
+          key: entry.path,
+          className: "wsr-changeRow" + (selectedPath === entry.path ? " active" : ""),
+          "data-path": entry.path,
+          title: entry.path,
+          onClick: function () { setSelectedPath(entry.path); },
+        },
+        h("span", { className: "wsr-gitBadge", title: entry.xy }, String(entry.xy || "").trim() || "?"),
+        h("span", { className: "wsr-changePath" }, entry.path),
+        isSvn
+          ? null
+          : h(
+              "span",
+              { className: "wsr-changeActions" },
+              h(
+                Tooltip,
+                { label: stagedEntry ? t("git.unstage") : t("git.stage") },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-rowAction",
+                    "aria-label": stagedEntry ? t("git.unstage") : t("git.stage"),
+                    onClick: function (event) {
+                      event.stopPropagation();
+                      runWrite(stagedEntry ? "unstage" : "stage", { path: entry.path });
+                    },
+                  },
+                  h(Icon, { name: stagedEntry ? "chevronDown" : "plus", size: 12 }),
+                ),
+              ),
+              h(
+                Tooltip,
+                { label: t("git.discard") },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-rowAction",
+                    "aria-label": t("git.discard"),
+                    onClick: function (event) {
+                      event.stopPropagation();
+                      setConfirm({ kind: "discard", path: entry.path });
+                    },
+                  },
+                  h(Icon, { name: "trash", size: 12 }),
+                ),
+              ),
+            ),
+      );
+    }
+
+    var list;
+    if (git.loading === true && status === null) {
+      list = h("div", { className: "wsr-empty" }, t("git.loading"));
+    } else if (status === null) {
+      list = h("div", { className: "wsr-empty" }, git.error || t("changes.notRepo"));
+    } else if (isSvn === false && status.isRepo === false) {
+      list = h("div", { className: "wsr-empty" }, t("changes.notRepo"));
+    } else if (entries.length === 0) {
+      list = h("div", { className: "wsr-empty" }, t("changes.empty"));
+    } else {
+      list = h(
+        "div",
+        { className: "wsr-changeList" },
+        isSvn
+          ? h("div", { className: "wsr-changeGroup" }, t("changes.svn"))
+          : staged.length > 0
+            ? h("div", { className: "wsr-changeGroup" }, t("changes.staged"))
+            : null,
+        isSvn ? entries.map(changeRow) : staged.map(changeRow),
+        isSvn === false && unstaged.length > 0 ? h("div", { className: "wsr-changeGroup" }, t("changes.unstaged")) : null,
+        isSvn ? null : unstaged.map(changeRow),
+      );
+    }
+
+    var diffText = [diff.staged, diff.text].filter(function (part) { return part !== ""; }).join("\n");
+    var preview = selectedPath === null
+      ? h("div", { className: "wsr-empty" }, t("changes.diffTitle"))
+      : h(
+          "div",
+          { className: "wsr-diff" },
+          h("div", { className: "wsr-diffTitle" }, selectedPath),
+          diff.loading
+            ? h("div", { className: "wsr-empty" }, t("file.reading"))
+            : diff.error
+              ? h("div", { className: "wsr-empty" }, diff.error)
+              : h("pre", { className: "wsr-diffText" }, diffText || t("changes.noDiff")),
+        );
+
+    var branch = status && status.branch ? status.branch : "—";
+    var ahead = status && typeof status.ahead === "number" ? status.ahead : 0;
+    var behind = status && typeof status.behind === "number" ? status.behind : 0;
+
+    return h(
+      "div",
+      { className: "wsr-changes" + (embedded === true ? " wsr-changesEmbedded" : "") },
+      h(
+        "div",
+        { className: "wsr-branchBar" },
+        h("span", { className: "wsr-branchName", title: branch }, branch),
+        isSvn ? h("span", { className: "wsr-vcsBadge" }, "SVN") : null,
+        !isSvn && status && status.isRepo === true ? h("span", { className: "wsr-branchMeta" }, "↑" + String(ahead) + " ↓" + String(behind)) : null,
+        h("span", { className: "wsr-flexSpacer" }),
+        h(
+          Tooltip,
+          { label: t("git.refresh") },
+          h(
+            Button,
+            { variant: "ghost", size: "sm", "aria-label": t("git.refresh"), disabled: git.loading === true, onClick: refreshGit },
+            h(Icon, { name: "refresh", size: 13 }),
+          ),
+        ),
+      ),
+      notice !== null
+        ? h("div", { className: "wsr-banner" + (notice.kind === "error" ? " wsr-bannerError" : "") }, notice.text)
+        : null,
+      h(
+        "div",
+        { className: "wsr-changesBody" },
+        h("div", { className: "wsr-changePane" }, list),
+        preview,
+      ),
+      isSvn === false && status && status.isRepo === true
+        ? h(
+            "div",
+            { className: "wsr-commitBar" },
+            h("input", {
+              className: "wsr-input",
+              type: "text",
+              value: message,
+              placeholder: t("git.commitPlaceholder"),
+              "aria-label": t("git.commitPlaceholder"),
+              onChange: function (event) { setMessage(event.target.value); },
+              onKeyDown: function (event) {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (message.trim() !== "") setConfirm({ kind: "commit" });
+                }
+              },
+            }),
+            h(
+              Button,
+              {
+                variant: "primary",
+                size: "sm",
+                disabled: busy === true || message.trim() === "",
+                onClick: function () { setConfirm({ kind: "commit" }); },
+              },
+              t("git.commit"),
+            ),
+          )
+        : null,
+      confirm !== null
+        ? h(Dialog, {
+            t: t,
+            tone: confirm.kind === "discard" ? "danger" : "",
+            title: confirm.kind === "discard" ? t("git.discard") : t("git.commit"),
+            message: confirm.kind === "discard"
+              ? tf(t, "git.confirmDiscard", { name: confirm.path })
+              : t("git.confirmCommit"),
+            busy: busy,
+            onCancel: function () { if (busy !== true) setConfirm(null); },
+            actions: [
+              { label: t("dialog.cancel"), onClick: function () { if (busy !== true) setConfirm(null); } },
+              {
+                tone: confirm.kind === "discard" ? "danger" : "primary",
+                label: confirm.kind === "discard" ? t("git.discard") : t("git.commit"),
+                onClick: function () {
+                  if (confirm.kind === "discard") {
+                    var path = confirm.path;
+                    setConfirm(null);
+                    runWrite("discard", { path: path });
+                  } else {
+                    commitNow();
+                  }
+                },
+              },
+            ],
+          })
+        : null,
+    );
+  }
+
+  function GitView(props) {
+    var client = props.client;
+    var sessionId = props.sessionId;
+    var git = props.git;
+    var gitRevision = props.gitRevision;
+    var refreshGit = props.refreshGit;
+    var t = props.t;
+    var setStatus = props.setStatus;
+
+    var viewPair = useState("changes");
+    var view = viewPair[0];
+    var setView = viewPair[1];
+    var status = git.status;
+    var isSvn = status !== null && status !== undefined && (status.isSvn === true || status.vcs === "svn");
+    var effectiveView = isSvn ? "changes" : view;
+
+    var logPair = useState({ loading: false, loadingMore: false, entries: [], error: "", hasMore: false });
+    var log = logPair[0];
+    var setLog = logPair[1];
+    var logSeqRef = useRef(0);
+    var graphPair = useState({ loading: false, loadingMore: false, text: "", error: "", hasMore: false, offset: 0, total: 0 });
+    var graph = graphPair[0];
+    var setGraph = graphPair[1];
+    var graphSeqRef = useRef(0);
+    var detailPair = useState({ loading: false, text: "", error: "", hash: undefined });
+    var detail = detailPair[0];
+    var setDetail = detailPair[1];
+
+    function loadLogPage(offset, append) {
+      if (typeof sessionId !== "string" || sessionId === "") return;
+      var seq = ++logSeqRef.current;
+      if (append === true) {
+        setLog(function (prev) { return Object.assign({}, prev, { loadingMore: true, error: "" }); });
+      } else {
+        setLog({ loading: true, loadingMore: false, entries: [], error: "", hasMore: false });
+      }
+      client.git("log", { sessionId: sessionId, offset: offset, limit: 50 })
+        .then(function (result) {
+          if (logSeqRef.current !== seq) return;
+          var page = Array.isArray(result.entries) ? result.entries : [];
+          var hasMore = result.hasMore === true;
+          setLog(function (prev) {
+            if (append !== true) {
+              return { loading: false, loadingMore: false, entries: page, error: "", hasMore: hasMore };
+            }
+            var seen = new Set(prev.entries.map(function (entry) { return entry.hashFull; }));
+            var added = page.filter(function (entry) { return !seen.has(entry.hashFull); });
+            return { loading: false, loadingMore: false, entries: prev.entries.concat(added), error: "", hasMore: hasMore };
+          });
+        })
+        .catch(function (error) {
+          if (logSeqRef.current !== seq) return;
+          setLog(function (prev) {
+            if (append === true) return Object.assign({}, prev, { loadingMore: false, error: Api.errorMessage(error) });
+            return { loading: false, loadingMore: false, entries: [], error: Api.errorMessage(error), hasMore: false };
+          });
+        });
+    }
+
+    function loadGraphPage(offset, append) {
+      if (typeof sessionId !== "string" || sessionId === "") return;
+      var seq = ++graphSeqRef.current;
+      if (append === true) {
+        setGraph(function (prev) { return Object.assign({}, prev, { loadingMore: true, error: "" }); });
+      } else {
+        setGraph({ loading: true, loadingMore: false, text: "", error: "", hasMore: false, offset: 0, total: 0 });
+      }
+      client.git("graph", { sessionId: sessionId, offset: offset, limit: 60 })
+        .then(function (result) {
+          if (graphSeqRef.current !== seq) return;
+          var chunk = typeof result.text === "string" ? result.text : "";
+          var nextOffset = typeof result.nextOffset === "number" ? result.nextOffset : offset + 60;
+          var total = typeof result.total === "number" ? result.total : nextOffset;
+          var hasMore = result.hasMore === true;
+          setGraph(function (prev) {
+            if (append !== true) {
+              return { loading: false, loadingMore: false, text: chunk, error: "", hasMore: hasMore, offset: nextOffset, total: total };
+            }
+            var combined = prev.text === "" || chunk === ""
+              ? prev.text + chunk
+              : prev.text + (prev.text.endsWith("\n") ? "" : "\n") + chunk;
+            return { loading: false, loadingMore: false, text: combined, error: "", hasMore: hasMore, offset: nextOffset, total: total };
+          });
+        })
+        .catch(function (error) {
+          if (graphSeqRef.current !== seq) return;
+          setGraph(function (prev) {
+            if (append === true) return Object.assign({}, prev, { loadingMore: false, error: Api.errorMessage(error) });
+            return { loading: false, loadingMore: false, text: "", error: Api.errorMessage(error), hasMore: false, offset: 0, total: 0 };
+          });
+        });
+    }
+
+    useEffect(function () {
+      if (typeof sessionId !== "string" || sessionId === "" || isSvn === true) return undefined;
+      if (effectiveView === "history") loadLogPage(0, false);
+      else if (effectiveView === "graph") loadGraphPage(0, false);
+      return undefined;
+    }, [effectiveView, sessionId, isSvn, gitRevision]);
+
+    function showCommit(hash) {
+      if (typeof sessionId !== "string" || sessionId === "") return;
+      setDetail({ loading: true, text: "", error: "", hash: hash });
+      client.git("show", { sessionId: sessionId, hash: hash })
+        .then(function (result) {
+          setDetail({ loading: false, text: typeof result.text === "string" ? result.text : "", error: "", hash: hash });
+        })
+        .catch(function (error) {
+          setDetail({ loading: false, text: "", error: Api.errorMessage(error), hash: hash });
+        });
+    }
+
+    function viewButton(key, label) {
+      return h(
+        "button",
+        {
+          type: "button",
+          className: "wsr-gitTab",
+          "data-active": effectiveView === key ? "true" : undefined,
+          onClick: function () { setView(key); },
+        },
+        label,
+      );
+    }
+
+    var body;
+    if (effectiveView === "changes") {
+      body = h(ChangesView, {
+        client: client,
+        sessionId: sessionId,
+        git: git,
+        gitRevision: gitRevision,
+        refreshGit: refreshGit,
+        t: t,
+        setStatus: setStatus,
+        embedded: true,
+      });
+    } else if (effectiveView === "history") {
+      body = h(
+        "div",
+        { className: "wsr-gitPane" },
+        h("div", { className: "wsr-gitPaneTitle" }, t("git.historyTitle")),
+        log.loading
+          ? h("div", { className: "wsr-empty" }, t("file.reading"))
+          : log.error && log.entries.length === 0
+            ? h("div", { className: "wsr-empty" }, log.error)
+            : h(
+                "div",
+                { className: "wsr-logList" },
+                log.entries.map(function (entry) {
+                  return h(
+                    "div",
+                    { key: entry.hashFull, className: "wsr-logRow", title: entry.subject, onClick: function () { showCommit(entry.hashFull); } },
+                    h("span", { className: "wsr-logHash" }, entry.hash),
+                    h("span", { className: "wsr-logSubject" }, entry.subject),
+                    h("span", { className: "wsr-logMeta" }, String(entry.author || "") + " · " + String(entry.date || "")),
+                  );
+                }),
+                h(
+                  "div",
+                  { className: "wsr-loadFooter" },
+                  log.error ? h("div", { className: "wsr-banner wsr-bannerError" }, log.error) : null,
+                  log.hasMore
+                    ? h(
+                        Button,
+                        { variant: "subtle", size: "sm", disabled: log.loadingMore, onClick: function () { loadLogPage(log.entries.length, true); } },
+                        log.loadingMore ? t("git.loadingMore") : t("git.loadMore"),
+                      )
+                    : log.entries.length > 0
+                      ? h("div", { className: "wsr-loadEnd" }, tf(t, "git.loadedAll", { count: String(log.entries.length) }))
+                      : null,
+                ),
+              ),
+        detail.hash !== undefined
+          ? h(
+              "div",
+              { className: "wsr-logDetail" },
+              h("div", { className: "wsr-diffTitle" }, t("git.showTitle") + " " + String(detail.hash).slice(0, 8)),
+              detail.loading
+                ? h("div", { className: "wsr-empty" }, t("file.reading"))
+                : h("pre", { className: "wsr-diffText" }, detail.text || detail.error || ""),
+            )
+          : null,
+      );
+    } else {
+      body = h(
+        "div",
+        { className: "wsr-gitPane" },
+        h("div", { className: "wsr-gitPaneTitle" }, t("git.graphTitle")),
+        graph.loading
+          ? h("div", { className: "wsr-empty" }, t("file.reading"))
+          : graph.error && graph.text === ""
+            ? h("div", { className: "wsr-empty" }, graph.error)
+            : h(
+                React.Fragment,
+                null,
+                h("pre", { className: "wsr-diffText" }, graph.text || ""),
+                h(
+                  "div",
+                  { className: "wsr-loadFooter" },
+                  graph.error ? h("div", { className: "wsr-banner wsr-bannerError" }, graph.error) : null,
+                  graph.hasMore
+                    ? h(
+                        Button,
+                        { variant: "subtle", size: "sm", disabled: graph.loadingMore, onClick: function () { loadGraphPage(graph.offset, true); } },
+                        graph.loadingMore ? t("git.loadingMore") : t("git.loadMore"),
+                      )
+                    : graph.total > 0
+                      ? h("div", { className: "wsr-loadEnd" }, tf(t, "git.loadedAll", { count: String(graph.total) }))
+                      : null,
+                ),
+              ),
+      );
+    }
+
+    return h(
+      "div",
+      { className: "wsr-git" },
+      h(
+        "div",
+        { className: "wsr-gitTabs" },
+        viewButton("changes", t("git.viewChanges")),
+        isSvn ? null : viewButton("history", t("git.viewHistory")),
+        isSvn ? null : viewButton("graph", t("git.viewGraph")),
+      ),
+      body,
+    );
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Search results                                                        *
+   * ------------------------------------------------------------------ */
+
+  function SearchResults(props) {
+    var search = props.search;
+    var t = props.t;
+    var expandedPair = useState({});
+    var expanded = expandedPair[0];
+    var setExpanded = expandedPair[1];
+    var replaceOpenPair = useState(false);
+    var replaceOpen = replaceOpenPair[0];
+    var setReplaceOpen = replaceOpenPair[1];
+
+    if (search.state === "idle") return null;
+
+    var summary;
+    if (search.state === "loading" || search.running === true) {
+      summary = t("search.working");
+    } else if (search.state === "error") {
+      summary = tf(t, "search.error", { message: search.error || "" });
+    } else if (search.mode === "content") {
+      summary = tf(t, "search.hits", { count: String(search.totalHits || 0) });
+    } else {
+      summary = tf(t, "search.count", { count: String((search.matches || []).length) });
+    }
+
+    var matches = Array.isArray(search.matches) ? search.matches : [];
+    var groups = Array.isArray(search.groups) ? search.groups : [];
+    var list;
+    if (search.state === "error") {
+      list = h("div", { className: "wsr-empty" }, summary);
+    } else if (search.mode === "name") {
+      if (matches.length === 0) {
+        list = search.running === true
+          ? h("div", { className: "wsr-empty" }, t("search.working"))
+          : h("div", { className: "wsr-empty" }, t("search.empty"));
+      } else {
+        list = h(
+          "div",
+          { className: "wsr-searchList" },
+          matches.map(function (match) {
+            var isDir = match.type === "directory";
+            return h(
+              "button",
+              {
+                key: match.path,
+                type: "button",
+                className: "wsr-searchRow",
+                title: match.path,
+                onClick: function () {
+                  if (isDir === true) props.onRevealDir(match.path);
+                  else props.onOpenFile(match.path);
+                },
+              },
+              h(Icon, { name: isDir ? "folder" : "file", size: 12 }),
+              h("span", { className: "wsr-searchPath" }, match.path),
+            );
+          }),
+        );
+      }
+    } else if (groups.length === 0) {
+      list = search.running === true
+        ? h("div", { className: "wsr-empty" }, t("search.working"))
+        : h("div", { className: "wsr-empty" }, t("search.empty"));
+    } else {
+      list = h(
+        "div",
+        { className: "wsr-searchList" },
+        groups.map(function (group) {
+          var items = Array.isArray(group.items) ? group.items : [];
+          var showAll = expanded[group.path] === true;
+          var visible = showAll ? items : items.slice(0, 50);
+          var hiddenCount = items.length - visible.length;
+          var fileName = Api.baseName(group.path);
+          return h(
+            "div",
+            { key: group.path, className: "wsr-hitGroup" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-hitGroupHead",
+                title: group.path,
+                onClick: function () { props.onOpenFile(group.path, items.length > 0 ? items[0].line : 1); },
+              },
+              h("span", { className: "wsr-hitGroupPath" }, fileName),
+              h("span", { className: "wsr-hitGroupDir" }, Api.parentPathOf(group.path)),
+              h("span", { className: "wsr-hitCount" }, String(group.hits)),
+            ),
+            visible.map(function (item, index) {
+              return h(
+                "button",
+                {
+                  key: String(item.line) + "-" + String(index),
+                  type: "button",
+                  className: "wsr-hitRow",
+                  title: t("search.hitAt", { line: item.line }),
+                  onClick: function () { props.onOpenFile(group.path, item.line); },
+                },
+                h("span", { className: "wsr-hitLine" }, String(item.line)),
+                h("span", { className: "wsr-hitText" }, highlightSegments(item.text || "", item.ranges || [])),
+              );
+            }),
+            hiddenCount > 0
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-hitMore",
+                    onClick: function () {
+                      setExpanded(function (prev) {
+                        var next = Object.assign({}, prev);
+                        next[group.path] = true;
+                        return next;
+                      });
+                    },
+                  },
+                  tf(t, "search.moreHits", { count: String(hiddenCount) }),
+                )
+              : showAll && items.length > 50
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "wsr-hitMore",
+                      onClick: function () {
+                        setExpanded(function (prev) {
+                          var next = Object.assign({}, prev);
+                          delete next[group.path];
+                          return next;
+                        });
+                      },
+                    },
+                    t("search.fewerHits"),
+                  )
+                : null,
+          );
+        }),
+      );
+    }
+
+    var replaceRow = null;
+    if (search.mode === "content") {
+      replaceRow = h(
+        React.Fragment,
+        null,
+        h(
+          "div",
+          { className: "wsr-replaceRow" },
+          h(
+            Button,
+            {
+              variant: "ghost",
+              size: "sm",
+              "aria-label": t("search.replaceToggle"),
+              title: t("search.replaceToggle"),
+              onClick: function () { setReplaceOpen(function (value) { return !value; }); },
+            },
+            h(Icon, { name: "edit", size: 12 }),
+            t("search.replaceToggle"),
+          ),
+          replaceOpen
+            ? h(
+                React.Fragment,
+                null,
+                h("input", {
+                  className: "wsr-input wsr-replaceInput",
+                  type: "text",
+                  value: props.replaceValue,
+                  placeholder: t("search.replacePlaceholder"),
+                  "aria-label": t("search.replacePlaceholder"),
+                  onChange: function (event) { props.onReplaceValueChange(event.target.value); },
+                }),
+                h(
+                  Button,
+                  {
+                    variant: "danger",
+                    size: "sm",
+                    disabled: props.replaceBusy === true || (search.groups || []).length === 0,
+                    onClick: props.onAskReplace,
+                  },
+                  t("search.replaceAll"),
+                ),
+              )
+            : null,
+        ),
+        props.replaceBusy === true && props.replaceProgress !== ""
+          ? h("div", { className: "wsr-banner" }, props.replaceProgress)
+          : null,
+        props.replaceReport !== null
+          ? h(
+              "div",
+              { className: "wsr-replaceReport" },
+              h(
+                "div",
+                { className: "wsr-replaceReportHead" },
+                h(
+                  "span",
+                  { className: "wsr-replaceReportTitle" },
+                  tf(t, "search.replaceReport", {
+                    files: String(props.replaceReport.files),
+                    count: String(props.replaceReport.count),
+                    skipped: String(props.replaceReport.skipped),
+                    failed: String(props.replaceReport.failed),
+                  }),
+                ),
+                h(
+                  Button,
+                  { variant: "ghost", size: "sm", "aria-label": t("search.replaceClose"), onClick: props.onDismissReport },
+                  h(Icon, { name: "close", size: 12 }),
+                ),
+              ),
+              props.replaceReport.skips && props.replaceReport.skips.length > 0
+                ? h(
+                    "div",
+                    { className: "wsr-replaceReportList" },
+                    h("div", { className: "wsr-replaceReportReason" }, t("search.replaceSkipped")),
+                    props.replaceReport.skips.map(function (item, index) {
+                      return h(
+                        "div",
+                        { key: "skip-" + String(index), className: "wsr-replaceReportRow" },
+                        h("span", { className: "wsr-replaceReportPath", title: item.path }, item.path),
+                        h("span", { className: "wsr-replaceReportReason" }, item.reason || ""),
+                      );
+                    }),
+                  )
+                : null,
+              props.replaceReport.errors && props.replaceReport.errors.length > 0
+                ? h(
+                    "div",
+                    { className: "wsr-replaceReportList" },
+                    h("div", { className: "wsr-replaceReportReason" }, t("search.replaceFailed")),
+                    props.replaceReport.errors.map(function (item, index) {
+                      return h(
+                        "div",
+                        { key: "error-" + String(index), className: "wsr-replaceReportRow" },
+                        h("span", { className: "wsr-replaceReportPath", title: item.path }, item.path || "—"),
+                        h("span", { className: "wsr-replaceReportReason", title: item.message }, item.message || ""),
+                      );
+                    }),
+                  )
+                : null,
+            )
+          : null,
+      );
+    }
+
+    return h(
+      "div",
+      { className: "wsr-searchPanel" },
+      h(
+        "div",
+        { className: "wsr-searchSummary" },
+        h("span", { className: "wsr-searchSummaryText" + (search.state === "error" ? " wsr-errorText" : "") }, summary),
+        search.partial === true ? h("span", { className: "wsr-searchWarn" }, t("search.partial")) : null,
+        h(
+          Button,
+          { variant: "ghost", size: "sm", onClick: props.onClear, "aria-label": t("search.clear") },
+          h(Icon, { name: "close", size: 12 }),
+          t("search.clear"),
+        ),
+      ),
+      replaceRow,
+      list,
+    );
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Tree + search pane                                                    *
+   * ------------------------------------------------------------------ */
+
+  function TreePane(props) {
+    var client = props.client;
+    var sessionId = props.sessionId;
+    var workspaceId = props.workspaceId;
+    var workspace = props.workspace;
+    var prefs = props.prefs;
+    var t = props.t;
+    var tabs = props.tabs;
+    var setTabs = props.setTabs;
+    var levels = props.levels;
+    var loadDir = props.loadDir;
+    var refreshTree = props.refreshTree;
+    var refreshing = props.refreshing;
+    var onOpenFile = props.onOpenFile;
+    var onOpenPath = props.onOpenPath;
+    var dirtyKeys = props.dirtyKeys;
+    var setStatus = props.setStatus;
+    var onFilesChanged = props.onFilesChanged;
+    var activeFilePath = props.activeFilePath;
+    var commitPrefs = props.commitPrefs;
+
+    var queryPair = useState("");
+    var query = queryPair[0];
+    var setQuery = queryPair[1];
+    var searchPair = useState({
+      query: "",
+      mode: "name",
+      state: "idle",
+      error: "",
+      matches: [],
+      groups: [],
+      totalHits: 0,
+      partial: false,
+      truncated: false,
+      running: false,
+    });
+    var search = searchPair[0];
+    var setSearch = searchPair[1];
+    var searchSeqRef = useRef(0);
+    var searchAbortRef = useRef(null);
+    var searchFlushRef = useRef(null);
+    var replaceOpenRef = useRef(false);
+    var replaceValuePair = useState("");
+    var replaceValue = replaceValuePair[0];
+    var setReplaceValue = replaceValuePair[1];
+    var replaceBusyPair = useState(false);
+    var replaceBusy = replaceBusyPair[0];
+    var setReplaceBusy = replaceBusyPair[1];
+    var replaceProgressPair = useState("");
+    var replaceProgress = replaceProgressPair[0];
+    var setReplaceProgress = replaceProgressPair[1];
+    var replaceReportPair = useState(null);
+    var replaceReport = replaceReportPair[0];
+    var setReplaceReport = replaceReportPair[1];
+    var replaceConfirmPair = useState(null);
+    var replaceConfirm = replaceConfirmPair[0];
+    var setReplaceConfirm = replaceConfirmPair[1];
+    var replaceAbortRef = useRef(null);
+    var replaceProgressAtRef = useRef(0);
+    var filtersPair = useState(false);
+    var filtersOpen = filtersPair[0];
+    var setFiltersOpen = filtersPair[1];
+    var presetMenuPair = useState(null);
+    var presetMenu = presetMenuPair[0];
+    var setPresetMenu = presetMenuPair[1];
+    var presetDeletePair = useState(null);
+    var presetDelete = presetDeletePair[0];
+    var setPresetDelete = presetDeletePair[1];
+    var presetPromptPair = useState(null);
+    var presetPrompt = presetPromptPair[0];
+    var setPresetPrompt = presetPromptPair[1];
+
+    var prefsRef = useRef(prefs);
+    prefsRef.current = prefs;
+    var tabsRef = useRef(tabs);
+    tabsRef.current = tabs;
+    var levelsRef = useRef(levels);
+    levelsRef.current = levels;
+
+    function abortSearch() {
+      if (searchAbortRef.current !== null) {
+        try { searchAbortRef.current.abort(); } catch (_ignored) { /* already aborted */ }
+        searchAbortRef.current = null;
+      }
+      if (searchFlushRef.current !== null) {
+        window.clearTimeout(searchFlushRef.current);
+        searchFlushRef.current = null;
+      }
+    }
+
+    useEffect(function () {
+      return function () {
+        abortSearch();
+        if (replaceAbortRef.current !== null) {
+          try { replaceAbortRef.current.abort(); } catch (_ignored) { /* already aborted */ }
+          replaceAbortRef.current = null;
+        }
+      };
+    }, []);
+
+    function idleSearch() {
+      return {
+        query: "",
+        mode: prefsRef.current.search.mode === "content" ? "content" : "name",
+        state: "idle",
+        error: "",
+        matches: [],
+        groups: [],
+        totalHits: 0,
+        partial: false,
+        truncated: false,
+        running: false,
+      };
+    }
+
+    function clearSearch() {
+      abortSearch();
+      searchSeqRef.current += 1;
+      setQuery("");
+      setSearch(idleSearch());
+    }
+
+    async function runSearch(rawQuery, modeOverride, prefsOverride) {
+      var trimmed = String(rawQuery || "").trim();
+      if (trimmed === "") {
+        clearSearch();
+        return;
+      }
+      if (Api.isDirectPathQuery(trimmed) === true) {
+        var opened = await onOpenPath(trimmed);
+        if (opened === true) clearSearch();
+        return;
+      }
+      abortSearch();
+      var requestId = ++searchSeqRef.current;
+      var prefsNow = prefsOverride || prefsRef.current.search;
+      var mode = modeOverride === "content" || modeOverride === "name"
+        ? modeOverride
+        : prefsNow.mode === "content" ? "content" : "name";
+      var controller = new AbortController();
+      searchAbortRef.current = controller;
+      var base = {
+        sessionId: sessionId,
+        q: trimmed,
+        case: prefsNow.caseSensitive === true ? "1" : "0",
+        caseSensitive: prefsNow.caseSensitive === true ? "1" : "0",
+        wholeWord: prefsNow.wholeWord === true ? "1" : "0",
+        regex: prefsNow.regex === true ? "1" : "0",
+        hidden: prefsNow.includeHidden === true ? "1" : "0",
+        gitignore: prefsNow.respectGitignore !== false ? "1" : "0",
+        include: prefsNow.include || "",
+        exclude: prefsNow.exclude || "",
+        excludeVcs: prefsNow.excludeVcsDirs !== false ? "1" : "0",
+        excludeNodeModules: prefsNow.excludeNodeModules !== false ? "1" : "0",
+        excludeBinary: prefsNow.excludeBinary !== false ? "1" : "0",
+        followSymlinks: prefsNow.noFollowSymlinks === false ? "1" : "0",
+        dotIgnore: prefsNow.respectDotIgnore !== false ? "1" : "0",
+      };
+      var nextState = {
+        query: trimmed,
+        mode: mode,
+        state: "loading",
+        error: "",
+        matches: [],
+        groups: [],
+        totalHits: 0,
+        partial: false,
+        truncated: false,
+        running: true,
+      };
+      setSearch(nextState);
+
+      if (mode === "name") {
+        var nameMatches = [];
+        var nameSeen = new Set();
+        var nameFailure = "";
+        var nameDone = false;
+        var nameFlushTimer = null;
+        function flushNames() {
+          if (nameFlushTimer !== null) {
+            window.clearTimeout(nameFlushTimer);
+            nameFlushTimer = null;
+          }
+          if (searchSeqRef.current !== requestId) return;
+          setSearch(function (prev) {
+            if (prev.query !== trimmed || prev.mode !== "name") return prev;
+            return Object.assign({}, prev, { matches: nameMatches.slice() });
+          });
+        }
+        function scheduleNames() {
+          if (nameFlushTimer !== null) return;
+          nameFlushTimer = window.setTimeout(function () {
+            nameFlushTimer = null;
+            flushNames();
+          }, 120);
+        }
+        try {
+          await client.resNames(base, function (frame) {
+            if (searchSeqRef.current !== requestId) return;
+            if (frame.type === "batch" && Array.isArray(frame.matches)) {
+              for (var index = 0; index < frame.matches.length; index += 1) {
+                var match = frame.matches[index];
+                if (!match || typeof match.path !== "string" || match.path === "") continue;
+                if (nameSeen.has(match.path)) continue;
+                nameSeen.add(match.path);
+                nameMatches.push({ path: match.path, type: match.type === "directory" ? "directory" : "file" });
+              }
+              scheduleNames();
+            } else if (frame.type === "done") {
+              nameDone = true;
+              nextState.truncated = frame.truncated === true;
+              nextState.partial = frame.partial === true || frame.truncated === true;
+            } else if (frame.type === "error") {
+              nameFailure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
+            }
+          }, controller.signal);
+          if (searchSeqRef.current !== requestId) return;
+          flushNames();
+          if (nameFailure !== "") {
+            setSearch(function (prev) {
+              if (prev.query !== trimmed || prev.mode !== "name") return prev;
+              return { query: trimmed, mode: "name", state: "error", error: nameFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+            });
+            return;
+          }
+          setSearch(function (prev) {
+            if (prev.query !== trimmed || prev.mode !== "name") return prev;
+            return Object.assign({}, prev, {
+              matches: nameMatches.slice(),
+              state: "done",
+              partial: nextState.partial === true,
+              truncated: nextState.truncated === true,
+              running: false,
+              error: "",
+            });
+          });
+        } catch (error) {
+          if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
+          setSearch(function (prev) {
+            if (prev.query !== trimmed || prev.mode !== "name") return prev;
+            return { query: trimmed, mode: "name", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+          });
+        }
+        return;
+      }
+
+      // content search
+      var groupMap = new Map();
+      var groupList = [];
+      var totalHits = 0;
+      var contentFailure = "";
+      var contentPartial = false;
+      var contentTruncated = false;
+      var contentDone = false;
+      var contentFlushTimer = null;
+      function flushContent(force) {
+        if (contentFlushTimer !== null) {
+          window.clearTimeout(contentFlushTimer);
+          contentFlushTimer = null;
+        }
+        if (searchSeqRef.current !== requestId) return;
+        setSearch(function (prev) {
+          if (prev.query !== trimmed || prev.mode !== "content") return prev;
+          return Object.assign({}, prev, {
+            groups: groupList.map(function (group) {
+              return { path: group.path, hits: group.hits, items: group.items.slice() };
+            }),
+            totalHits: totalHits,
+          });
+        });
+      }
+      function scheduleContent() {
+        if (contentFlushTimer !== null) return;
+        contentFlushTimer = window.setTimeout(function () {
+          contentFlushTimer = null;
+          flushContent(false);
+        }, 120);
+      }
+      try {
+        await client.resContent(base, function (frame) {
+          if (searchSeqRef.current !== requestId) return;
+          if (frame.type === "match") {
+            var path = typeof frame.path === "string" ? frame.path : "";
+            if (path === "") return;
+            var group = groupMap.get(path);
+            if (group === undefined) {
+              group = { path: path, hits: 0, items: [] };
+              groupMap.set(path, group);
+              groupList.push(group);
+            }
+            group.hits += 1;
+            group.items.push({
+              line: typeof frame.line === "number" ? frame.line : 0,
+              text: typeof frame.text === "string" ? frame.text.replace(/[\r\n]+$/, "") : "",
+              ranges: Array.isArray(frame.ranges) ? frame.ranges : [],
+            });
+            totalHits += 1;
+            scheduleContent();
+          } else if (frame.type === "done") {
+            contentDone = true;
+            contentPartial = frame.partial === true;
+            contentTruncated = frame.truncated === true;
+          } else if (frame.type === "error") {
+            contentFailure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
+          }
+        }, controller.signal);
+        if (searchSeqRef.current !== requestId) return;
+        flushContent(true);
+        if (contentFailure !== "") {
+          setSearch(function (prev) {
+            if (prev.query !== trimmed || prev.mode !== "content") return prev;
+            return { query: trimmed, mode: "content", state: "error", error: contentFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+          });
+          return;
+        }
+        setSearch(function (prev) {
+          if (prev.query !== trimmed || prev.mode !== "content") return prev;
+          return Object.assign({}, prev, {
+            groups: groupList.map(function (item) {
+              return { path: item.path, hits: item.hits, items: item.items.slice() };
+            }),
+            totalHits: totalHits,
+            matches: groupList.map(function (item) { return { path: item.path, type: "file" }; }),
+            state: "done",
+            partial: contentPartial === true,
+            truncated: contentTruncated === true,
+            running: false,
+            error: "",
+          });
+        });
+      } catch (error) {
+        if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
+        setSearch(function (prev) {
+          if (prev.query !== trimmed || prev.mode !== "content") return prev;
+          return { query: trimmed, mode: "content", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
+        });
+      }
+    }
+
+    function changeQuery(next) {
+      setQuery(next);
+      if (next.trim() === "" && search.state !== "idle") clearSearch();
+    }
+
+    function switchMode(mode) {
+      var nextSearchPrefs = Object.assign({}, prefsRef.current.search, { mode: mode });
+      commitPrefs({ search: nextSearchPrefs });
+      prefsRef.current = Object.assign({}, prefsRef.current, { search: nextSearchPrefs });
+      if (query.trim() !== "") void runSearch(query, mode, nextSearchPrefs);
+    }
+
+    function updateSearchPref(patch) {
+      var nextSearchPrefs = Object.assign({}, prefsRef.current.search, patch);
+      commitPrefs({ search: nextSearchPrefs });
+      prefsRef.current = Object.assign({}, prefsRef.current, { search: nextSearchPrefs });
+    }
+
+    function applySearchSetup(setup, doneMessage) {
+      var nextSearchPrefs = State.normalizeSearchPrefs(setup);
+      commitPrefs({ search: nextSearchPrefs });
+      prefsRef.current = Object.assign({}, prefsRef.current, { search: nextSearchPrefs });
+      if (query.trim() !== "") {
+        void runSearch(query, nextSearchPrefs.mode, nextSearchPrefs);
+      } else {
+        setSearch(Object.assign(idleSearch(), { mode: nextSearchPrefs.mode }));
+      }
+      if (typeof doneMessage === "string" && doneMessage !== "") {
+        setStatus({ text: doneMessage, tone: "" });
+      }
+    }
+
+    function savePreset(name) {
+      var trimmed = String(name || "").trim();
+      if (trimmed === "") return;
+      var latest = prefsRef.current;
+      var config = State.normalizeSearchPrefs(latest.search);
+      var existing = latest.searchPresets.some(function (preset) { return preset.name === trimmed; });
+      var entry = Object.assign({ name: trimmed }, config);
+      var nextPresets = existing
+        ? latest.searchPresets.map(function (preset) { return preset.name === trimmed ? entry : preset; })
+        : latest.searchPresets.concat([entry]);
+      commitPrefs({ searchPresets: nextPresets });
+      prefsRef.current = Object.assign({}, prefsRef.current, { searchPresets: nextPresets });
+      setPresetPrompt(null);
+      setStatus({
+        text: tf(t, existing ? "search.preset.updated" : "search.preset.saved", { name: trimmed }),
+        tone: "",
+      });
+    }
+
+    function presetItems() {
+      var searchPrefs = prefsRef.current.search;
+      var presetList = Array.isArray(prefsRef.current.searchPresets) ? prefsRef.current.searchPresets : [];
+      var active = presetList.find(function (preset) { return State.sameSearchPrefs(preset, searchPrefs); }) || null;
+      var rows = [
+        { id: "preset:save", label: t("search.preset.save") },
+      ];
+      if (presetList.length > 0) {
+        rows.push({ id: "preset:sep1", separator: true });
+        rows.push({ id: "preset:headerSwitch", header: true, label: t("search.preset.switchHeader") });
+        presetList.forEach(function (preset) {
+          rows.push({
+            id: "preset:apply:" + preset.name,
+            label: preset.name,
+            checked: active !== null && active.name === preset.name,
+          });
+        });
+        rows.push({ id: "preset:sep2", separator: true });
+        rows.push({ id: "preset:headerManage", header: true, label: t("search.preset.manageHeader") });
+        presetList.forEach(function (preset) {
+          rows.push({
+            id: "preset:delete:" + preset.name,
+            label: tf(t, "search.preset.delete", { name: preset.name }),
+            danger: true,
+          });
+        });
+      }
+      rows.push({ id: "preset:sep3", separator: true });
+      rows.push({
+        id: "preset:reset",
+        label: t("search.preset.reset"),
+        disabled: State.sameSearchPrefs(searchPrefs, State.DEFAULT_SEARCH_PREFS),
+      });
+      return rows;
+    }
+
+    function onPresetSelect(id) {
+      setPresetMenu(null);
+      if (id === "preset:save") {
+        var active = prefsRef.current.searchPresets.find(function (preset) {
+          return State.sameSearchPrefs(preset, prefsRef.current.search);
+        });
+        setPresetPrompt({
+          title: t("search.preset.name"),
+          placeholder: t("search.preset.placeholder"),
+          initialValue: active ? active.name : "",
+        });
+        return;
+      }
+      if (id.indexOf("preset:apply:") === 0) {
+        var applyName = id.slice("preset:apply:".length);
+        var preset = prefsRef.current.searchPresets.find(function (item) { return item.name === applyName; });
+        if (preset) applySearchSetup(preset, tf(t, "search.preset.applied", { name: applyName }));
+        return;
+      }
+      if (id.indexOf("preset:delete:") === 0) {
+        var deleteName = id.slice("preset:delete:".length);
+        if (prefsRef.current.searchPresets.some(function (item) { return item.name === deleteName; })) {
+          setPresetDelete(deleteName);
+        }
+        return;
+      }
+      if (id === "preset:reset") {
+        applySearchSetup(State.DEFAULT_SEARCH_PREFS, t("search.preset.resetDone"));
+      }
+    }
+
+    function revealDirectory(dirPath) {
+      var parts = String(dirPath || "").split("/").filter(function (part) { return part !== ""; });
+      var expanded = tabsRef.current.tree.expanded.slice();
+      if (expanded.indexOf("") === -1) expanded.push("");
+      var current = "";
+      for (var index = 0; index < parts.length; index += 1) {
+        current = current === "" ? parts[index] : current + "/" + parts[index];
+        if (expanded.indexOf(current) === -1) expanded.push(current);
+      }
+      if (expanded.indexOf(dirPath) === -1) expanded.push(dirPath);
+      setTabs(function (prev) { return State.setExpanded(prev, expanded); });
+      var dirs = [""].concat(expanded);
+      var unique = [];
+      dirs.forEach(function (dir) { if (unique.indexOf(dir) === -1) unique.push(dir); });
+      void Promise.all(unique.map(function (dir) {
+        var level = levelsRef.current[dir];
+        if (level !== undefined && level.status === "ready" && dir !== dirPath) return Promise.resolve(null);
+        return loadDir(dir, { force: true, silent: true });
+      }));
+      clearSearch();
+    }
+
+    function askReplace() {
+      if (search.query.trim() === "" || (search.groups || []).length === 0) {
+        setStatus({ text: t("search.replaceEmpty"), tone: "error" });
+        return;
+      }
+      var sample = search.groups.slice(0, 3).map(function (group) { return group.path; }).join(", ");
+      setReplaceConfirm({ files: search.groups.length, count: search.totalHits || 0, sample: sample });
+    }
+
+    async function runWorkspaceReplace() {
+      setReplaceConfirm(null);
+      if (replaceBusy === true) return;
+      var trimmed = search.query.trim();
+      if (trimmed === "" || (search.groups || []).length === 0) return;
+      setReplaceBusy(true);
+      setReplaceProgress(t("search.replacing"));
+      setReplaceReport(null);
+      replaceProgressAtRef.current = 0;
+      var controller = new AbortController();
+      replaceAbortRef.current = controller;
+      var prefsNow = prefsRef.current.search;
+      var skipPaths = tabsRef.current.instances
+        .filter(function (row) {
+          return row !== null && row !== undefined && row.external !== true && typeof row.path === "string" && row.path !== "" && dirtyKeys.has(row.key);
+        })
+        .map(function (row) { return row.path; });
+      var files = 0;
+      var count = 0;
+      var failed = 0;
+      var skipped = 0;
+      var failure = "";
+      var replacedPaths = new Set();
+      var skips = [];
+      var errors = [];
+      try {
+        await client.replace(
+          {
+            sessionId: sessionId,
+            q: trimmed,
+            replacement: replaceValue,
+            caseSensitive: prefsNow.caseSensitive === true,
+            wholeWord: prefsNow.wholeWord === true,
+            regex: prefsNow.regex === true,
+            excludeVcs: prefsNow.excludeVcsDirs !== false,
+            excludeNodeModules: prefsNow.excludeNodeModules !== false,
+            excludeBinary: prefsNow.excludeBinary !== false,
+            followSymlinks: prefsNow.noFollowSymlinks === false,
+            dotIgnore: prefsNow.respectDotIgnore !== false,
+            includeHidden: prefsNow.includeHidden === true,
+            gitignore: prefsNow.respectGitignore !== false,
+            include: prefsNow.include || "",
+            exclude: prefsNow.exclude || "",
+            skipPaths: skipPaths,
+          },
+          function (frame) {
+            if (frame.type === "replaced") {
+              files += 1;
+              count += typeof frame.count === "number" ? frame.count : 0;
+              if (typeof frame.path === "string") replacedPaths.add(frame.path);
+            } else if (frame.type === "skip") {
+              skipped += 1;
+              skips.push({ path: typeof frame.path === "string" ? frame.path : "", reason: typeof frame.reason === "string" ? frame.reason : "" });
+            } else if (frame.type === "error") {
+              failed += 1;
+              var message = typeof frame.message === "string" ? frame.message : "";
+              if (failure === "") failure = message;
+              errors.push({ path: typeof frame.path === "string" ? frame.path : "", message: message });
+            }
+            var now = Date.now();
+            if (now - replaceProgressAtRef.current >= 120) {
+              replaceProgressAtRef.current = now;
+              setReplaceProgress(tf(t, "search.replacing", { files: String(files), count: String(count) }));
+            }
+          },
+          controller.signal,
+        );
+      } catch (error) {
+        if (!controller.signal.aborted) failure = Api.errorMessage(error);
+      } finally {
+        replaceAbortRef.current = null;
+        setReplaceBusy(false);
+        setReplaceProgress("");
+      }
+      if (replacedPaths.size > 0) {
+        if (typeof onFilesChanged === "function") onFilesChanged(Array.from(replacedPaths));
+        await refreshTree();
+      }
+      if (skips.length > 0 || errors.length > 0) {
+        setReplaceReport({ files: files, count: count, skipped: skipped, failed: failed, skips: skips, errors: errors });
+      }
+      if (failure !== "" && files === 0) {
+        setStatus({ text: tf(t, "git.actionFailed", { message: failure }), tone: "error" });
+        return;
+      }
+      setStatus({
+        text: files > 0
+          ? skipped + failed > 0
+            ? tf(t, "search.replaceDoneSkipped", { files: String(files), count: String(count), skipped: String(skipped), failed: String(failed) })
+            : tf(t, "search.replaceDone", { files: String(files), count: String(count) })
+          : t("search.replaceEmpty"),
+        tone: "",
+      });
+    }
+
+    function visibleTreeRows() {
+      var rows = [];
+      function visit(dir, depth) {
+        var level = levels[dir];
+        if (level === undefined) {
+          rows.push({
+            kind: "notice",
+            key: dir + ":unloaded",
+            dir: dir,
+            depth: depth,
+            text: dir === "" ? t("tree.loading") : t("tree.unloaded"),
+          });
+          return;
+        }
+        var entries = level.status === "ready" || (level.entries && level.entries.length > 0)
+          ? sortEntries(level.entries || [], prefs.treeSort)
+          : [];
+        if (level.status === "loading" && entries.length === 0) {
+          rows.push({ kind: "notice", key: dir + ":loading", dir: dir, depth: depth, text: t("tree.loading") });
+          return;
+        }
+        if (level.status === "error" && entries.length === 0) {
+          rows.push({ kind: "error", key: dir + ":error", dir: dir, depth: depth, error: level.error || "" });
+          return;
+        }
+        if (entries.length === 0) {
+          rows.push({
+            kind: "notice",
+            key: dir + ":empty",
+            dir: dir,
+            depth: depth,
+            text: dir === "" ? t("tree.empty") : t("tree.emptyDir"),
+          });
+          return;
+        }
+        entries.forEach(function (entry) {
+          var isDir = entry.type === "directory";
+          var open = isDir && tabs.tree.expanded.indexOf(entry.path) !== -1;
+          rows.push({
+            kind: "entry",
+            path: entry.path,
+            name: entry.name,
+            type: entry.type,
+            depth: depth,
+            open: open,
+            leaf: isDir !== true,
+          });
+          if (isDir && open) visit(entry.path, depth + 1);
+        });
+      }
+      visit("", 0);
+      return rows;
+    }
+
+    function compactTreeRows(rows) {
+      function directChildren(list, start) {
+        var parentDepth = list[start].depth;
+        var out = [];
+        for (var index = start + 1; index < list.length && list[index].depth > parentDepth; index += 1) {
+          if (list[index].depth === parentDepth + 1) out.push(index);
+        }
+        return out;
+      }
+      function fold(list) {
+        var out = [];
+        var index = 0;
+        while (index < list.length) {
+          var row = list[index];
+          var chain = [row];
+          if (row.kind === "entry" && row.type === "directory" && row.open === true) {
+            var cursor = index;
+            for (;;) {
+              var children = directChildren(list, cursor);
+              if (children.length !== 1) break;
+              var child = list[children[0]];
+              if (child.kind !== "entry" || child.type !== "directory") break;
+              chain.push(child);
+              if (child.open !== true) break;
+              cursor = children[0];
+            }
+          }
+          if (chain.length > 1) {
+            var head = chain[0];
+            var tail = chain[chain.length - 1];
+            var shift = tail.depth - head.depth;
+            out.push(Object.assign({}, head, {
+              key: head.path,
+              name: chain.map(function (segment) { return segment.name; }).join("/"),
+              open: tail.open === true,
+              chainPaths: chain.map(function (segment) { return segment.path; }),
+              leaf: false,
+            }));
+            var descendants = [];
+            var next = index + 1;
+            while (next < list.length && list[next].depth > head.depth) {
+              if (list[next].depth > tail.depth && list[next].kind === "entry") {
+                descendants.push(Object.assign({}, list[next], { depth: list[next].depth - shift }));
+              }
+              next += 1;
+            }
+            var folded = fold(descendants);
+            for (var childIndex = 0; childIndex < folded.length; childIndex += 1) out.push(folded[childIndex]);
+            index = next;
+            continue;
+          }
+          out.push(row);
+          index += 1;
+        }
+        return out;
+      }
+      return fold(rows);
+    }
+
+    function toggleDirectory(path, chainPaths) {
+      var current = tabsRef.current.tree.expanded.slice();
+      if (Array.isArray(chainPaths) && chainPaths.length > 1) {
+        var tail = chainPaths[chainPaths.length - 1];
+        if (current.indexOf(tail) !== -1) {
+          var prefix = tail + "/";
+          var kept = current.filter(function (dir) { return dir !== tail && dir.indexOf(prefix) !== 0; });
+          setTabs(function (prev) { return State.setExpanded(prev, kept); });
+        } else {
+          chainPaths.forEach(function (dir) {
+            if (current.indexOf(dir) === -1) current.push(dir);
+          });
+          setTabs(function (prev) { return State.setExpanded(prev, current); });
+          void loadDir(tail, { force: true, silent: true, keepEntries: true });
+        }
+        return;
+      }
+      var expanded = current.indexOf(path) !== -1;
+      if (expanded) {
+        var dropPrefix = path + "/";
+        setTabs(function (prev) {
+          return State.setExpanded(prev, prev.tree.expanded.filter(function (dir) {
+            return dir !== path && dir.indexOf(dropPrefix) !== 0;
+          }));
+        });
+      } else {
+        setTabs(function (prev) {
+          return State.setExpanded(prev, prev.tree.expanded.concat([path]));
+        });
+        void loadDir(path, { force: true, silent: true, keepEntries: true });
+      }
+    }
+
+    var treeRows = visibleTreeRows();
+    if (prefs.treeCompact !== false) treeRows = compactTreeRows(treeRows);
+    var treeNodes = treeRows.map(function (row) {
+      var basePad = 8 + row.depth * 14;
+      if (row.kind === "notice") {
+        return h(
+          "div",
+          { key: row.key, className: "wsr-treeNotice", style: { paddingLeft: basePad + "px" } },
+          row.text,
+        );
+      }
+      if (row.kind === "error") {
+        return h(
+          "div",
+          { key: row.key, className: "wsr-treeNotice wsr-treeError", style: { paddingLeft: basePad + "px" } },
+          tf(t, "app.treeFailed", { message: row.error }),
+          " ",
+          h(
+            "button",
+            { type: "button", className: "wsr-linkBtn", onClick: function () { void loadDir(row.dir, { force: true }); } },
+            t("search.submit"),
+          ),
+        );
+      }
+      var isDir = row.type === "directory";
+      var active = isDir === false && activeFilePath === row.path;
+      var title = Array.isArray(row.chainPaths) && row.chainPaths.length > 0
+        ? row.chainPaths[row.chainPaths.length - 1]
+        : row.path;
+      return h(
+        "button",
+        {
+          key: row.path,
+          type: "button",
+          className: "treeRow" + (active ? " active" : ""),
+          "data-chain": Array.isArray(row.chainPaths) && row.chainPaths.length > 1 ? "true" : undefined,
+          style: { paddingLeft: basePad + "px" },
+          title: title,
+          "data-entry-type": row.type,
+          "aria-expanded": isDir ? (row.open ? "true" : "false") : undefined,
+          onClick: function () {
+            if (isDir === true) toggleDirectory(row.path, row.chainPaths);
+            else onOpenFile(row.path, 1);
+          },
+        },
+        h("span", { className: "wsr-treeChevron" }, isDir ? h(Icon, { name: row.open ? "chevronDown" : "chevronRight", size: 11 }) : null),
+        h("span", { className: "wsr-treeIcon" }, h(Icon, { name: isDir ? "folder" : "file", size: 12 })),
+        h("span", { className: "wsr-treeName" }, row.name),
+      );
+    });
+
+    var showSearch = search.state !== "idle";
+    var treeBody;
+    if (showSearch === true) {
+      treeBody = h(SearchResults, {
+        search: search,
+        t: t,
+        replaceValue: replaceValue,
+        onReplaceValueChange: setReplaceValue,
+        replaceBusy: replaceBusy,
+        replaceProgress: replaceProgress,
+        replaceReport: replaceReport,
+        onDismissReport: function () { setReplaceReport(null); },
+        onAskReplace: askReplace,
+        onOpenFile: onOpenFile,
+        onRevealDir: revealDirectory,
+        onClear: clearSearch,
+      });
+    } else {
+      treeBody = h("div", { id: "tree", className: "wsr-tree", "aria-label": t("tree.title") }, treeNodes);
+    }
+
+    var filterPanel = filtersOpen === true
+      ? h(
+          "div",
+          { className: "wsr-filters" },
+          h(
+            "label",
+            { className: "wsr-filterField" },
+            h("span", null, t("search.include")),
+            h("textarea", {
+              rows: 2,
+              value: prefs.search.include,
+              onChange: function (event) { updateSearchPref({ include: event.target.value }); },
+            }),
+          ),
+          h(
+            "label",
+            { className: "wsr-filterField" },
+            h("span", null, t("search.exclude")),
+            h("textarea", {
+              rows: 2,
+              value: prefs.search.exclude,
+              onChange: function (event) { updateSearchPref({ exclude: event.target.value }); },
+            }),
+          ),
+          h(
+            "div",
+            { className: "wsr-filterChecks" },
+            [
+              ["caseSensitive", "search.case"],
+              ["wholeWord", "search.word"],
+              ["regex", "search.regex"],
+              ["includeHidden", "search.hidden"],
+              ["respectGitignore", "search.gitignore"],
+              ["excludeVcsDirs", "search.excludeVcs"],
+              ["excludeNodeModules", "search.excludeNodeModules"],
+              ["excludeBinary", "search.excludeBinary"],
+              ["noFollowSymlinks", "search.noFollowSymlinks"],
+              ["respectDotIgnore", "search.respectDotIgnore"],
+            ].map(function (pair) {
+              var key = pair[0];
+              return h(
+                "label",
+                { key: key, className: "wsr-check" },
+                h("input", {
+                  type: "checkbox",
+                  checked: prefs.search[key] === true,
+                  onChange: function (event) {
+                    var patch = {};
+                    patch[key] = event.target.checked;
+                    updateSearchPref(patch);
+                  },
+                }),
+                h("span", null, t(pair[1])),
+              );
+            }),
+          ),
+          h(
+            "div",
+            { className: "wsr-filterFoot" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-inlineBtnGhost",
+                onClick: function () {
+                  var active = prefsRef.current.searchPresets.find(function (preset) {
+                    return State.sameSearchPrefs(preset, prefsRef.current.search);
+                  });
+                  setPresetPrompt({
+                    title: t("search.preset.name"),
+                    placeholder: t("search.preset.placeholder"),
+                    initialValue: active ? active.name : "",
+                  });
+                },
+              },
+              t("search.preset.saveShort"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-inlineBtnGhost",
+                onClick: function () {
+                  applySearchSetup(State.DEFAULT_SEARCH_PREFS, t("search.preset.resetDone"));
+                },
+              },
+              t("search.filterReset"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "wsr-inlineBtnGhost",
+                onClick: function () { setFiltersOpen(false); },
+              },
+              t("search.filterDone"),
+            ),
+          ),
+        )
+      : null;
+
+    var activePreset = (prefs.searchPresets || []).find(function (preset) {
+      return State.sameSearchPrefs(preset, prefs.search);
+    }) || null;
+    var presetButton = h(
+      Button,
+      {
+        variant: "ghost",
+        size: "sm",
+        "aria-label": t("search.presets"),
+        title: activePreset !== null
+          ? tf(t, "search.presetsActive", { name: activePreset.name })
+          : t("search.presetsTitle"),
+        "data-pressed": activePreset !== null ? "true" : undefined,
+        "aria-haspopup": "menu",
+        "aria-expanded": presetMenu !== null ? "true" : "false",
+        onClick: function (event) {
+          var rect = event && event.currentTarget && event.currentTarget.getBoundingClientRect
+            ? event.currentTarget.getBoundingClientRect()
+            : null;
+          setPresetMenu(rect ? { x: rect.left, y: rect.bottom + 2 } : { x: 60, y: 120 });
+        },
+      },
+      h(Icon, { name: "bookmark", size: 12 }),
+    );
+
+    return h(
+      "aside",
+      { className: "wsr-treePane" },
+      h(
+        "div",
+        { className: "wsr-paneHead" },
+        h("span", { className: "wsr-paneTitle" }, h(Icon, { name: "folder", size: 13 }), t("tree.title")),
+        h(
+          Tooltip,
+          { label: t("tree.refresh") },
+          h(
+            Button,
+            {
+              id: "refresh",
+              variant: "ghost",
+              size: "sm",
+              "aria-label": t("tree.refresh"),
+              disabled: refreshing === true,
+              onClick: function () { void refreshTree(); },
+            },
+            h(Icon, { name: "refresh", size: 13 }),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-searchBar" },
+        h(
+          "div",
+          { className: "wsr-modeSwitch", role: "group", "aria-label": t("search.modeSwitch") },
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-modeBtn",
+              "data-active": (prefs.search.mode === "content" ? "content" : "name") === "name" ? "true" : undefined,
+              onClick: function () { switchMode("name"); },
+            },
+            t("search.modeName"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-modeBtn",
+              "data-active": prefs.search.mode === "content" ? "true" : undefined,
+              onClick: function () { switchMode("content"); },
+            },
+            t("search.modeContent"),
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-searchInputRow" },
+          h("input", {
+            id: "searchInput",
+            className: "wsr-input",
+            type: "text",
+            value: query,
+            placeholder: prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
+            "aria-label": prefs.search.mode === "content" ? t("search.placeholderContent") : t("search.placeholderName"),
+            onChange: function (event) { changeQuery(event.target.value); },
+            onKeyDown: function (event) {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void runSearch(query, prefs.search.mode);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                clearSearch();
+              }
+            },
+          }),
+          h(
+            Button,
+            {
+              variant: "subtle",
+              size: "sm",
+              "aria-label": t("search.submit"),
+              onClick: function () { void runSearch(query, prefs.search.mode); },
+            },
+            h(Icon, { name: "search", size: 12 }),
+          ),
+          h(
+            Button,
+            {
+              variant: "ghost",
+              size: "sm",
+              "data-pressed": filtersOpen ? "true" : undefined,
+              "aria-label": t("search.filter"),
+              title: t("search.filter"),
+              onClick: function () { setFiltersOpen(function (value) { return !value; }); },
+            },
+            t("search.filter"),
+          ),
+          presetButton,
+        ),
+        filterPanel,
+      ),
+      treeBody,
+      replaceConfirm !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("search.replaceTitle"),
+            message: tf(t, "search.replaceMessage", {
+              files: String(replaceConfirm.files),
+              count: String(replaceConfirm.count),
+              sample: replaceConfirm.sample,
+            }),
+            busy: replaceBusy,
+            onCancel: function () { if (replaceBusy !== true) setReplaceConfirm(null); },
+            actions: [
+              { label: t("dialog.cancel"), onClick: function () { if (replaceBusy !== true) setReplaceConfirm(null); } },
+              { tone: "danger", label: t("dialog.replace"), onClick: function () { void runWorkspaceReplace(); } },
+            ],
+          })
+        : null,
+      presetMenu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: presetMenu.x,
+            y: presetMenu.y,
+            items: presetItems(),
+            onClose: function () { setPresetMenu(null); },
+            onSelect: onPresetSelect,
+          })
+        : null,
+      presetDelete !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("search.preset.deleteTitle"),
+            message: tf(t, "search.preset.deleteMessage", { name: presetDelete }),
+            onCancel: function () { setPresetDelete(null); },
+            actions: [
+              { label: t("dialog.cancel"), onClick: function () { setPresetDelete(null); } },
+              {
+                tone: "danger",
+                label: t("search.preset.deleteAction"),
+                onClick: function () {
+                  var name = presetDelete;
+                  var nextPresets = prefsRef.current.searchPresets.filter(function (preset) { return preset.name !== name; });
+                  commitPrefs({ searchPresets: nextPresets });
+                  prefsRef.current = Object.assign({}, prefsRef.current, { searchPresets: nextPresets });
+                  setPresetDelete(null);
+                  setStatus({ text: tf(t, "search.preset.deleted", { name: name }), tone: "" });
+                },
+              },
+            ],
+          })
+        : null,
+      presetPrompt !== null
+        ? h(PromptDialog, {
+            t: t,
+            title: presetPrompt.title,
+            placeholder: presetPrompt.placeholder,
+            initialValue: presetPrompt.initialValue,
+            onCancel: function () { setPresetPrompt(null); },
+            onSubmit: savePreset,
+          })
+        : null,
+    );
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Workbench (per workspace)                                             *
+   * ------------------------------------------------------------------ */
+
+  /* ------------------------------------------------------------------ *
+   * Terminal page (L2 Phase 4): xterm in the standalone UI, host PTY      *
+   * service bridged through the DSH thin shell (`webTerminals`).          *
+   * ------------------------------------------------------------------ */
+
+  function TerminalTabBody(props) {
+    var t = typeof props.t === "function" ? props.t : function (key) { return key; };
+    var row = props.row;
+    var screenRef = useRef(null);
+    var termRef = useRef(null);
+    var fitRef = useRef(null);
+    var lastRevisionRef = useRef(0);
+    var wroteScreenRef = useRef(false);
+    var resyncedRef = useRef(false);
+    var focusedRef = useRef(false);
+    var stateSource = terminalStateSourceFor(row.key);
+    var hostState = State.useSource(stateSource, function (value) { return value; });
+    var runtimeErrorPair = useState("");
+    var runtimeError = runtimeErrorPair[0];
+    var setRuntimeError = runtimeErrorPair[1];
+
+    useEffect(function () {
+      if (!embeddedShell) return undefined;
+      if (typeof row.sessionId !== "string" || row.sessionId === "") return undefined;
+      if (typeof row.contentId !== "string" || row.contentId === "") return undefined;
+      lastRevisionRef.current = 0;
+      wroteScreenRef.current = false;
+      resyncedRef.current = false;
+      focusedRef.current = false;
+      stateSource.set(null);
+      postToShell("wsr:term-open", {
+        key: row.key,
+        sessionId: row.sessionId,
+        contentId: row.contentId,
+        terminalId: typeof row.terminalId === "string" && row.terminalId !== "" ? row.terminalId : undefined,
+      });
+      return function () {
+        postToShell("wsr:term-release", { key: row.key });
+      };
+    }, [row.key, row.sessionId, row.contentId, row.terminalId]);
+
+    useEffect(function () {
+      if (!embeddedShell) return undefined;
+      var alive = true;
+      var term = null;
+      var fit = null;
+      var unsubscribe = null;
+      var observer = null;
+      var fitRaf = 0;
+      var source = terminalStateSourceFor(row.key);
+      setRuntimeError("");
+
+      function scheduleFit() {
+        if (!alive || term === null || fit === null || fitRaf !== 0) return;
+        fitRaf = window.requestAnimationFrame(function () {
+          fitRaf = 0;
+          if (!alive || term === null || fit === null) return;
+          terminalFit(term, fit, source.getSnapshot(), row.key);
+        });
+      }
+
+      function applyState(state) {
+        if (!alive || term === null || !state) return;
+        var render = state.render;
+        if (render && typeof render.revision === "number" && render.revision > lastRevisionRef.current && render.frame) {
+          lastRevisionRef.current = render.revision;
+          var frame = render.frame;
+          try {
+            if (frame.type === "snapshot") {
+              wroteScreenRef.current = true;
+              term.reset();
+              if (frame.info && typeof frame.info.cols === "number" && typeof frame.info.rows === "number") {
+                term.resize(frame.info.cols, frame.info.rows);
+              }
+              term.write(String(frame.screen || ""), function () {
+                postToShell("wsr:term-ack", { key: row.key, revision: render.revision });
+              });
+            } else if (frame.type === "output") {
+              if (wroteScreenRef.current !== true && resyncedRef.current !== true) {
+                resyncedRef.current = true;
+                postToShell("wsr:term-connect", { key: row.key });
+              }
+              term.write(String(frame.data || ""), function () {
+                postToShell("wsr:term-ack", { key: row.key, revision: render.revision });
+              });
+            } else {
+              postToShell("wsr:term-ack", { key: row.key, revision: render.revision });
+            }
+          } catch (_writeFailed) {
+            postToShell("wsr:term-ack", { key: row.key, revision: render.revision });
+          }
+        }
+        var writable = state.writable === true;
+        try {
+          if (term.options && term.options.disableStdin === writable) term.options.disableStdin = writable !== true;
+        } catch (_optionsUnavailable) {
+          /* options are best effort */
+        }
+        if (state.phase === "connected" && writable && focusedRef.current !== true) {
+          focusedRef.current = true;
+          try {
+            term.focus();
+          } catch (_focusUnavailable) {
+            /* focus is cosmetic */
+          }
+        }
+        if (state.phase === "connected" && writable) scheduleFit();
+      }
+
+      loadTerminalRuntime()
+        .then(function (runtime) {
+          if (!alive) return;
+          var screen = screenRef.current;
+          if (!screen) return;
+          try {
+            term = new runtime.Terminal({
+              cursorBlink: true,
+              fontFamily: terminalFontStack(screen),
+              fontSize: 12,
+              lineHeight: 1.2,
+              scrollback: 1000,
+              theme: terminalThemeOf(screen),
+            });
+            fit = new runtime.FitAddon();
+            term.loadAddon(fit);
+            term.open(screen);
+          } catch (error) {
+            setRuntimeError(Api.errorMessage(error) || "terminal runtime failed");
+            return;
+          }
+          termRef.current = term;
+          fitRef.current = fit;
+          term.onData(function (data) {
+            postToShell("wsr:term-write", { key: row.key, data: data });
+          });
+          if (typeof source.subscribe === "function") {
+            unsubscribe = source.subscribe(function () {
+              applyState(source.getSnapshot());
+            });
+          }
+          applyState(source.getSnapshot());
+          if (typeof ResizeObserver === "function") {
+            var lastWidth = -1;
+            var lastHeight = -1;
+            observer = new ResizeObserver(function (entries) {
+              var rect = entries && entries[0] && entries[0].contentRect;
+              var width = rect ? Math.round(rect.width) : -1;
+              var height = rect ? Math.round(rect.height) : -1;
+              if (width === lastWidth && height === lastHeight) return;
+              lastWidth = width;
+              lastHeight = height;
+              scheduleFit();
+            });
+            observer.observe(screen);
+          } else {
+            window.addEventListener("resize", scheduleFit);
+          }
+        })
+        .catch(function (error) {
+          if (!alive) return;
+          setRuntimeError(Api.errorMessage(error) || "terminal runtime failed");
+        });
+
+      return function () {
+        alive = false;
+        if (fitRaf !== 0) {
+          try {
+            window.cancelAnimationFrame(fitRaf);
+          } catch (_cancelUnavailable) {
+            /* ignore */
+          }
+          fitRaf = 0;
+        }
+        if (unsubscribe !== null) {
+          try {
+            unsubscribe();
+          } catch (_unsubscribeFailed) {
+            /* ignore */
+          }
+        }
+        if (observer !== null) {
+          try {
+            observer.disconnect();
+          } catch (_disconnectFailed) {
+            /* ignore */
+          }
+        } else {
+          window.removeEventListener("resize", scheduleFit);
+        }
+        if (term !== null) {
+          try {
+            term.dispose();
+          } catch (_disposeFailed) {
+            /* ignore */
+          }
+        }
+        termRef.current = null;
+        fitRef.current = null;
+      };
+    }, [row.key]);
+
+    var writable = hostState !== null && hostState !== undefined && hostState.writable === true;
+    var phase = hostState !== null && hostState !== undefined ? hostState.phase : undefined;
+    var info = hostState !== null && hostState !== undefined ? hostState.info : undefined;
+    var ended = info !== undefined && info !== null && info.state === "exited";
+    var missing = hostState !== null && hostState !== undefined && hostState.issue === "missingTerminal";
+    var retry = phase === "failed" || phase === "disconnected";
+    var rowLabel = row.name || t("tab.terminal");
+    var statusText = terminalStatusText(t, hostState);
+    var notice = "";
+    if (runtimeError !== "") notice = tf(t, "terminal.failedDetail", { message: runtimeError });
+    else if (hostState && hostState.issue === "inputFull") notice = t("terminal.inputFull");
+    else if (hostState && hostState.phase === "failed" && hostState.error) notice = tf(t, "terminal.failedDetail", { message: hostState.error });
+    function reconnect() {
+      if (phase === "disconnected") postToShell("wsr:term-connect", { key: row.key });
+      else postToShell("wsr:term-refresh", { key: row.key });
+    }
+    return h(
+      "div",
+      { className: "wsr-term", "data-status": phase || "", "data-terminal-key": row.key },
+      h(
+        "div",
+        { className: "wsr-termBar" },
+        h("span", { className: "wsr-termTitle", title: rowLabel }, rowLabel),
+        statusText !== "" ? h("span", { className: "wsr-termStatus", title: statusText }, statusText) : null,
+        (missing || ended) && typeof props.onNewTerminal === "function"
+          ? h(
+              "button",
+              { type: "button", className: "wsr-inlineBtnGhost", "data-terminal-new-inline": true, onClick: props.onNewTerminal },
+              t("terminal.new"),
+            )
+          : null,
+        retry
+          ? h(
+              "button",
+              { type: "button", className: "wsr-inlineBtnGhost", "data-terminal-retry": true, onClick: reconnect },
+              phase === "disconnected" ? t("terminal.reconnect") : t("terminal.retry"),
+            )
+          : null,
+        phase === "connected" && info && info.state === "running" && !writable
+          ? h(
+              "button",
+              { type: "button", className: "wsr-inlineBtnGhost", "data-terminal-control": true, onClick: function () { postToShell("wsr:term-connect", { key: row.key }); } },
+              t("terminal.control"),
+            )
+          : null,
+      ),
+      notice !== "" ? h("div", { className: "wsr-termNotice", role: "alert" }, notice) : null,
+      h("div", { className: "wsr-termScreen", ref: screenRef }),
+    );
+  }
+
+  function TerminalPage(props) {
+    var t = typeof props.t === "function" ? props.t : function (key) { return key; };
+    var tabs = props.tabs;
+    var setTabs = props.setTabs;
+    var requestClose = typeof props.requestClose === "function" ? props.requestClose : function () {};
+    var shellContext = props.shellContext || null;
+    var carrier = shellContext && typeof shellContext.activeSessionId === "string" ? shellContext.activeSessionId : "";
+    var recoveredPair = useState([]);
+    var recovered = recoveredPair[0];
+    var setRecovered = recoveredPair[1];
+    var recoverErrorPair = useState("");
+    var recoverError = recoverErrorPair[0];
+    var setRecoverError = recoverErrorPair[1];
+    var recoveringPair = useState(false);
+    var recovering = recoveringPair[0];
+    var setRecovering = recoveringPair[1];
+    var tickPair = useState(0);
+    var recoverTick = tickPair[0];
+    var setRecoverTick = tickPair[1];
+
+    var terminalRows = [];
+    for (var index = 0; index < tabs.instances.length; index += 1) {
+      if (tabs.instances[index].type === "terminal") terminalRows.push(tabs.instances[index]);
+    }
+    var activeRow = null;
+    for (var activeIndex = 0; activeIndex < terminalRows.length; activeIndex += 1) {
+      if (terminalRows[activeIndex].key === tabs.activeTerminalKey) {
+        activeRow = terminalRows[activeIndex];
+        break;
+      }
+    }
+    if (activeRow === null && terminalRows.length > 0) activeRow = terminalRows[terminalRows.length - 1];
+
+    useEffect(function () {
+      var alive = true;
+      if (!embeddedShell) {
+        setRecovered([]);
+        setRecoverError("");
+        setRecovering(false);
+        return undefined;
+      }
+      if (carrier === "") {
+        setRecovered([]);
+        setRecoverError("no-session");
+        setRecovering(false);
+        return undefined;
+      }
+      setRecovering(true);
+      setRecoverError("");
+      requestTerminalRecover(carrier).then(function (payload) {
+        if (!alive) return;
+        setRecovering(false);
+        if (payload && payload.ok === true && Array.isArray(payload.terminals)) {
+          setRecovered(payload.terminals.filter(function (info) { return info && typeof info.id === "string" && info.id !== ""; }));
+        } else {
+          setRecovered([]);
+          setRecoverError(payload && typeof payload.error === "string" && payload.error !== "" ? payload.error : "failed");
+        }
+      });
+      return function () {
+        alive = false;
+      };
+    }, [carrier, recoverTick]);
+
+    function newTerminal() {
+      if (!embeddedShell || carrier === "") return;
+      setTabs(function (prev) {
+        return State.openTerminalInstance(prev, { sessionId: carrier, name: t("tab.terminal") });
+      });
+    }
+
+    function attachTerminal(info) {
+      if (!embeddedShell || carrier === "") return;
+      setTabs(function (prev) {
+        return State.attachTerminalInstance(prev, carrier, info);
+      });
+    }
+
+    var stateLabel = function (info) {
+      if (!info) return "";
+      if (info.state === "running") return t("terminal.state.running");
+      if (info.state === "exited") return t("terminal.state.exited");
+      return t("terminal.state.failed");
+    };
+
+    var landing = null;
+    if (!embeddedShell) {
+      landing = h(
+        "div",
+        { className: "wsr-empty wsr-placeholder wsr-termEmpty", "data-terminal-direct": true },
+        h(Icon, { name: "terminal", size: 24 }),
+        h("p", null, t("terminal.directUnsupported")),
+      );
+    } else if (carrier === "") {
+      landing = h(
+        "div",
+        { className: "wsr-empty wsr-placeholder wsr-termEmpty", "data-terminal-no-session": true },
+        h(Icon, { name: "terminal", size: 24 }),
+        h("p", null, t("terminal.noSession")),
+      );
+    } else {
+      landing = h(
+        "div",
+        { className: "wsr-termEmpty" },
+        h("div", { className: "wsr-termEmptyTitle" }, t("tab.terminal")),
+        h("div", { className: "wsr-termEmptyText" }, t("terminal.landing")),
+        recovered !== null && recovered.length > 0
+          ? h(
+              "div",
+              { className: "wsr-termList" },
+              h("div", { className: "wsr-termListTitle" }, t("terminal.existing")),
+              recovered.map(function (info) {
+                var meta = [stateLabel(info), typeof info.cwd === "string" ? info.cwd : ""].filter(function (part) { return part !== ""; }).join(" · ");
+                return h(
+                  "div",
+                  { key: info.id, className: "wsr-termRow" },
+                  h(
+                    "div",
+                    { className: "wsr-termRowMain" },
+                    h("span", { className: "wsr-termRowTitle", title: info.title || info.id }, info.title || info.id),
+                    h("span", { className: "wsr-termRowMeta" }, meta),
+                  ),
+                  h(
+                    "button",
+                    { type: "button", className: "wsr-inlineBtnGhost", "data-terminal-attach": true, onClick: function () { attachTerminal(info); } },
+                    t("terminal.attach"),
+                  ),
+                );
+              }),
+            )
+          : null,
+        recovering
+          ? h("div", { className: "wsr-termNotice" }, t("terminal.loadingList"))
+          : null,
+        recoverError !== "" && recoverError !== "no-session"
+          ? h(
+              "div",
+              { className: "wsr-termNotice", role: "alert", "data-terminal-recover-error": true },
+              recoverError === "unavailable"
+                ? t("terminal.unavailable")
+                : tf(t, "terminal.failedDetail", { message: recoverError }),
+            )
+          : null,
+        h(
+          "div",
+          { className: "wsr-termActions" },
+          h(
+            Button,
+            { variant: "primary", size: "sm", "data-terminal-new": true, onClick: newTerminal },
+            t("terminal.new"),
+          ),
+          h(
+            Button,
+            { variant: "ghost", size: "sm", "data-terminal-recover": true, onClick: function () { setRecoverTick(function (value) { return value + 1; }); } },
+            t("terminal.refreshList"),
+          ),
+        ),
+      );
+    }
+
+    return h(
+      "section",
+      { className: "wsr-terminalPage", "data-terminal-page": true },
+      h(
+        "div",
+        { className: "wsr-termHead" },
+        h(
+          "div",
+          { className: "wsr-termHeadMain" },
+          h("div", { className: "wsr-termPageTitle" }, t("tab.terminal")),
+          h("div", { className: "wsr-termPageHint" }, t("terminal.landing")),
+        ),
+        h(
+          Button,
+          {
+            variant: "primary",
+            size: "sm",
+            "data-terminal-new": true,
+            disabled: !embeddedShell || carrier === "",
+            onClick: newTerminal,
+          },
+          t("terminal.new"),
+        ),
+      ),
+      terminalRows.length > 0
+        ? h(
+            "div",
+            { className: "wsr-tabStrip", role: "tablist", "aria-label": t("tab.terminal") },
+            terminalRows.map(function (row) {
+              var isActive = activeRow !== null && row.key === activeRow.key;
+              return h(
+                "div",
+                {
+                  key: row.key,
+                  className: "wsr-tab" + (isActive ? " active" : ""),
+                  "data-terminal-tab": row.key,
+                },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": isActive ? "true" : "false",
+                    className: "wsr-tabButton",
+                    title: row.name || row.path,
+                    onClick: function () {
+                      setTabs(function (prev) { return State.activateInstance(prev, row.key); });
+                    },
+                  },
+                  h(Icon, { name: "terminal", size: 12 }),
+                  h("span", { className: "wsr-tabName" }, row.name || t("tab.terminal")),
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "wsr-tabClose",
+                    "aria-label": t("tab.close") + " " + (row.name || t("tab.terminal")),
+                    title: t("tab.close"),
+                    onClick: function (event) {
+                      event.stopPropagation();
+                      requestClose(row.key);
+                    },
+                  },
+                  h(Icon, { name: "close", size: 10 }),
+                ),
+              );
+            }),
+          )
+        : null,
+      terminalRows.length > 0 && activeRow !== null
+        ? h(TerminalTabBody, {
+            key: activeRow.key,
+            t: t,
+            row: activeRow,
+            onNewTerminal: newTerminal,
+          })
+        : landing,
+    );
+  }
+
+  function Workbench(props) {
+    var client = props.client;
+    var workspace = props.workspace;
+    var workspaces = props.workspaces;
+    var workspaceId = workspace.id;
+    var sessionId = workspace.sessionId || workspace.id;
+    var t = props.t;
+    var prefs = props.prefs;
+    var commitPrefs = props.commitPrefs;
+    var setStatus = props.setStatus;
+    var status = props.status;
+    var onSelectWorkspace = props.onSelectWorkspace;
+    var shellContext = props.shellContext || null;
+
+    var persisted = State.readPersisted(workspaceId);
+    var tabsPair = useState(function () {
+      return persisted !== null ? persisted.tabs : State.normalizeTabs(null);
+    });
+    var tabs = tabsPair[0];
+    var setTabs = tabsPair[1];
+    var tabsRef = useRef(tabs);
+    tabsRef.current = tabs;
+
+    var levelsPair = useState({});
+    var levels = levelsPair[0];
+    var setLevels = levelsPair[1];
+    var levelsRef = useRef(levels);
+    levelsRef.current = levels;
+    var treeSeqRef = useRef(new Map());
+    var refreshSeqRef = useRef(0);
+
+    var refreshingPair = useState(false);
+    var refreshing = refreshingPair[0];
+    var setRefreshing = refreshingPair[1];
+    var reloadTickPair = useState(0);
+    var reloadTick = reloadTickPair[0];
+    var setReloadTick = reloadTickPair[1];
+    var dirtyKeysPair = useState(new Set());
+    var dirtyKeys = dirtyKeysPair[0];
+    var setDirtyKeys = dirtyKeysPair[1];
+    var dirtyKeysRef = useRef(dirtyKeys);
+    dirtyKeysRef.current = dirtyKeys;
+    var draftStoreRef = useRef(new Map());
+    var saveHandlersRef = useRef(new Map());
+
+    var gitPair = useState({ loading: true, status: null, error: "" });
+    var git = gitPair[0];
+    var setGit = gitPair[1];
+    var gitSeqRef = useRef(0);
+    var gitTimersRef = useRef(new Map());
+    var [gitRevision, setGitRevision] = React.useState(0);
+    var gitTimerRef = useRef(null);
+
+    var settingsPair = useState(false);
+    var settingsOpen = settingsPair[0];
+    var setSettingsOpen = settingsPair[1];
+    var closeConfirmPair = useState(null);
+    var closeConfirmKey = closeConfirmPair[0];
+    var setCloseConfirmKey = closeConfirmPair[1];
+    var closeBusyPair = useState(false);
+    var closeBusy = closeBusyPair[0];
+    var setCloseBusy = closeBusyPair[1];
+    var terminalClosePair = useState(null);
+    var terminalCloseKey = terminalClosePair[0];
+    var setTerminalCloseKey = terminalClosePair[1];
+    var closeManyConfirmPair = useState(null);
+    var closeManyConfirm = closeManyConfirmPair[0];
+    var setCloseManyConfirm = closeManyConfirmPair[1];
+    var tabMenuPair = useState(null);
+    var tabMenu = tabMenuPair[0];
+    var setTabMenu = tabMenuPair[1];
+    var dropTargetPair = useState(null);
+    var dropTarget = dropTargetPair[0];
+    var setDropTarget = dropTargetPair[1];
+    var splitRef = useRef(null);
+    var splitDragCleanupRef = useRef(null);
+    var settingsOpenRef = useRef(settingsOpen);
+    settingsOpenRef.current = settingsOpen;
+
+    useEffect(function () {
+      if (!props.shellEvent || props.shellEvent.type !== "open-file") return;
+      var payload = props.shellEvent.payload || {};
+      if (typeof payload.path !== "string" || payload.path === "") return;
+      void openPathAsTab(payload.path);
+    }, [props.shellEvent && props.shellEvent.seq]);
+
+    useEffect(function () {
+      State.writePersisted(workspaceId, tabs);
+      postToShell("wsr:persist-workspace", { workspaceId: workspaceId, tabs: tabs });
+    }, [workspaceId, tabs]);
+
+    useEffect(function () {
+      State.diagWrite({ workspaceId: workspaceId, bootAt: Date.now() });
+    }, [workspaceId]);
+
+    function loadDir(dir, options) {
+      var opts = options || {};
+      var currentSeq = (treeSeqRef.current.get(dir) || 0) + 1;
+      treeSeqRef.current.set(dir, currentSeq);
+      setLevels(function (prev) {
+        var current = prev[dir];
+        var keepEntries = current && Array.isArray(current.entries) ? current.entries : [];
+        if (opts.silent === true && current && current.status === "ready") {
+          return prev;
+        }
+        var next = Object.assign({}, prev);
+        next[dir] = { status: "loading", entries: keepEntries, error: "" };
+        return next;
+      });
+      return client.list(sessionId, dir)
+        .then(function (payload) {
+          if (treeSeqRef.current.get(dir) !== currentSeq) return { ok: true, stale: true };
+          var entries = Array.isArray(payload.entries) ? payload.entries : [];
+          setLevels(function (prev) {
+            var next = Object.assign({}, prev);
+            next[dir] = { status: "ready", entries: entries, error: "" };
+            return next;
+          });
+          return { ok: true };
+        })
+        .catch(function (error) {
+          if (treeSeqRef.current.get(dir) !== currentSeq) return { ok: false, stale: true, error: Api.errorMessage(error) };
+          if (opts.silent === true && opts.keepEntries === true) return { ok: false, error: Api.errorMessage(error) };
+          setLevels(function (prev) {
+            var current = prev[dir];
+            var keepEntries = current && Array.isArray(current.entries) ? current.entries : [];
+            var next = Object.assign({}, prev);
+            next[dir] = { status: "error", entries: keepEntries, error: Api.errorMessage(error) };
+            return next;
+          });
+          return { ok: false, error: Api.errorMessage(error) };
+        });
+    }
+    var loadDirLatestRef = useRef(loadDir);
+    loadDirLatestRef.current = loadDir;
+
+    function refreshGit() {
+      var seq = ++gitSeqRef.current;
+      setGit(function (prev) { return { loading: prev.status === null, status: prev.status, error: "" }; });
+      return client.git("status", { sessionId: sessionId })
+        .then(function (result) {
+          if (gitSeqRef.current !== seq) return;
+          setGit({ loading: false, status: result, error: "" });
+          setGitRevision(function (value) { return value + 1; });
+        })
+        .catch(function (error) {
+          if (gitSeqRef.current !== seq) return;
+          setGit(function (prev) { return { loading: false, status: prev.status, error: Api.errorMessage(error) }; });
+        });
+    }
+
+    function scheduleGitRefresh() {
+      if (gitTimerRef.current !== null) window.clearTimeout(gitTimerRef.current);
+      gitTimerRef.current = window.setTimeout(function () {
+        gitTimerRef.current = null;
+        void refreshGit();
+      }, 250);
+    }
+
+    function scheduleDirRefresh(dir) {
+      var timers = gitTimersRef.current;
+      var existing = timers.get(dir);
+      if (existing !== undefined) window.clearTimeout(existing);
+      var timer = window.setTimeout(function () {
+        timers.delete(dir);
+        void loadDirLatestRef.current(dir, { force: true, silent: true, keepEntries: true });
+        scheduleGitRefresh();
+      }, 160);
+      timers.set(dir, timer);
+    }
+
+    async function refreshTree() {
+      var requestSeq = ++refreshSeqRef.current;
+      var dirs = [""];
+      tabsRef.current.tree.expanded.forEach(function (dir) {
+        if (typeof dir === "string" && dir !== "" && dirs.indexOf(dir) === -1) dirs.push(dir);
+      });
+      treeSeqRef.current.forEach(function (_value, key) { if (dirs.indexOf(key) === -1) treeSeqRef.current.set(key, (treeSeqRef.current.get(key) || 0) + 1); });
+      setLevels({});
+      setRefreshing(true);
+      setStatus({ text: t("app.loadingTree"), tone: "" });
+      var results = await Promise.all(dirs.map(function (dir) {
+        return loadDir(dir, { force: true, silent: true });
+      }));
+      if (requestSeq !== refreshSeqRef.current) return;
+      setRefreshing(false);
+      var failed = null;
+      for (var index = 0; index < results.length; index += 1) {
+        if (results[index] && results[index].ok === false && !results[index].stale) {
+          failed = results[index].error || "";
+          break;
+        }
+      }
+      if (failed !== null) {
+        setStatus({ text: tf(t, "app.treeFailed", { message: failed }), tone: "error" });
+      } else {
+        setStatus({ text: tf(t, "app.refreshed", { name: workspace.title || workspace.id }), tone: "" });
+        void refreshGit();
+      }
+    }
+
+    useEffect(function () {
+      var alive = true;
+      var initialExpanded = tabsRef.current.tree.expanded.slice();
+      setLevels({});
+      setStatus({ text: t("app.loadingTree"), tone: "" });
+      (async function () {
+        var rootResult = await loadDir("", { force: true, silent: true });
+        if (!alive) return;
+        if (initialExpanded.length > 0) {
+          await Promise.all(initialExpanded.map(function (dir) {
+            return loadDir(dir, { force: true, silent: true });
+          }));
+        }
+        if (!alive) return;
+        if (rootResult && rootResult.ok === false && !rootResult.stale) {
+          setStatus({ text: tf(t, "app.treeFailed", { message: rootResult.error || "" }), tone: "error" });
+        } else if (rootResult && rootResult.stale !== true) {
+          setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "" });
+        }
+      })();
+      void refreshGit();
+      return function () {
+        alive = false;
+        refreshSeqRef.current += 1;
+        gitSeqRef.current += 1;
+        if (gitTimerRef.current !== null) {
+          window.clearTimeout(gitTimerRef.current);
+          gitTimerRef.current = null;
+        }
+        gitTimersRef.current.forEach(function (timer) { window.clearTimeout(timer); });
+        gitTimersRef.current.clear();
+      };
+    }, []);
+
+    var expandedKey = tabs.tree.expanded.join("\u0000");
+    useEffect(function () {
+      var controller = new AbortController();
+      var cancelled = false;
+      var dirs = [""];
+      tabsRef.current.tree.expanded.forEach(function (dir) {
+        if (typeof dir === "string" && dir !== "" && dirs.indexOf(dir) === -1) dirs.push(dir);
+      });
+      // One shared NDJSON watch stream for every expanded level: browsers cap
+      // HTTP/1.1 connections per origin, so one long-lived stream per directory
+      // would starve ordinary API requests once a few folders are open.
+      client.watchDirs(sessionId, dirs, function (frame) {
+        if (cancelled || controller.signal.aborted) return;
+        if (!frame || frame.kind !== "change") return;
+        if (typeof frame.path === "string") scheduleDirRefresh(frame.path);
+      }, controller.signal).catch(function (error) {
+        if (error && error.name === "AbortError") return;
+        /* watch is an optional live-refresh enhancement */
+      });
+      return function () {
+        cancelled = true;
+        try { controller.abort(); } catch (_ignored) { /* already aborted */ }
+      };
+    }, [client, sessionId, expandedKey]);
+
+    function setKeyDirty(key, dirty) {
+      setDirtyKeys(function (prev) {
+        var has = prev.has(key);
+        if (dirty === true && has !== true) {
+          var next = new Set(prev);
+          next.add(key);
+          return next;
+        }
+        if (dirty !== true && has === true) {
+          var next = new Set(prev);
+          next.delete(key);
+          return next;
+        }
+        return prev;
+      });
+    }
+
+    async function saveDraftByKey(key, info) {
+      var row = info && info.row ? info.row : tabsRef.current.instances.find(function (item) { return item.key === key; });
+      if (row === undefined || row === null) return { ok: false, error: "tab closed" };
+      var content = info && typeof info.draft === "string" ? info.draft : "";
+      var baselineMtime = info ? info.baselineMtime : undefined;
+      var payload = row.external === true
+        ? { token: row.token }
+        : { sessionId: sessionId, path: row.path };
+      try {
+        var result = await client.saveText(payload, content, baselineMtime);
+        var lines = physicalLines(content).length;
+        var byteLength = typeof TextEncoder === "function" ? new TextEncoder().encode(content).length : content.length;
+        cacheSet(cacheKeyFor(workspaceId, row), { text: content, lines: lines, bytes: byteLength });
+        setKeyDirty(key, false);
+        scheduleGitRefresh();
+        return { ok: true, mtimeMs: result.mtimeMs };
+      } catch (error) {
+        if (error && error.code === "fs-conflict") {
+          return { ok: false, conflict: true, error: Api.errorMessage(error) };
+        }
+        return { ok: false, error: Api.errorMessage(error), code: error && error.code };
+      }
+    }
+
+    function openFile(path, cursorLine) {
+      var line = typeof cursorLine === "number" && cursorLine > 0 ? Math.floor(cursorLine) : 1;
+      setTabs(function (prev) {
+        var next = State.openFileInstance(prev, path, { cursorLine: line });
+        return State.setActiveType(next, "file");
+      });
+    }
+
+    async function openPathAsTab(raw) {
+      var query = String(raw || "").trim();
+      if (query === "") return false;
+      try {
+        var payload = await client.resOpen(sessionId, query);
+        setTabs(function (prev) {
+          return State.setActiveType(State.openExternalInstance(prev, payload), "file");
+        });
+        setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "" });
+        return true;
+      } catch (error) {
+        var code = error && error.code ? error.code : "";
+        var message = code === "is-directory" || code === "not-a-file"
+          ? t("search.pathNotFile")
+          : tf(t, "search.pathOpenFailed", { path: query });
+        setStatus({ text: message, tone: "error" });
+        return false;
+      }
+    }
+
+    function handleFilesChanged() {
+      cacheClear();
+      setReloadTick(function (value) { return value + 1; });
+      scheduleGitRefresh();
+    }
+
+    function requestCloseTab(key) {
+      var currentRow = tabsRef.current.instances.find(function (item) { return item.key === key; });
+      if (currentRow !== undefined && currentRow.type === "terminal") {
+        setTerminalCloseKey(key);
+        return;
+      }
+      if (dirtyKeysRef.current.has(key)) {
+        setCloseConfirmKey(key);
+        return;
+      }
+      closeTabNow(key);
+    }
+
+    function closeTabNow(key) {
+      draftStoreRef.current.delete(key);
+      setKeyDirty(key, false);
+      setTabs(function (prev) { return State.closeInstance(prev, key); });
+    }
+
+    function closeKeysNow(keys) {
+      var drop = new Set(keys);
+      keys.forEach(function (key) {
+        draftStoreRef.current.delete(key);
+        setKeyDirty(key, false);
+      });
+      setTabs(function (prev) { return State.closeMany(prev, Array.from(drop)); });
+    }
+
+    function requestCloseKeys(keys) {
+      var existing = new Set(tabsRef.current.instances.map(function (row) { return row.key; }));
+      var list = [];
+      keys.forEach(function (key) {
+        if (typeof key === "string" && existing.has(key) && list.indexOf(key) === -1) list.push(key);
+      });
+      if (list.length === 0) return;
+      var dirtyCount = list.filter(function (key) { return dirtyKeysRef.current.has(key); }).length;
+      if (dirtyCount > 0) {
+        setCloseManyConfirm({ keys: list, dirty: dirtyCount });
+        return;
+      }
+      closeKeysNow(list);
+    }
+
+    async function saveAndCloseMany() {
+      if (closeBusy === true || closeManyConfirm === null) return;
+      var keys = closeManyConfirm.keys.slice();
+      setCloseBusy(true);
+      var allSaved = true;
+      for (var index = 0; index < keys.length; index += 1) {
+        var ok = await saveKey(keys[index]);
+        if (ok !== true) {
+          allSaved = false;
+          break;
+        }
+      }
+      setCloseBusy(false);
+      if (allSaved !== true) return;
+      setCloseManyConfirm(null);
+      closeKeysNow(keys);
+    }
+
+    function discardAndCloseMany() {
+      if (closeManyConfirm === null) return;
+      var keys = closeManyConfirm.keys.slice();
+      setCloseManyConfirm(null);
+      closeKeysNow(keys);
+    }
+
+    async function saveKey(key) {
+      var handler = saveHandlersRef.current.get(key);
+      if (typeof handler === "function") {
+        var saved = await handler();
+        return saved === true;
+      }
+      var snap = draftStoreRef.current.get(key);
+      var row = tabsRef.current.instances.find(function (item) { return item.key === key; });
+      if (snap === undefined || row === undefined) return true;
+      var result = await saveDraftByKey(key, {
+        draft: snap.draft,
+        baselineText: snap.baselineText,
+        baselineMtime: snap.baselineMtime,
+        row: row,
+      });
+      if (result.ok === true) {
+        draftStoreRef.current.delete(key);
+        return true;
+      }
+      setStatus({ text: tf(t, "file.saveFailed", { message: result.error || "" }), tone: "error" });
+      return false;
+    }
+
+    async function saveAndClose() {
+      if (closeBusy === true || closeConfirmKey === null) return;
+      var key = closeConfirmKey;
+      setCloseBusy(true);
+      var ok = await saveKey(key);
+      setCloseBusy(false);
+      setCloseConfirmKey(null);
+      if (ok === true) closeTabNow(key);
+    }
+
+    function selectType(type) {
+      setTabs(function (prev) { return State.setActiveType(prev, type); });
+      if (type === "changes" || type === "git") void refreshGit();
+    }
+
+    var activeRow = null;
+    if (tabs.activeFileKey !== null) {
+      for (var rowIndex = 0; rowIndex < tabs.instances.length; rowIndex += 1) {
+        if (tabs.instances[rowIndex].type === "file" && tabs.instances[rowIndex].key === tabs.activeFileKey) {
+          activeRow = tabs.instances[rowIndex];
+          break;
+        }
+      }
+    }
+    var fileRows = tabs.instances.filter(function (row) { return row.type === "file"; });
+    var split = tabs.panes.length >= 2;
+    var activePaneIndex = split
+      ? Math.min(Math.max(0, typeof tabs.activePane === "number" ? tabs.activePane : 0), tabs.panes.length - 1)
+      : 0;
+    var paneRatios = split ? fitRatioList(tabs.paneCols, tabs.panes.length) : [];
+
+    function openTabMenuAt(row, x, y) {
+      setTabMenu({ key: row.key, x: typeof x === "number" ? x : 12, y: typeof y === "number" ? y : 60 });
+    }
+
+    function openTabMenuFromEvent(row, event) {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      var x = event && typeof event.clientX === "number" && event.clientX > 0 ? event.clientX : undefined;
+      var y = event && typeof event.clientY === "number" && event.clientY > 0 ? event.clientY : undefined;
+      var rect = event && event.currentTarget && typeof event.currentTarget.getBoundingClientRect === "function"
+        ? event.currentTarget.getBoundingClientRect()
+        : null;
+      openTabMenuAt(row, x !== undefined ? x : rect ? rect.left : 12, y !== undefined ? y : rect ? rect.bottom + 2 : 60);
+    }
+
+    function tabMenuItems() {
+      if (tabMenu === null) return [];
+      var row = tabsRef.current.instances.find(function (item) { return item.key === tabMenu.key && item.type === "file"; });
+      if (!row) return [];
+      var rows = tabsRef.current.instances.filter(function (item) { return item.type === "file"; });
+      var at = rows.findIndex(function (item) { return item.key === row.key; });
+      return [
+        { id: "open", label: t("tab.open") },
+        { id: "split", label: t("tab.split") },
+        { id: "copy", label: t("tab.copyPath") },
+        { id: "sep1", separator: true },
+        { id: "close", label: t("tab.close") },
+        { id: "close-others", label: t("tab.closeOthers"), disabled: rows.length <= 1 },
+        { id: "close-right", label: t("tab.closeRight"), disabled: at === -1 || at >= rows.length - 1 },
+        { id: "close-all", label: t("tab.closeAll"), disabled: rows.length === 0 },
+      ];
+    }
+
+    function onTabMenuSelect(id) {
+      var key = tabMenu === null ? null : tabMenu.key;
+      setTabMenu(null);
+      if (key === null) return;
+      var current = tabsRef.current;
+      var row = current.instances.find(function (item) { return item.key === key && item.type === "file"; });
+      if (!row) return;
+      var rows = current.instances.filter(function (item) { return item.type === "file"; });
+      if (id === "open" || id === "split") {
+        setTabs(function (prev) {
+          return id === "open" ? State.activateInstance(prev, key) : State.splitFile(prev, key);
+        });
+        return;
+      }
+      if (id === "copy") {
+        void copiedText(row.path).then(function (ok) {
+          setStatus({ text: ok ? t("tab.copied") : t("tab.copyFailed"), tone: ok ? "" : "error" });
+        });
+        return;
+      }
+      if (id === "close") {
+        requestCloseTab(key);
+        return;
+      }
+      if (id === "close-others") {
+        requestCloseKeys(rows.filter(function (item) { return item.key !== key; }).map(function (item) { return item.key; }));
+        return;
+      }
+      if (id === "close-right") {
+        var index = rows.findIndex(function (item) { return item.key === key; });
+        requestCloseKeys(index === -1 ? [] : rows.slice(index + 1).map(function (item) { return item.key; }));
+        return;
+      }
+      if (id === "close-all") {
+        requestCloseKeys(rows.map(function (item) { return item.key; }));
+      }
+    }
+
+    function openTabMenu(row, event) {
+      openTabMenuFromEvent(row, event);
+    }
+
+    function startTabDrag(row, event) {
+      try {
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("application/x-wsr-tab", row.key);
+          event.dataTransfer.setData("text/plain", row.key);
+        }
+      } catch (_unavailable) {
+        /* drag is an optional enhancement */
+      }
+    }
+
+    function dropTabKey(dataTransfer) {
+      var key = "";
+      try {
+        key = dataTransfer.getData("application/x-wsr-tab") || "";
+        if (key === "") {
+          var plain = dataTransfer.getData("text/plain") || "";
+          if (plain !== "" && tabsRef.current.instances.some(function (row) { return row.key === plain && row.type === "file"; })) {
+            key = plain;
+          }
+        }
+      } catch (_unavailable) {
+        key = "";
+      }
+      if (key === "" || !tabsRef.current.instances.some(function (row) { return row.key === key && row.type === "file"; })) return "";
+      return key;
+    }
+
+    function handlePaneDrop(dataTransfer, index, side) {
+      var key = dropTabKey(dataTransfer);
+      setDropTarget(null);
+      if (key === "") return;
+      var visible = State.displayedFileKey(tabsRef.current);
+      setTabs(function (prev) {
+        if (!prev.instances.some(function (row) { return row.key === key && row.type === "file"; })) return prev;
+        return State.dropIntoPane(prev, index, key, { visible: visible, side: side });
+      });
+    }
+
+    function sideOfDrop(event) {
+      var target = event && event.currentTarget ? event.currentTarget : null;
+      if (!target || typeof target.getBoundingClientRect !== "function" || typeof event.clientX !== "number") return null;
+      var rect = target.getBoundingClientRect();
+      if (!rect || !(rect.width > 0)) return null;
+      var ratio = (event.clientX - rect.left) / rect.width;
+      if (ratio < 0.3) return "left";
+      if (ratio > 0.7) return "right";
+      return null;
+    }
+
+    function startPaneResize(index, event) {
+      if (event.button !== undefined && event.button !== 0) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      if (splitDragCleanupRef.current !== null) {
+        splitDragCleanupRef.current();
+        splitDragCleanupRef.current = null;
+      }
+      var wrap = splitRef.current;
+      if (!wrap) return;
+      var rect = wrap.getBoundingClientRect();
+      var origin = rect.left;
+      var span = Math.max(1, rect.width);
+      var commits = 0;
+      function cleanup() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (splitDragCleanupRef.current === cleanup) splitDragCleanupRef.current = null;
+      }
+      function onMove(pointerEvent) {
+        var current = tabsRef.current;
+        if (current.panes.length < 2) return;
+        var base = fitRatioList(current.paneCols, current.panes.length);
+        var raw = (pointerEvent.clientX - origin) / span;
+        var next = dragPaneRatios(base, index, raw, span);
+        var changed = next.some(function (value, at) { return Math.abs(value - base[at]) > 0.0005; });
+        if (!changed) return;
+        commits += 1;
+        setTabs(function (prev) {
+          if (prev.panes.length !== base.length) return prev;
+          return State.setPaneCols(prev, next);
+        });
+      }
+      function onUp() {
+        cleanup();
+        if (commits === 0) {
+          setTabs(function (prev) {
+            if (prev.panes.length < 2) return prev;
+            return State.setPaneCols(prev, fitRatioList([], prev.panes.length));
+          });
+        }
+      }
+      splitDragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    }
+
+    function nudgePaneResize(index, event) {
+      var step = event.shiftKey === true ? 0.05 : 0.02;
+      var delta = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+      if (delta === 0) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      var current = tabsRef.current;
+      if (current.panes.length < 2) return;
+      var base = fitRatioList(current.paneCols, current.panes.length);
+      var boundary = 0;
+      for (var at = 0; at < index; at += 1) boundary += base[at];
+      var span = splitRef.current ? splitRef.current.clientWidth : 1;
+      var next = dragPaneRatios(base, index, boundary + delta, span);
+      setTabs(function (prev) {
+        if (prev.panes.length !== base.length) return prev;
+        return State.setPaneCols(prev, next);
+      });
+    }
+
+    function viewerProps(row, paneIndex, key) {
+      return {
+        key: key,
+        client: client,
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        row: row,
+        prefs: prefs,
+        t: t,
+        draftStore: draftStoreRef.current,
+        draftStoreRef: draftStoreRef,
+        saveHandlersRef: saveHandlersRef,
+        saveDraftByKey: saveDraftByKey,
+        reloadTick: reloadTick,
+        onDirty: setKeyDirty,
+        setStatus: setStatus,
+        paneIndex: paneIndex,
+        commitPrefs: commitPrefs,
+      };
+    }
+
+    function renderSplitPane(key, index) {
+      var row = key === null || key === undefined
+        ? null
+        : tabs.instances.find(function (item) { return item.key === key && item.type === "file"; }) || null;
+      var closePane = function () {
+        setTabs(function (prev) {
+          if (prev.panes.length < 2) return prev;
+          return State.removePane(prev, index);
+        });
+      };
+      return h(
+        "div",
+        {
+          key: "pane-" + String(index),
+          className: "wsr-pane",
+          "data-pane-index": index,
+          "data-focus": index === activePaneIndex ? "true" : undefined,
+          "data-drop": dropTarget === index ? "true" : undefined,
+          tabIndex: 0,
+          style: { flex: String(paneRatios[index] || 1 / Math.max(1, paneRatios.length)) + " 1 0%" },
+          onMouseDown: function (event) {
+            if (event.button !== undefined && event.button !== 0) return;
+            var target = event.target;
+            if (target && typeof target.closest === "function" && target.closest("button,a,input,textarea,select,[role='menuitem']") !== null) return;
+            if (tabsRef.current.panes.length < 2) return;
+            setTabs(function (prev) {
+              return prev.panes.length >= 2 ? State.focusPane(prev, index) : prev;
+            });
+          },
+          onDragOver: function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            try { event.dataTransfer.dropEffect = "move"; } catch (_unavailable) { /* ignore */ }
+            if (dropTarget !== index) setDropTarget(index);
+          },
+          onDragLeave: function (event) {
+            if (event.currentTarget.contains(event.relatedTarget)) return;
+            if (dropTarget === index) setDropTarget(null);
+          },
+          onDrop: function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            handlePaneDrop(event.dataTransfer, index, null);
+          },
+        },
+        h(
+          "div",
+          { className: "wsr-paneBar" },
+          h("span", { className: "wsr-paneName", title: row ? row.path : "" }, row ? row.name || Api.baseName(row.path) : t("tab.paneEmpty")),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-paneClose",
+              "aria-label": t("tab.closePane"),
+              title: t("tab.closePane"),
+              onClick: function (event) {
+                event.stopPropagation();
+                closePane();
+              },
+            },
+            h(Icon, { name: "close", size: 11 }),
+          ),
+        ),
+        row
+          ? h(FileViewer, viewerProps(row, index, "pane-" + String(index) + ":" + row.key))
+          : h("div", { className: "wsr-empty wsr-paneEmpty" }, t("tab.paneEmpty")),
+      );
+    }
+
+    useEffect(function () {
+      return function () {
+        if (splitDragCleanupRef.current !== null) {
+          splitDragCleanupRef.current();
+          splitDragCleanupRef.current = null;
+        }
+      };
+    }, []);
+
+    useEffect(function () {
+      function onShortcut(event) {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        if (settingsOpenRef.current === true) return;
+        if (document.querySelector(".wsr-overlay")) return;
+        var current = tabsRef.current;
+        if (current.activeType !== "file") return;
+        var key = String(event.key || "").toLowerCase();
+        if (key !== "f" && key !== "g") return;
+        event.preventDefault();
+        var paneIndex = current.panes.length >= 2
+          ? Math.min(Math.max(0, typeof current.activePane === "number" ? current.activePane : 0), current.panes.length - 1)
+          : 0;
+        var detail = { paneIndex: paneIndex, selection: "", handled: false };
+        if (key === "f") {
+          var active = document.activeElement;
+          if (
+            active &&
+            typeof active.value === "string" &&
+            typeof active.selectionStart === "number" &&
+            typeof active.selectionEnd === "number" &&
+            active.selectionEnd > active.selectionStart
+          ) {
+            detail.selection = active.value.slice(active.selectionStart, active.selectionEnd);
+          } else if (typeof window.getSelection === "function") {
+            var selection = window.getSelection();
+            if (selection && selection.rangeCount > 0 && !selection.isCollapsed) detail.selection = selection.toString();
+          }
+        }
+        window.dispatchEvent(new CustomEvent(key === "f" ? "wsr:find-in-file" : "wsr:go-to-line", { detail: detail }));
+      }
+      window.addEventListener("keydown", onShortcut);
+      return function () { window.removeEventListener("keydown", onShortcut); };
+    }, []);
+
+    var visibleType = tabs.activeType;
+    var typeDefs = [
+      ["file", "tab.file", "file"],
+      ["changes", "tab.changes", "changes"],
+      ["git", "tab.git", "git"],
+      ["tasks", "tab.tasks", "tasks"],
+      ["terminal", "tab.terminal", "terminal"],
+    ];
+
+    var body;
+    if (settingsOpen === true) {
+      body = h(SettingsSheet, {
+        t: t,
+        prefs: prefs,
+        commitPrefs: commitPrefs,
+        onClose: function () { setSettingsOpen(false); },
+      });
+    } else if (visibleType === "file") {
+      body = h(
+        "div",
+        { className: "wsr-main" },
+        h(TreePane, {
+          client: client,
+          sessionId: sessionId,
+          workspaceId: workspaceId,
+          workspace: workspace,
+          prefs: prefs,
+          t: t,
+          tabs: tabs,
+          setTabs: setTabs,
+          levels: levels,
+          loadDir: loadDir,
+          refreshTree: refreshTree,
+          refreshing: refreshing,
+          onOpenFile: openFile,
+          onOpenPath: openPathAsTab,
+          dirtyKeys: dirtyKeys,
+          setStatus: setStatus,
+          onFilesChanged: handleFilesChanged,
+          activeFilePath: activeRow !== null && activeRow.external !== true ? activeRow.path : null,
+          commitPrefs: commitPrefs,
+        }),
+        h(
+          "section",
+          { className: "wsr-contentPane" },
+          tabs.instances.length > 0 && fileRows.length > 0
+            ? h(
+                "div",
+                { className: "wsr-tabStrip", role: "tablist", "aria-label": t("tab.file") },
+                fileRows.map(function (row) {
+                  var isActive = row.key === tabs.activeFileKey;
+                  return h(
+                    "div",
+                    {
+                      key: row.key,
+                      className: "wsr-tab" + (isActive ? " active" : ""),
+                      "data-external": row.external === true ? "true" : undefined,
+                      draggable: true,
+                      onDragStart: function (event) { startTabDrag(row, event); },
+                      onDragEnd: function () { setDropTarget(null); },
+                      onContextMenu: function (event) { openTabMenu(row, event); },
+                    },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        role: "tab",
+                        "aria-selected": isActive ? "true" : "false",
+                        className: "wsr-tabButton",
+                        title: row.path,
+                        onClick: function () {
+                          setTabs(function (prev) { return State.activateInstance(prev, row.key); });
+                        },
+                      },
+                      h(Icon, { name: isImagePath(row.path) ? "image" : "file", size: 12 }),
+                      h("span", { className: "wsr-tabName" }, row.name || Api.baseName(row.path)),
+                      dirtyKeys.has(row.key) ? h("span", { className: "wsr-dirtyDot", title: t("file.unsaved") }, "●") : null,
+                      row.external === true ? h("span", { className: "wsr-tabTag" }, "↗") : null,
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "wsr-tabMenuBtn",
+                        "aria-label": t("tab.menu") + " " + (row.name || row.path),
+                        title: t("tab.menu"),
+                        "aria-haspopup": "menu",
+                        onClick: function (event) { openTabMenu(row, event); },
+                      },
+                      "⋯",
+                    ),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "wsr-tabClose",
+                        "aria-label": t("tab.close") + " " + (row.name || row.path),
+                        title: t("tab.close"),
+                        onClick: function (event) {
+                          event.stopPropagation();
+                          requestCloseTab(row.key);
+                        },
+                      },
+                      h(Icon, { name: "close", size: 10 }),
+                    ),
+                  );
+                }),
+              )
+            : null,
+          split === true
+            ? h(
+                "div",
+                { className: "wsr-panes", ref: splitRef },
+                tabs.panes.map(function (key, index) { return renderSplitPane(key, index); }),
+                tabs.panes.slice(1).map(function (_slot, offset) {
+                  var index = offset + 1;
+                  var left = 0;
+                  for (var at = 0; at < index; at += 1) left += paneRatios[at];
+                  return h("div", {
+                    key: "resize-" + String(index),
+                    className: "wsr-paneResize",
+                    style: { left: String(left * 100) + "%" },
+                    role: "separator",
+                    tabIndex: 0,
+                    "aria-orientation": "vertical",
+                    "aria-valuenow": Math.round(left * 100),
+                    "aria-valuemin": 0,
+                    "aria-valuemax": 100,
+                    "aria-label": t("tab.resize"),
+                    onPointerDown: function (event) { startPaneResize(index, event); },
+                    onKeyDown: function (event) { nudgePaneResize(index, event); },
+                  });
+                }),
+              )
+            : h(
+                "div",
+                {
+                  className: "wsr-contentArea",
+                  "data-pane-index": 0,
+                  "data-drop": dropTarget === 0 ? "true" : undefined,
+                  tabIndex: 0,
+                  onDragOver: function (event) {
+                    event.preventDefault();
+                    try { event.dataTransfer.dropEffect = "move"; } catch (_unavailable) { /* ignore */ }
+                    if (dropTarget !== 0) setDropTarget(0);
+                  },
+                  onDragLeave: function (event) {
+                    if (event.currentTarget.contains(event.relatedTarget)) return;
+                    if (dropTarget === 0) setDropTarget(null);
+                  },
+                  onDrop: function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    handlePaneDrop(event.dataTransfer, 0, sideOfDrop(event));
+                  },
+                },
+                activeRow !== null
+                  ? h(FileViewer, viewerProps(activeRow, 0, activeRow.key))
+                  : h(
+                      "div",
+                      { className: "wsr-empty wsr-welcome", id: "preview" },
+                      h(Icon, { name: "file", size: 24 }),
+                      h("div", null, t("tree.empty")),
+                    ),
+              ),
+        ),
+      );
+    } else if (visibleType === "changes") {
+      body = h(ChangesView, {
+        client: client,
+        sessionId: sessionId,
+        git: git,
+        gitRevision: gitRevision,
+        refreshGit: refreshGit,
+        t: t,
+        setStatus: setStatus,
+        embedded: false,
+      });
+    } else if (visibleType === "git") {
+      body = h(GitView, {
+        client: client,
+        sessionId: sessionId,
+        git: git,
+        gitRevision: gitRevision,
+        refreshGit: refreshGit,
+        t: t,
+        setStatus: setStatus,
+      });
+    } else if (visibleType === "terminal") {
+      body = h(TerminalPage, {
+        tabs: tabs,
+        setTabs: setTabs,
+        t: t,
+        shellContext: shellContext,
+        requestClose: requestCloseTab,
+      });
+    } else {
+      body = h("div", { className: "wsr-empty wsr-placeholder" }, h(Icon, { name: "tasks", size: 24 }), h("p", null, t("tasks.placeholder")));
+    }
+
+    return h(
+      "div",
+      { className: "wsr-app" },
+      h(
+        "header",
+        { className: "wsr-topbar" },
+        h("div", { className: "wsr-brand" }, t("app.title"), h("span", { className: "wsr-badge" }, t("app.badge"))),
+        h(
+          "label",
+          { className: "wsr-workspacePick" },
+          h("span", null, t("app.workspace")),
+          h(
+            "select",
+            {
+              id: "workspace",
+              value: workspaceId,
+              "aria-label": t("app.workspace"),
+              onChange: function (event) { onSelectWorkspace(event.target.value); },
+            },
+            workspaces.map(function (item) {
+              return h("option", { key: item.id, value: item.id }, item.title || item.id);
+            }),
+          ),
+        ),
+        h(
+          "div",
+          {
+            id: "status",
+            className: "wsr-status",
+            role: "status",
+            title: status.text,
+            "data-tone": status.tone === "error" ? "error" : undefined,
+          },
+          status.text,
+        ),
+        h(
+          Tooltip,
+          { label: t("app.settings") },
+          h(
+            Button,
+            {
+              id: "openSettings",
+              variant: settingsOpen === true ? "primary" : "ghost",
+              size: "sm",
+              "aria-label": t("app.settings"),
+              onClick: function () { setSettingsOpen(function (value) { return !value; }); },
+            },
+            h(Icon, { name: "settings", size: 14 }),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-typeBar", role: "tablist", "aria-label": t("app.title") },
+        typeDefs.map(function (def) {
+          var active = visibleType === def[0];
+          return h(
+            "button",
+            {
+              key: def[0],
+              type: "button",
+              role: "tab",
+              "aria-selected": active ? "true" : "false",
+              className: "wsr-typeBtn" + (active ? " active" : ""),
+              "data-type": def[0],
+              onClick: function () { selectType(def[0]); },
+            },
+            h(Icon, { name: def[2], size: 13 }),
+            h("span", null, t(def[1])),
+          );
+        }),
+      ),
+      h("div", { className: "wsr-body" }, body),
+      closeConfirmKey !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("file.closeTitle"),
+            message: t("file.closeMessage"),
+            busy: closeBusy,
+            onCancel: function () { if (closeBusy !== true) setCloseConfirmKey(null); },
+            actions: [
+              {
+                label: t("git.discard"),
+                onClick: function () {
+                  if (closeBusy === true) return;
+                  var key = closeConfirmKey;
+                  draftStoreRef.current.delete(key);
+                  setKeyDirty(key, false);
+                  setCloseConfirmKey(null);
+                  closeTabNow(key);
+                },
+              },
+              { label: t("dialog.cancel"), onClick: function () { if (closeBusy !== true) setCloseConfirmKey(null); } },
+              { tone: "primary", label: t("file.closeSave"), onClick: function () { void saveAndClose(); } },
+            ],
+          })
+        : null,
+      terminalCloseKey !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("terminal.closeTitle"),
+            message: t("terminal.closeConfirm"),
+            actions: [
+              { label: t("dialog.cancel"), onClick: function () { setTerminalCloseKey(null); } },
+              {
+                tone: "danger",
+                label: t("terminal.closeTerminate"),
+                onClick: function () {
+                  var key = terminalCloseKey;
+                  setTerminalCloseKey(null);
+                  postToShell("wsr:term-close", { key: key });
+                  closeTabNow(key);
+                },
+              },
+            ],
+          })
+        : null,
+      tabMenu !== null
+        ? h(ContextMenu, {
+            open: true,
+            x: tabMenu.x,
+            y: tabMenu.y,
+            items: tabMenuItems(),
+            onClose: function () { setTabMenu(null); },
+            onSelect: onTabMenuSelect,
+          })
+        : null,
+      closeManyConfirm !== null
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("tab.closeManyTitle"),
+            message: closeManyConfirm.dirty > 0
+              ? tf(t, "tab.closeManyMessage", {
+                  count: String(closeManyConfirm.keys.length),
+                  dirty: String(closeManyConfirm.dirty),
+                })
+              : tf(t, "tab.closeManyClean", { count: String(closeManyConfirm.keys.length) }),
+            busy: closeBusy,
+            onCancel: function () { if (closeBusy !== true) setCloseManyConfirm(null); },
+            actions: [
+              {
+                label: t("tab.closeDiscardMany"),
+                onClick: function () {
+                  if (closeBusy === true) return;
+                  discardAndCloseMany();
+                },
+              },
+              { label: t("dialog.cancel"), onClick: function () { if (closeBusy !== true) setCloseManyConfirm(null); } },
+              { tone: "primary", label: t("tab.closeSaveMany"), onClick: function () { void saveAndCloseMany(); } },
+            ],
+          })
+        : null,
+    );
+  }
+
+  /* ------------------------------------------------------------------ *
+   * App + boot                                                            *
+   * ------------------------------------------------------------------ */
+
+  function App(props) {
+    var client = props.client;
+    var token = props.token;
+    var prefs = State.useSource(State.prefsSource, function (value) { return value; });
+    var t = useMemo(function () { return I18n.createTranslator(prefs.lang); }, [prefs.lang]);
+    useEffect(function () {
+      postToShell("wsr:persist-prefs", { prefs: prefs });
+    }, [prefs]);
+
+    var workspacesPair = useState([]);
+    var workspaces = workspacesPair[0];
+    var setWorkspaces = workspacesPair[1];
+    var workspaceIdPair = useState("");
+    var workspaceId = workspaceIdPair[0];
+    var setWorkspaceId = workspaceIdPair[1];
+    var statusPair = useState({
+      text: token === "" ? I18n.createTranslator(prefs.lang)("app.noToken") : I18n.createTranslator(prefs.lang)("app.connecting"),
+      tone: token === "" ? "error" : "",
+    });
+    var status = statusPair[0];
+    var setStatus = statusPair[1];
+    var fatalPair = useState(token === "" ? t("app.noTokenShort") : "");
+    var fatal = fatalPair[0];
+    var setFatal = fatalPair[1];
+    var bootSeqRef = useRef(0);
+    var lastShellWorkspaceRef = useRef("");
+    var shellContext = State.useSource(shellContextSource, function (value) { return value; });
+    var shellEvent = State.useSource(shellEventSource, function (value) { return value; });
+
+    useEffect(function () {
+      var mode = prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "system";
+      if (mode === "system") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", mode);
+      document.documentElement.style.colorScheme = mode === "light" ? "light" : mode === "dark" ? "dark" : "light dark";
+      document.documentElement.lang = prefs.lang === "en" ? "en" : "zh-CN";
+    }, [prefs.theme, prefs.lang]);
+
+    // DSH shell context: theme/lang follow the embedding page while preserving
+    // the standalone UI's own preference storage format.
+    useEffect(function () {
+      if (!shellContext) return;
+      var patch = {};
+      if (shellContext.theme === "light" || shellContext.theme === "dark" || shellContext.theme === "system") {
+        patch.theme = shellContext.theme;
+      }
+      if (shellContext.lang === "zh" || shellContext.lang === "en") patch.lang = shellContext.lang;
+      if (patch.theme === undefined && patch.lang === undefined) return;
+      State.commitPrefs(patch);
+    }, [shellContext && shellContext.theme, shellContext && shellContext.lang]);
+
+    useEffect(function () {
+      if (!shellContext || typeof shellContext.workspaceId !== "string" || shellContext.workspaceId === "") return;
+      if (workspaces.length === 0) return;
+      var target = shellContext.workspaceId;
+      var known = false;
+      for (var itemIndex = 0; itemIndex < workspaces.length; itemIndex += 1) {
+        if (workspaces[itemIndex].id === target) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) return;
+      if (lastShellWorkspaceRef.current === target) return;
+      lastShellWorkspaceRef.current = target;
+      if (workspaceId === target) return;
+      try { sessionStorage.setItem("wsr_daemon_workspace", target); } catch (_unavailable) { /* session only */ }
+      setWorkspaceId(target);
+      setStatus({ text: t("app.loadingTree"), tone: "" });
+    }, [shellContext && shellContext.workspaceId, workspaces, workspaceId]);
+
+    async function loadBootstrap() {
+      var seq = ++bootSeqRef.current;
+      if (token === "") {
+        setFatal(t("app.noToken"));
+        setStatus({ text: t("app.noToken"), tone: "error" });
+        return;
+      }
+      setStatus({ text: t("app.connecting"), tone: "" });
+      try {
+        var boot = await client.bootstrap();
+        if (seq !== bootSeqRef.current) return;
+        var list = Array.isArray(boot.workspaces) ? boot.workspaces : [];
+        setWorkspaces(list);
+        setFatal("");
+        if (list.length === 0) {
+          setFatal(t("app.noWorkspace"));
+          setStatus({ text: t("app.noWorkspace"), tone: "error" });
+          return;
+        }
+        var remembered = "";
+        try { remembered = sessionStorage.getItem("wsr_daemon_workspace") || ""; } catch (_unavailable) { remembered = ""; }
+        var chosen = list.some(function (item) { return item.id === remembered; }) ? remembered : list[0].id;
+        setWorkspaceId(chosen);
+        setStatus({ text: tf(t, "app.connectedVersion", { version: String(boot.version || "") }), tone: "" });
+      } catch (error) {
+        if (seq !== bootSeqRef.current) return;
+        setStatus({ text: tf(t, "app.connectFailedDetail", { message: Api.errorMessage(error) }), tone: "error" });
+        if (workspaces.length === 0) setFatal(t("app.connectFailed"));
+      }
+    }
+
+    useEffect(function () {
+      void loadBootstrap();
+      return function () { bootSeqRef.current += 1; };
+    }, []);
+
+    var workspace = null;
+    for (var index = 0; index < workspaces.length; index += 1) {
+      if (workspaces[index].id === workspaceId) {
+        workspace = workspaces[index];
+        break;
+      }
+    }
+
+    function selectWorkspace(nextId) {
+      if (typeof nextId !== "string" || nextId === workspaceId) return;
+      try { sessionStorage.setItem("wsr_daemon_workspace", nextId); } catch (_unavailable) { /* session only */ }
+      setWorkspaceId(nextId);
+      setStatus({ text: t("app.loadingTree"), tone: "" });
+    }
+
+    if (workspace === null) {
+      return h(
+        "div",
+        { className: "wsr-fatal" },
+        h("div", { className: "wsr-fatalCard" },
+          h("div", { className: "wsr-brand" }, t("app.title"), h("span", { className: "wsr-badge" }, t("app.badge"))),
+          h("p", { className: "wsr-fatalText" }, fatal || status.text),
+          h(
+            Button,
+            { variant: "primary", size: "sm", onClick: function () { void loadBootstrap(); } },
+            t("app.retry"),
+          ),
+        ),
+      );
+    }
+
+    return h(Workbench, {
+      key: workspace.id,
+      client: client,
+      workspace: workspace,
+      workspaces: workspaces,
+      t: t,
+      prefs: prefs,
+      commitPrefs: State.commitPrefs,
+      status: status,
+      setStatus: setStatus,
+      onSelectWorkspace: selectWorkspace,
+      shellEvent: shellEvent,
+      shellContext: shellContext,
+    });
+  }
+
+  class ErrorBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { error: null };
+    }
+    static getDerivedStateFromError(error) {
+      return { error: error };
+    }
+    componentDidCatch(error, info) {
+      State.diagWrite({ error: (error && error.message) || String(error), stack: error && error.stack, componentStack: info && info.componentStack });
+      try {
+        console.error("dsh-workspace-extsidebar standalone UI:", error);
+      } catch (_noConsole) {
+        /* ignore */
+      }
+      if (this.props.client) {
+        try { this.props.client.clientLog("standalone-ui", error); } catch (_ignored) { /* logging is best effort */ }
+      }
+    }
+    render() {
+      if (this.state.error !== null) {
+        return h(
+          "div",
+          { className: "wsr-fatal" },
+          h(
+            "div",
+            { className: "wsr-fatalCard" },
+            h("div", { className: "wsr-brand" }, "工作区工作台"),
+            h("p", { className: "wsr-fatalText" }, "界面渲染失败：" + String((this.state.error && this.state.error.message) || this.state.error)),
+            h(
+              Button,
+              { variant: "primary", size: "sm", onClick: function () { window.location.reload(); } },
+              "重新加载",
+            ),
+          ),
+        );
+      }
+      return this.props.children;
+    }
+  }
+
+  function reportBootError(client, scope, error) {
+    State.diagWrite({ error: "[" + scope + "] " + Api.errorMessage(error) });
+    try { console.error("dsh-workspace-extsidebar standalone:", scope, error); } catch (_noConsole) { /* ignore */ }
+    if (client) {
+      try { client.clientLog(scope, error); } catch (_ignored) { /* best effort */ }
+    }
+  }
+
+  function installGlobalHooks(client) {
+    var errors = 0;
+    function report(scope, error) {
+      if (errors >= 30) return;
+      errors += 1;
+      reportBootError(client, scope, error);
+    }
+    window.addEventListener("error", function (event) {
+      report("window.error", (event && event.error) || (event && event.message) || "window error");
+    });
+    window.addEventListener("unhandledrejection", function (event) {
+      report("window.unhandledrejection", event && event.reason);
+    });
+  }
+
+  function readFragmentToken() {
+    var fromHash = "";
+    try {
+      var params = new URLSearchParams(location.hash.replace(/^#/, ""));
+      fromHash = params.get("access_token") || "";
+    } catch (_unavailable) {
+      fromHash = "";
+    }
+    if (fromHash !== "") {
+      try {
+        history.replaceState(null, "", location.pathname + location.search);
+      } catch (_unavailable) {
+        /* keep hash when history is unavailable */
+      }
+      try { sessionStorage.setItem("wsr_daemon_token", fromHash); } catch (_unavailable) { /* memory only */ }
+    }
+    return fromHash;
+  }
+
+  function readSessionToken() {
+    try {
+      return sessionStorage.getItem("wsr_daemon_token") || "";
+    } catch (_unavailable) {
+      return "";
+    }
+  }
+
+  function normalizeLegacy(raw) {
+    if (raw === null || raw === undefined || typeof raw !== "object") return null;
+    var prefs = raw.prefs !== null && typeof raw.prefs === "object" && !Array.isArray(raw.prefs) ? raw.prefs : null;
+    var workspace = raw.workspace !== null && typeof raw.workspace === "object" && !Array.isArray(raw.workspace) ? raw.workspace : null;
+    var workspaceId = typeof raw.workspaceId === "string" && raw.workspaceId !== "" ? raw.workspaceId : null;
+    if (prefs === null && workspace === null) return null;
+    return { prefs: prefs, workspaceId: workspaceId, workspace: workspace };
+  }
+
+  function normalizeShellContext(raw) {
+    if (raw === null || raw === undefined || typeof raw !== "object") return null;
+    return {
+      workspaceId: typeof raw.workspaceId === "string" && raw.workspaceId !== "" ? raw.workspaceId : null,
+      title: typeof raw.title === "string" ? raw.title : "",
+      workspacePath: typeof raw.workspacePath === "string" ? raw.workspacePath : "",
+      activeSessionId: typeof raw.activeSessionId === "string" ? raw.activeSessionId : null,
+      theme: raw.theme === "light" || raw.theme === "dark" ? raw.theme : "system",
+      resolvedTheme: raw.resolvedTheme === "dark" ? "dark" : "light",
+      lang: raw.lang === "en" ? "en" : "zh",
+      locale: typeof raw.locale === "string" ? raw.locale : "",
+      width: typeof raw.width === "number" && isFinite(raw.width) ? raw.width : null,
+      preference: typeof raw.preference === "number" && isFinite(raw.preference) ? raw.preference : null,
+      shown: raw.shown === true,
+      canShow: raw.canShow === true,
+      openPath: typeof raw.openPath === "string" ? raw.openPath : "",
+      legacy: normalizeLegacy(raw.legacy),
+    };
+  }
+
+  function dispatchShellEvent(type, payload) {
+    shellEventSeq += 1;
+    shellEventSource.set({ seq: shellEventSeq, type: type, payload: payload || {} });
+  }
+
+  function applyShellContext(raw) {
+    var normalized = normalizeShellContext(raw);
+    if (normalized === null) return;
+    if (normalized.legacy !== null) {
+      try {
+        State.importLegacy(normalized.legacy);
+      } catch (_migrationFailed) {
+        /* migration is best effort */
+      }
+    }
+    shellContextSource.set(normalized);
+    if (normalized.openPath !== "") dispatchShellEvent("open-file", { path: normalized.openPath });
+  }
+
+  var shellAppMounted = false;
+  var shellMountedClient = null;
+
+  function startApp(token, context) {
+    if (shellAppMounted) {
+      if (shellMountedClient) {
+        shellMountedClient.setToken(token);
+        Api.setAuthCookie(token);
+      }
+      if (context !== null && context !== undefined) applyShellContext(context);
+      return;
+    }
+    shellAppMounted = true;
+    var client = Api.createDaemonClient(token);
+    shellMountedClient = client;
+    Api.setAuthCookie(token);
+    if (context !== null && context !== undefined) applyShellContext(context);
+    installGlobalHooks(client);
+    State.diagWrite({ boot: true, bootAt: Date.now(), standalone: true, embedded: embeddedShell });
+    ReactDOM.createRoot(appRoot).render(
+      h(ErrorBoundary, { client: client }, h(App, { client: client, token: token })),
+    );
+  }
+
+  function notifyShellReady() {
+    if (!embeddedShell) return;
+    if (webviewEmbedded) {
+      postToShell("wsr:ui-ready", {});
+      return;
+    }
+    try {
+      window.parent.postMessage({ type: "wsr:ui-ready", protocol: 1 }, "*");
+    } catch (_unavailable) {
+      /* parent may be gone */
+    }
+  }
+
+  var shellParentOrigin = "";
+
+  function handleShellMessage(event) {
+    if (!embeddedShell) return;
+    if (event === null || event === undefined) return;
+    if (webviewEmbedded) {
+      // Desktop <webview> guests have no parent window; the shell posts to
+      // webview.contentWindow and the message arrives with the dsh-app origin.
+      if (event.origin !== "dsh-app://app") return;
+    } else {
+      if (event.source !== window.parent) return;
+      if (shellParentOrigin === "") {
+        shellParentOrigin = typeof event.origin === "string" ? event.origin : "";
+      } else if (event.origin !== shellParentOrigin) {
+        return;
+      }
+    }
+    var data = event.data;
+    if (data === null || data === undefined || typeof data !== "object") return;
+    if (data.type === "wsr:init") {
+      if (data.protocol !== undefined && data.protocol !== 1) return;
+      if (webviewEmbedded) {
+        if (typeof data.bridge !== "string" || data.bridge === "") return;
+        webviewBridgeId = data.bridge;
+      }
+      var nextToken = typeof data.token === "string" ? data.token : "";
+      if (nextToken === "") return;
+      startApp(nextToken, data.context);
+      return;
+    }
+    if (webviewEmbedded) {
+      if (webviewBridgeId === "" || data.bridge !== webviewBridgeId) return;
+    }
+    if (data.type === "wsr:context") {
+      applyShellContext(data.context);
+      return;
+    }
+    if (data.type === "wsr:open-file" && typeof data.path === "string" && data.path !== "") {
+      dispatchShellEvent("open-file", { path: data.path });
+      return;
+    }
+    if (data.type === "wsr:term-state" && typeof data.key === "string" && data.key !== "") {
+      if (data.state !== null && data.state !== undefined && typeof data.state === "object") {
+        terminalStateSourceFor(data.key).set(data.state);
+      }
+      return;
+    }
+    if (data.type === "wsr:term-recovered" && typeof data.requestId === "string" && data.requestId !== "") {
+      var waiter = terminalRecoverWaiters.get(data.requestId);
+      if (waiter !== undefined) {
+        terminalRecoverWaiters.delete(data.requestId);
+        waiter(data);
+      }
+    }
+  }
+
+  window.addEventListener("message", handleShellMessage);
+  if (embeddedShell) {
+    var fragmentToken = readFragmentToken();
+    if (fragmentToken !== "") {
+      startApp(fragmentToken, null);
+      notifyShellReady();
+    } else {
+      // The shell container delivers the token over postMessage (never via
+      // the iframe URL): announce readiness and wait for `wsr:init`.
+      if (appRoot) appRoot.textContent = "正在连接独立工作台…";
+      notifyShellReady();
+    }
+  } else {
+    startApp(readFragmentToken() || readSessionToken(), null);
+  }
+})();

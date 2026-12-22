@@ -1,0 +1,815 @@
+/*
+ * Standalone UI state (L2 Phase 2).
+ *
+ * Owns the external store hook, global preferences (same
+ * `dsh.workspace-region.v1.prefs.v2` key domain, never the session-sidebar
+ * keys) and the per-workspace tab model persisted under
+ * `dsh.workspace-region.v1.<workspaceId>`.
+ */
+(function () {
+  "use strict";
+
+  var React = window.React;
+  var useSyncExternalStore = React ? React.useSyncExternalStore : null;
+
+  var PERSIST_PREFIX = "dsh.workspace-region.v1.";
+  var PREFS_KEY = "dsh.workspace-region.v1.prefs.v2";
+  var DIAG_KEY = "dsh.workspace-region.diag.v1";
+  var TAB_TYPES = ["file", "changes", "git", "tasks", "terminal"];
+
+  var DEFAULT_SEARCH_PREFS = {
+    mode: "name",
+    include: "",
+    exclude: "",
+    caseSensitive: false,
+    wholeWord: false,
+    regex: false,
+    includeHidden: false,
+    respectGitignore: true,
+    excludeVcsDirs: true,
+    excludeNodeModules: true,
+    excludeBinary: true,
+    noFollowSymlinks: true,
+    respectDotIgnore: true,
+  };
+
+  var DEFAULT_PREFS = {
+    theme: "system",
+    lang: "zh",
+    wrapLines: true,
+    autoSave: true,
+    treeCompact: true,
+    treeSort: { key: "name", dirsFirst: true },
+    mdToc: false,
+    search: DEFAULT_SEARCH_PREFS,
+    searchPresets: [],
+  };
+
+  var SEARCH_PREF_KEYS = Object.keys(DEFAULT_SEARCH_PREFS);
+
+  function createSource(initial) {
+    var snapshot = initial;
+    var listeners = new Set();
+    return {
+      getSnapshot: function () {
+        return snapshot;
+      },
+      subscribe: function (listener) {
+        listeners.add(listener);
+        return function () {
+          listeners.delete(listener);
+        };
+      },
+      set: function (next) {
+        if (next === snapshot) return;
+        snapshot = next;
+        listeners.forEach(function (listener) {
+          listener();
+        });
+      },
+    };
+  }
+
+  function useSource(source, selector) {
+    var read = function () {
+      return selector(source.getSnapshot());
+    };
+    return useSyncExternalStore(source.subscribe, read, read);
+  }
+
+  function textOf(value) {
+    return typeof value === "string" ? value : "";
+  }
+
+  function normalizeSearchPrefs(raw) {
+    var value = raw !== null && typeof raw === "object" ? raw : {};
+    return {
+      mode: value.mode === "content" ? "content" : "name",
+      include: textOf(value.include),
+      exclude: textOf(value.exclude),
+      caseSensitive: value.caseSensitive === true,
+      wholeWord: value.wholeWord === true,
+      regex: value.regex === true,
+      includeHidden: value.includeHidden === true,
+      respectGitignore: value.respectGitignore !== false,
+      excludeVcsDirs: value.excludeVcsDirs !== false,
+      excludeNodeModules: value.excludeNodeModules !== false,
+      excludeBinary: value.excludeBinary !== false,
+      noFollowSymlinks: value.noFollowSymlinks !== false,
+      respectDotIgnore: value.respectDotIgnore !== false,
+    };
+  }
+
+  function sameSearchPrefs(left, right) {
+    var a = normalizeSearchPrefs(left);
+    var b = normalizeSearchPrefs(right);
+    return SEARCH_PREF_KEYS.every(function (key) { return a[key] === b[key]; });
+  }
+
+  function normalizeSearchPresets(raw) {
+    if (!Array.isArray(raw)) return [];
+    var seen = new Set();
+    var out = [];
+    for (var index = 0; index < raw.length; index += 1) {
+      var entry = raw[index];
+      if (entry === null || typeof entry !== "object") continue;
+      var name = typeof entry.name === "string" ? entry.name.trim() : "";
+      if (name === "" || seen.has(name)) continue;
+      seen.add(name);
+      var preset = normalizeSearchPrefs(entry);
+      preset.name = name;
+      out.push(preset);
+    }
+    return out;
+  }
+
+  function normalizePrefs(raw) {
+    var value = raw !== null && typeof raw === "object" ? raw : {};
+    var sortRaw = value.treeSort !== null && typeof value.treeSort === "object" ? value.treeSort : {};
+    var hidden = Array.isArray(value.hiddenTypes)
+      ? value.hiddenTypes.filter(function (type) { return TAB_TYPES.indexOf(type) !== -1; })
+      : [];
+    return {
+      theme: value.theme === "light" || value.theme === "dark" ? value.theme : "system",
+      lang: value.lang === "en" ? "en" : "zh",
+      wrapLines: value.wrapLines !== false,
+      autoSave: value.autoSave !== false,
+      treeCompact: value.treeCompact !== false,
+      treeSort: {
+        key: sortRaw.key === "type" ? "type" : "name",
+        dirsFirst: sortRaw.dirsFirst !== false,
+      },
+      mdToc: value.mdToc === true,
+      hiddenTypes: Array.from(new Set(hidden)),
+      search: normalizeSearchPrefs(value.search),
+      searchPresets: normalizeSearchPresets(value.searchPresets),
+    };
+  }
+
+  function readPrefs() {
+    try {
+      var raw = localStorage.getItem(PREFS_KEY);
+      if (typeof raw === "string" && raw !== "") return normalizePrefs(JSON.parse(raw));
+    } catch (_unavailable) {
+      /* fall through to defaults */
+    }
+    return normalizePrefs(null);
+  }
+
+  function writePrefs(prefs) {
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(normalizePrefs(prefs)));
+    } catch (_unavailable) {
+      /* preference still applies to this page */
+    }
+  }
+
+  var prefsSource = createSource(readPrefs());
+
+  function prefsValue() {
+    return prefsSource.getSnapshot();
+  }
+
+  function commitPrefs(patch) {
+    var current = prefsValue();
+    var next = normalizePrefs(Object.assign({}, current, patch));
+    if (JSON.stringify(next) === JSON.stringify(current)) return;
+    prefsSource.set(next);
+    writePrefs(next);
+  }
+
+  function diagWrite(patch) {
+    try {
+      var current = {};
+      var raw = localStorage.getItem(DIAG_KEY);
+      if (typeof raw === "string" && raw !== "") {
+        try {
+          current = JSON.parse(raw) || {};
+        } catch (_bad) {
+          current = {};
+        }
+      }
+      var errors = Array.isArray(current.errors) ? current.errors : [];
+      if (patch && typeof patch.error === "string") {
+        errors.push({
+          at: Date.now(),
+          message: patch.error,
+          stack: typeof patch.stack === "string" ? patch.stack.slice(0, 900) : undefined,
+        });
+      }
+      var next = Object.assign({}, current, patch, { rev: "0.9.0", at: Date.now() });
+      if (errors.length > 0) next.errors = errors.slice(-8);
+      localStorage.setItem(DIAG_KEY, JSON.stringify(next));
+    } catch (_unavailable) {
+      /* diagnostics are best effort */
+    }
+  }
+
+  var TERMINAL_CONTENT_PREFIX = "dsh-workspace-region:terminal:";
+  var terminalSeq = 0;
+
+  function newTerminalContentId() {
+    try {
+      if (typeof crypto !== "undefined" && crypto && typeof crypto.randomUUID === "function") {
+        return TERMINAL_CONTENT_PREFIX + crypto.randomUUID();
+      }
+    } catch (_unavailable) {
+      /* fall through to the counter */
+    }
+    terminalSeq += 1;
+    return TERMINAL_CONTENT_PREFIX + Date.now().toString(36) + "-" + terminalSeq;
+  }
+
+  function terminalInstanceKey(sessionId, contentId) {
+    return "terminal:" + sessionId + ":" + contentId;
+  }
+
+  function normalizeSizes(raw, count) {
+    var size = Math.max(1, Math.floor(count || 1));
+    var src = Array.isArray(raw) ? raw : [];
+    var out = [];
+    for (var index = 0; index < size; index += 1) {
+      var value = src[index];
+      out.push(typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 1);
+    }
+    var sum = out.reduce(function (a, b) { return a + b; }, 0) || 1;
+    return out.map(function (value) { return value / sum; });
+  }
+
+  function fitPaneRatios(list, count) {
+    if (!Array.isArray(list) || list.length === 0) return normalizeSizes([], count);
+    var clean = list.slice(0, count).map(function (value) {
+      return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+    });
+    if (clean.length < count) {
+      var sum = clean.reduce(function (a, b) { return a + b; }, 0);
+      var even = sum > 0 ? sum / clean.length : 1;
+      while (clean.length < count) clean.push(even);
+    }
+    return normalizeSizes(clean, count);
+  }
+
+  function evenRatios(count) {
+    return normalizeSizes([], count);
+  }
+
+  function normalizeTabs(value) {
+    var fallback = function () {
+      return {
+        activeType: "file",
+        activeFileKey: null,
+        activeTerminalKey: null,
+        panes: [],
+        paneCols: [],
+        activePane: 0,
+        instances: [],
+        tree: { expanded: [] },
+      };
+    };
+    if (value === null || value === undefined || typeof value !== "object") return fallback();
+    var activeType = TAB_TYPES.indexOf(value.activeType) !== -1 ? value.activeType : "file";
+    var seen = new Set();
+    var instances = [];
+    if (Array.isArray(value.instances)) {
+      for (var index = 0; index < value.instances.length; index += 1) {
+        var row = value.instances[index];
+        if (!row || typeof row !== "object") continue;
+        if (row.type === "terminal" || row.kind === "terminal") {
+          if (typeof row.sessionId !== "string" || row.sessionId === "") continue;
+          if (typeof row.contentId !== "string" || row.contentId === "") continue;
+          var terminalKey = typeof row.key === "string" && row.key !== ""
+            ? row.key
+            : terminalInstanceKey(row.sessionId, row.contentId);
+          if (seen.has(terminalKey)) terminalKey = terminalKey + "#" + String(index + 2);
+          if (seen.has(terminalKey)) continue;
+          seen.add(terminalKey);
+          instances.push({
+            key: terminalKey,
+            type: "terminal",
+            kind: "terminal",
+            path: "",
+            sessionId: row.sessionId,
+            contentId: row.contentId,
+            terminalId: typeof row.terminalId === "string" && row.terminalId !== "" ? row.terminalId : undefined,
+            name: typeof row.name === "string" && row.name !== "" ? row.name : "终端",
+          });
+          continue;
+        }
+        if (typeof row.path !== "string" || row.path === "") continue;
+        var external = row.external === true;
+        var key = typeof row.key === "string" && row.key !== "" ? row.key : "file:" + row.path;
+        if (seen.has(key)) key = key + "#" + String(index + 2);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        instances.push({
+          key: key,
+          type: "file",
+          kind: "file",
+          path: row.path,
+          external: external,
+          token: external && typeof row.token === "string" && row.token !== "" ? row.token : undefined,
+          name: typeof row.name === "string" && row.name !== "" ? row.name : row.path,
+          cursorLine: typeof row.cursorLine === "number" && row.cursorLine > 0 ? Math.floor(row.cursorLine) : 1,
+        });
+      }
+    }
+    var fileRows = instances.filter(function (row) { return row.type === "file"; });
+    var terminalRows = instances.filter(function (row) { return row.type === "terminal"; });
+    var storedActive = value.active !== null && typeof value.active === "object" ? value.active : {};
+    var storedFileKey = typeof value.activeFileKey === "string"
+      ? value.activeFileKey
+      : typeof storedActive.file === "string"
+        ? storedActive.file
+        : null;
+    var storedTerminalKey = typeof value.activeTerminalKey === "string"
+      ? value.activeTerminalKey
+      : typeof storedActive.terminal === "string"
+        ? storedActive.terminal
+        : null;
+    var activeFileKey = fileRows.some(function (row) { return row.key === storedFileKey; })
+      ? storedFileKey
+      : fileRows.length > 0
+        ? fileRows[fileRows.length - 1].key
+        : null;
+    var activeTerminalKey = terminalRows.some(function (row) { return row.key === storedTerminalKey; })
+      ? storedTerminalKey
+      : terminalRows.length > 0
+        ? terminalRows[terminalRows.length - 1].key
+        : null;
+    var expanded = [];
+    if (value.tree && Array.isArray(value.tree.expanded)) {
+      for (var item = 0; item < value.tree.expanded.length; item += 1) {
+        var dir = value.tree.expanded[item];
+        if (typeof dir === "string" && expanded.indexOf(dir) === -1) expanded.push(dir);
+      }
+    }
+    var fileByKey = new Map();
+    for (var fileIndex = 0; fileIndex < fileRows.length; fileIndex += 1) fileByKey.set(fileRows[fileIndex].key, fileRows[fileIndex]);
+    var storedPanes = Array.isArray(value.panes) ? value.panes : [];
+    var panes = [];
+    for (var paneIndex = 0; paneIndex < storedPanes.length; paneIndex += 1) {
+      var paneKey = storedPanes[paneIndex];
+      if (typeof paneKey === "string" && fileByKey.has(paneKey)) panes.push(paneKey);
+      else if (panes.length > 0) panes.push(null);
+    }
+    if (panes.length >= 2) {
+      var filledPanes = panes.filter(function (slot) { return slot !== null; });
+      panes = filledPanes.length >= 2 ? filledPanes : [];
+    } else {
+      panes = [];
+    }
+    var paneCols = panes.length >= 2 ? normalizeSizes(value.paneCols, panes.length) : [];
+    var activePane =
+      panes.length >= 2 && typeof value.activePane === "number" && value.activePane >= 0 && value.activePane < panes.length
+        ? Math.floor(value.activePane)
+        : 0;
+    if (activeFileKey === null && panes.length >= 2 && panes[activePane] !== undefined) activeFileKey = panes[activePane];
+    return {
+      activeType: activeType,
+      activeFileKey: activeFileKey,
+      activeTerminalKey: activeTerminalKey,
+      panes: panes,
+      paneCols: paneCols,
+      activePane: activePane,
+      instances: instances,
+      tree: { expanded: expanded },
+    };
+  }
+
+  function readPersisted(workspaceId) {
+    if (typeof workspaceId !== "string" || workspaceId === "") return null;
+    try {
+      var raw = localStorage.getItem(PERSIST_PREFIX + workspaceId);
+      if (typeof raw !== "string" || raw === "") return null;
+      var parsed = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object") return null;
+      return { tabs: normalizeTabs(parsed.tabs) };
+    } catch (_unavailable) {
+      return null;
+    }
+  }
+
+  function writePersisted(workspaceId, tabs) {
+    if (typeof workspaceId !== "string" || workspaceId === "") return;
+    try {
+      var current = {};
+      var raw = localStorage.getItem(PERSIST_PREFIX + workspaceId);
+      if (typeof raw === "string" && raw !== "") {
+        try {
+          current = JSON.parse(raw) || {};
+        } catch (_bad) {
+          current = {};
+        }
+      }
+      current.tabs = normalizeTabs(tabs);
+      localStorage.setItem(PERSIST_PREFIX + workspaceId, JSON.stringify(current));
+    } catch (_unavailable) {
+      /* session still keeps the state */
+    }
+  }
+
+  function fileInstanceKey(path) {
+    return "file:" + path;
+  }
+
+  function baseName(path) {
+    var trimmed = String(path || "").replace(/[\\/]+$/, "");
+    var at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    return at === -1 ? trimmed : trimmed.slice(at + 1);
+  }
+
+  function fileRowOf(tabs, key) {
+    if (typeof key !== "string" || key === "") return null;
+    var row = tabs.instances.find(function (item) { return item.key === key; });
+    return row !== undefined && row.type === "file" ? row : null;
+  }
+
+  function displayedFileKey(tabs) {
+    var key = tabs.activeFileKey;
+    return fileRowOf(tabs, key) === null ? null : key;
+  }
+
+  /**
+   * Commit a pane list. `panes` stores only a real split (2+ non-empty file
+   * panes); a single surviving pane collapses to the ordinary `activeFileKey`
+   * model. Ratios are preserved while the count stays unchanged and rebalanced
+   * when panes are added or removed.
+   */
+  function withPanes(tabs, panes, activePane) {
+    var valid = [];
+    for (var index = 0; index < (panes || []).length; index += 1) {
+      var key = panes[index];
+      if (fileRowOf(tabs, key) !== null) valid.push(key);
+    }
+    var survivor = valid.length === 1 ? valid[0] : null;
+    var nextPanes = valid.length >= 2 ? valid : [];
+    var count = nextPanes.length;
+    var cols = count >= 2 ? fitPaneRatios(tabs.paneCols, count) : [];
+    var resolvedActive =
+      count >= 2 && typeof activePane === "number" && activePane >= 0 && activePane < count
+        ? Math.floor(activePane)
+        : 0;
+    var activeFileKey = tabs.activeFileKey;
+    if (tabs.panes.length >= 2 && count < 2 && survivor !== null) activeFileKey = survivor;
+    if (count >= 2 && nextPanes.indexOf(activeFileKey) === -1) activeFileKey = nextPanes[resolvedActive];
+    if (activeFileKey === null && survivor !== null) activeFileKey = survivor;
+    return Object.assign({}, tabs, {
+      panes: nextPanes,
+      paneCols: cols,
+      activePane: resolvedActive,
+      activeFileKey: activeFileKey,
+    });
+  }
+
+  function focusPane(tabs, index) {
+    if (index < 0 || index >= tabs.panes.length) return tabs;
+    var next = Object.assign({}, tabs, { activePane: index });
+    var key = tabs.panes[index];
+    if (typeof key === "string" && fileRowOf(tabs, key) !== null) {
+      next.activeType = "file";
+      next.activeFileKey = key;
+    }
+    return next;
+  }
+
+  function setPaneCols(tabs, cols) {
+    if (tabs.panes.length < 2) return tabs;
+    return Object.assign({}, tabs, { paneCols: fitPaneRatios(cols, tabs.panes.length) });
+  }
+
+  function assignPane(tabs, index, key) {
+    if (fileRowOf(tabs, key) === null) return tabs;
+    var current = tabs.panes.length >= 2
+      ? tabs.panes.slice()
+      : (displayedFileKey(tabs) !== null ? [tabs.activeFileKey] : []);
+    var at = Math.max(0, Math.floor(Number(index) || 0));
+    while (current.length <= at) current.push(null);
+    current[at] = key;
+    var base = Object.assign({}, tabs, { activeType: "file", activeFileKey: key });
+    var next = withPanes(base, current, at);
+    next.activeType = "file";
+    next.activeFileKey = key;
+    return next;
+  }
+
+  /**
+   * Drop a file tab into the content area. On the single visible pane a
+   * different tab creates a split (current content left, dropped tab right,
+   * or reversed when dropped on the left edge); on an existing split it fills
+   * the target pane.
+   */
+  function dropIntoPane(tabs, index, key, options) {
+    if (fileRowOf(tabs, key) === null) return tabs;
+    var opts = options || {};
+    if (tabs.panes.length >= 2) {
+      return assignPane(tabs, index, key);
+    }
+    var hasVisible = Object.prototype.hasOwnProperty.call(opts, "visible");
+    var visible = hasVisible ? opts.visible : displayedFileKey(tabs);
+    var occupant = fileRowOf(tabs, visible) === null ? null : visible;
+    if (occupant === null || occupant === key) {
+      return activateInstance(tabs, key);
+    }
+    var left = opts.side === "left";
+    var order = left ? [key, occupant] : [occupant, key];
+    var active = left ? 0 : 1;
+    var base = Object.assign({}, tabs, { activeType: "file", activeFileKey: key });
+    var next = withPanes(base, order, active);
+    next.activeType = "file";
+    next.activeFileKey = key;
+    next.activePane = active;
+    return next;
+  }
+
+  function splitFile(tabs, key) {
+    if (fileRowOf(tabs, key) === null) return tabs;
+    if (tabs.panes.length >= 2) {
+      var at = tabs.panes.indexOf(key);
+      if (at !== -1) return focusPane(tabs, at);
+      return assignPane(tabs, tabs.panes.length, key);
+    }
+    var shown = displayedFileKey(tabs);
+    if (shown === null || shown === key) return activateInstance(tabs, key);
+    return dropIntoPane(tabs, 1, key, { visible: shown });
+  }
+
+  function removePane(tabs, index) {
+    if (tabs.panes.length < 2 || index < 0 || index >= tabs.panes.length) return tabs;
+    var panes = tabs.panes.slice();
+    panes.splice(index, 1);
+    var nextActive = tabs.activePane > index ? tabs.activePane - 1 : tabs.activePane;
+    if (nextActive >= panes.length) nextActive = panes.length - 1;
+    return withPanes(tabs, panes, nextActive);
+  }
+
+  function openFileInstance(tabs, path, options) {
+    var opts = options || {};
+    var key = typeof opts.key === "string" && opts.key !== "" ? opts.key : fileInstanceKey(path);
+    var cursorLine = typeof opts.cursorLine === "number" && opts.cursorLine > 0 ? Math.floor(opts.cursorLine) : 1;
+    var existing = tabs.instances.find(function (row) { return row.key === key; });
+    var updated = tabs;
+    if (existing !== undefined) {
+      var instances = tabs.instances.map(function (row) {
+        if (row.key !== key) return row;
+        var nextRow = Object.assign({}, row, { cursorLine: cursorLine });
+        if (opts.external === true) {
+          nextRow.external = true;
+          if (typeof opts.token === "string" && opts.token !== "") nextRow.token = opts.token;
+          if (typeof opts.name === "string" && opts.name !== "") nextRow.name = opts.name;
+        }
+        return nextRow;
+      });
+      updated = Object.assign({}, tabs, { instances: instances });
+    } else {
+      var row = {
+        key: key,
+        type: "file",
+        kind: "file",
+        path: path,
+        external: opts.external === true,
+        token: opts.external === true && typeof opts.token === "string" ? opts.token : undefined,
+        name: typeof opts.name === "string" && opts.name !== "" ? opts.name : baseName(path),
+        cursorLine: cursorLine,
+      };
+      updated = Object.assign({}, tabs, { instances: tabs.instances.concat([row]) });
+    }
+    return activateInstance(updated, key);
+  }
+
+  function openExternalInstance(tabs, payload) {
+    if (!payload || typeof payload.absolutePath !== "string" || payload.absolutePath === "") return tabs;
+    return openFileInstance(tabs, payload.absolutePath, {
+      key: fileInstanceKey(payload.absolutePath),
+      external: true,
+      token: typeof payload.token === "string" ? payload.token : undefined,
+      name: typeof payload.name === "string" && payload.name !== "" ? payload.name : baseName(payload.absolutePath),
+    });
+  }
+
+  function openTerminalInstance(tabs, options) {
+    var opts = options || {};
+    var sessionId = typeof opts.sessionId === "string" && opts.sessionId !== "" ? opts.sessionId : "";
+    if (sessionId === "") return tabs;
+    var contentId = typeof opts.contentId === "string" && opts.contentId !== ""
+      ? opts.contentId
+      : newTerminalContentId();
+    var key = typeof opts.key === "string" && opts.key !== ""
+      ? opts.key
+      : terminalInstanceKey(sessionId, contentId);
+    if (tabs.instances.some(function (row) { return row.key === key; })) {
+      return Object.assign({}, tabs, { activeType: "terminal", activeTerminalKey: key });
+    }
+    var row = {
+      key: key,
+      type: "terminal",
+      kind: "terminal",
+      path: "",
+      sessionId: sessionId,
+      contentId: contentId,
+      terminalId: typeof opts.terminalId === "string" && opts.terminalId !== "" ? opts.terminalId : undefined,
+      name: typeof opts.name === "string" && opts.name !== "" ? opts.name : "终端",
+    };
+    return Object.assign({}, tabs, {
+      activeType: "terminal",
+      activeTerminalKey: key,
+      instances: tabs.instances.concat([row]),
+    });
+  }
+
+  function attachTerminalInstance(tabs, sessionId, info) {
+    if (typeof sessionId !== "string" || sessionId === "") return tabs;
+    if (!info || typeof info.id !== "string" || info.id === "") return tabs;
+    return openTerminalInstance(tabs, {
+      sessionId: sessionId,
+      contentId: TERMINAL_CONTENT_PREFIX + "attach:" + info.id,
+      terminalId: info.id,
+      name: typeof info.title === "string" && info.title !== "" ? info.title : "终端",
+    });
+  }
+
+  function fallbackKeyForType(instances, type) {
+    var same = instances.filter(function (row) { return row.type === type; });
+    return same.length > 0 ? same[same.length - 1].key : null;
+  }
+
+  function reconcileActive(tabs, instances) {
+    var activeFileKey = tabs.activeFileKey;
+    if (activeFileKey !== null && !instances.some(function (row) { return row.key === activeFileKey; })) {
+      activeFileKey = fallbackKeyForType(instances, "file");
+    }
+    var activeTerminalKey = tabs.activeTerminalKey;
+    if (activeTerminalKey !== null && !instances.some(function (row) { return row.key === activeTerminalKey; })) {
+      activeTerminalKey = fallbackKeyForType(instances, "terminal");
+    }
+    return Object.assign({}, tabs, {
+      instances: instances,
+      activeFileKey: activeFileKey === undefined ? null : activeFileKey,
+      activeTerminalKey: activeTerminalKey === undefined ? null : activeTerminalKey,
+    });
+  }
+
+  function closeInstance(tabs, key) {
+    var instances = tabs.instances.filter(function (row) { return row.key !== key; });
+    var next = reconcileActive(tabs, instances);
+    var panes = tabs.panes.filter(function (slot) { return slot !== key; });
+    if (panes.length !== tabs.panes.length) {
+      next = withPanes(next, panes, tabs.activePane);
+    }
+    return next;
+  }
+
+  function removeKeysFromPanes(tabs, instances, drop) {
+    var next = reconcileActive(tabs, instances);
+    if (tabs.panes.length === 0) return next;
+    var panes = tabs.panes.filter(function (slot) { return !drop.has(slot); });
+    if (panes.length !== tabs.panes.length) {
+      next = withPanes(next, panes, tabs.activePane);
+    }
+    return next;
+  }
+
+  function closeMany(tabs, keys) {
+    var drop = new Set(keys);
+    var instances = tabs.instances.filter(function (row) { return !drop.has(row.key); });
+    return removeKeysFromPanes(tabs, instances, drop);
+  }
+
+  function closeType(tabs, type) {
+    var drop = new Set();
+    var instances = tabs.instances.filter(function (row) {
+      if (row.type === type) {
+        drop.add(row.key);
+        return false;
+      }
+      return true;
+    });
+    return removeKeysFromPanes(tabs, instances, drop);
+  }
+
+  function activateInstance(tabs, key) {
+    var row = tabs.instances.find(function (item) { return item.key === key; });
+    if (row === undefined) return tabs;
+    if (row.type === "terminal") {
+      return Object.assign({}, tabs, { activeType: "terminal", activeTerminalKey: key });
+    }
+    if (row.type !== "file") return tabs;
+    var next = Object.assign({}, tabs, { activeType: "file", activeFileKey: key });
+    if (tabs.panes.length >= 2) {
+      var at = tabs.panes.indexOf(key);
+      if (at !== -1) {
+        next.activePane = at;
+      } else {
+        var panes = tabs.panes.slice();
+        panes[tabs.activePane] = key;
+        next = withPanes(next, panes, tabs.activePane);
+        next.activeFileKey = key;
+      }
+    }
+    return next;
+  }
+
+  function setActiveType(tabs, type) {
+    if (TAB_TYPES.indexOf(type) === -1) return tabs;
+    var next = { activeType: type };
+    if (type === "file" && (tabs.activeFileKey === null || tabs.activeFileKey === undefined)) {
+      var fileKey = fallbackKeyForType(tabs.instances, "file");
+      if (fileKey !== null) next.activeFileKey = fileKey;
+    }
+    if (type === "terminal" && (tabs.activeTerminalKey === null || tabs.activeTerminalKey === undefined)) {
+      var terminalKey = fallbackKeyForType(tabs.instances, "terminal");
+      if (terminalKey !== null) next.activeTerminalKey = terminalKey;
+    }
+    return Object.assign({}, tabs, next);
+  }
+
+  function setExpanded(tabs, expanded) {
+    return Object.assign({}, tabs, {
+      tree: Object.assign({}, tabs.tree, { expanded: Array.from(new Set(expanded)) }),
+    });
+  }
+
+  function plainObject(value) {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) return value;
+    return null;
+  }
+
+  /**
+   * One-way, idempotent import of legacy DSH-origin persistence into the
+   * standalone origin. Existing standalone keys are never overwritten; the
+   * old DSH-origin values stay untouched in their own origin.
+   */
+  function importLegacy(legacy) {
+    var result = { prefs: false, workspace: false };
+    if (plainObject(legacy) === null) return result;
+    try {
+      var legacyPrefs = plainObject(legacy.prefs);
+      if (legacyPrefs !== null && localStorage.getItem(PREFS_KEY) === null) {
+        var nextPrefs = normalizePrefs(legacyPrefs);
+        writePrefs(nextPrefs);
+        prefsSource.set(nextPrefs);
+        result.prefs = true;
+      }
+    } catch (_unavailablePrefs) {
+      /* migration is best effort */
+    }
+    try {
+      var workspaceId = typeof legacy.workspaceId === "string" ? legacy.workspaceId : "";
+      var legacyWorkspace = plainObject(legacy.workspace);
+      if (workspaceId !== "" && legacyWorkspace !== null && localStorage.getItem(PERSIST_PREFIX + workspaceId) === null) {
+        var nextWorkspace = Object.assign({}, legacyWorkspace);
+        nextWorkspace.tabs = normalizeTabs(legacyWorkspace.tabs);
+        localStorage.setItem(PERSIST_PREFIX + workspaceId, JSON.stringify(nextWorkspace));
+        result.workspace = true;
+      }
+    } catch (_unavailableWorkspace) {
+      /* migration is best effort */
+    }
+    return result;
+  }
+
+  window.WsrState = {
+    TAB_TYPES: TAB_TYPES,
+    DEFAULT_SEARCH_PREFS: DEFAULT_SEARCH_PREFS,
+    DEFAULT_PREFS: DEFAULT_PREFS,
+    PREFS_KEY: PREFS_KEY,
+    PERSIST_PREFIX: PERSIST_PREFIX,
+    DIAG_KEY: DIAG_KEY,
+    createSource: createSource,
+    useSource: useSource,
+    normalizePrefs: normalizePrefs,
+    normalizeSearchPrefs: normalizeSearchPrefs,
+    normalizeSearchPresets: normalizeSearchPresets,
+    sameSearchPrefs: sameSearchPrefs,
+    readPrefs: readPrefs,
+    writePrefs: writePrefs,
+    prefsSource: prefsSource,
+    prefsValue: prefsValue,
+    commitPrefs: commitPrefs,
+    diagWrite: diagWrite,
+    normalizeTabs: normalizeTabs,
+    readPersisted: readPersisted,
+    writePersisted: writePersisted,
+    importLegacy: importLegacy,
+    fileInstanceKey: fileInstanceKey,
+    terminalInstanceKey: terminalInstanceKey,
+    newTerminalContentId: newTerminalContentId,
+    baseName: baseName,
+    openFileInstance: openFileInstance,
+    openExternalInstance: openExternalInstance,
+    openTerminalInstance: openTerminalInstance,
+    attachTerminalInstance: attachTerminalInstance,
+    closeInstance: closeInstance,
+    closeMany: closeMany,
+    closeType: closeType,
+    activateInstance: activateInstance,
+    assignPane: assignPane,
+    dropIntoPane: dropIntoPane,
+    splitFile: splitFile,
+    focusPane: focusPane,
+    removePane: removePane,
+    setPaneCols: setPaneCols,
+    displayedFileKey: displayedFileKey,
+    setActiveType: setActiveType,
+    setExpanded: setExpanded,
+  };
+})();
