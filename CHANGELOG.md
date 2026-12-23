@@ -5,6 +5,12 @@
 
 ## [Unreleased] — 0.9.0
 
+### 壁纸设置开关与 resize 开销优化（2026-12-23）
+
+- **第四栏设置页新增「壁纸」组**：透出开关（同时控制主界面与第四栏，经 `wsr:wallpaper` 桥转发到 dsh-wallpaper bundle）与暗纱浓度滑条（0–100%）；未装 dsh-wallpaper（纯皮肤插件 CSS 路线）时显示安装提示。shell 的 `wallpaper` context 补 `bridge/enabled/veil` 字段——**关态也上报桥状态**，开关关掉后仍可再开（此前关态早退会丢字段导致开关行消失）。独立直开（无 shell）不显示该组。
+- **resize 开销优化**：壁纸图字符串（data URL 可达 MB 级）此前随每次 context 重发（resize 拖拽时每秒多次）——现 shell 缓存解析结果（`dsh-wallpaper-change` 事件失效重建）、context 中对该帧已持有的图以「空串 + 真实长度（`imageLen`）」代替，guest 按长度命中本地缓存补全；`wsr:init`（新帧挂载）始终发全量。resize 期间的字符串分配与跨进程拷贝从 MB 级/次降为常数级。
+- **验证**：五 bundle 隔离实例真机 7/7（设置组渲染、开关往返主/客两侧联动、滑条 0.4 生效、elided 更新后 guest 保留已画图片）；`run-all.ps1` 9 步全过。证据 `tmp/evidence/wallpaper-4col/switch-{on,off}.png` + `switch-result.json`。
+
 ### 第四栏壁纸续接（2026-12-23）
 
 - **问题**：第四栏是跨源 iframe（OOPIF）/ Desktop webview——独立合成表面**带不透明底**，主文档的 token 透明化穿不进去，壁纸在第四栏区域依旧被盖。抽层实验（iframe 隐藏后壁纸就在主文档侧）+ 像素采样证实这是渲染器层面的合成行为，不是 CSS 可解。

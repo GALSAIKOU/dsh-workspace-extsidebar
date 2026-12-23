@@ -46,6 +46,10 @@
   var shellEventSource = State.createSource({ seq: 0, type: "", payload: null });
   var shellEventSeq = 0;
   var WEBVIEW_BRIDGE_PREFIX = "__WSR_WEBVIEW__:";
+  // Wallpaper reveal: the shell elides the (megabyte-scale) image string from
+  // context updates whenever this document already holds it — keep the last
+  // received image here, matched against the declared `imageLen`.
+  var wallpaperImageCache = "";
   var webviewEmbedded = (function () {
     try {
       return new URLSearchParams(location.search).get("wsr_embed") === "desktop";
@@ -2545,6 +2549,9 @@
     var prefs = props.prefs;
     var commitPrefs = props.commitPrefs;
     var vcsTools = State.useSource(vcsToolsSource, function (value) { return value; });
+    var wallpaper = State.useSource(shellContextSource, function (value) {
+      return value !== null && value !== undefined && value.wallpaper ? value.wallpaper : null;
+    });
     function themeButton(value, label) {
       return h(
         Button,
@@ -2627,6 +2634,50 @@
             themeButton("light", t("settings.themeLight")),
             themeButton("dark", t("settings.themeDark")),
           ),
+        ),
+        h(
+          "div",
+          { className: "wsr-settingGroup" },
+          h("div", { className: "wsr-settingGroupTitle" }, t("settings.wallpaper")),
+          wallpaper !== null && wallpaper.bridge
+            ? [
+                h(SettingsToggleRow, {
+                  title: t("settings.wallpaperReveal"),
+                  hint: t("settings.wallpaperRevealHint"),
+                  checked: wallpaper.enabled,
+                  onChange: function (next) { postToShell("wsr:wallpaper", { patch: { enabled: next } }); },
+                }),
+                h(
+                  "div",
+                  { className: "wsr-settingRow" },
+                  h(
+                    "span",
+                    { className: "wsr-settingText" },
+                    h("span", { className: "wsr-settingLabel" }, t("settings.wallpaperVeil")),
+                  ),
+                  h("input", {
+                    className: "wsr-setRange",
+                    type: "range",
+                    min: "0",
+                    max: "100",
+                    step: "5",
+                    value: String(Math.round(wallpaper.veil * 100)),
+                    "aria-label": t("settings.wallpaperVeil"),
+                    onChange: function (event) {
+                      var percent = Number(event.target.value);
+                      if (!isFinite(percent)) return;
+                      postToShell("wsr:wallpaper", { patch: { veil: percent / 100 } });
+                    },
+                  }),
+                ),
+              ]
+            : [
+                h(
+                  "div",
+                  { className: "wsr-settingHint" },
+                  t("settings.wallpaperBridgeHint"),
+                ),
+              ],
         ),
         h(
           "div",
@@ -8800,7 +8851,13 @@
     }, [props.shellEvent && props.shellEvent.seq]);
 
     function persistWorkspaceSnapshot() {
-      var snapshot = Object.assign({}, tabsRef.current, { search: searchRef.current });
+      // Persist a bounded copy of the search state: huge streaming results
+      // stay in memory for the UI, but serializing them synchronously would
+      // block interaction and overflow localStorage / the shell sync cap.
+      var persistedSearch = typeof State.persistableSearchState === "function"
+        ? State.persistableSearchState(searchRef.current)
+        : searchRef.current;
+      var snapshot = Object.assign({}, tabsRef.current, { search: persistedSearch });
       State.writePersisted(workspaceId, snapshot);
       postToShell("wsr:persist-workspace", { workspaceId: workspaceId, tabs: snapshot });
     }
@@ -10515,6 +10572,9 @@
     // the geometry the shell measured — `background-size` equals the parent
     // viewport and `background-position` negates the column offset, so the
     // column shows the exact continuation of the page-level wallpaper.
+    // The shell elides the megabyte-scale image string from updates whenever
+    // this document already holds it (`image === ""` + matching `imageLen`);
+    // `wallpaperImageCache` keeps that last image across such updates.
     useEffect(function () {
       if (!shellContext) return;
       var wp = shellContext.wallpaper;
@@ -10528,9 +10588,15 @@
         bodyStyle.backgroundPosition = "";
         return;
       }
+      var image = wp.image;
+      if (image === "" && wp.imageLen > 0 && wallpaperImageCache.length === wp.imageLen) {
+        image = wallpaperImageCache;
+      } else if (image !== "") {
+        wallpaperImageCache = image;
+      }
       document.documentElement.setAttribute("data-wsr-wallpaper", "on");
-      if (wp.image !== "") {
-        bodyStyle.backgroundImage = wp.image;
+      if (image !== "") {
+        bodyStyle.backgroundImage = image;
         bodyStyle.backgroundAttachment = "fixed";
         bodyStyle.backgroundRepeat = "no-repeat";
         if (wp.width > 0 && wp.height > 0) {
@@ -10751,7 +10817,11 @@
     if (raw === null || raw === undefined || typeof raw !== "object") return null;
     return {
       active: raw.active === true,
+      bridge: raw.bridge === true,
+      enabled: raw.enabled === true,
+      veil: typeof raw.veil === "number" && isFinite(raw.veil) ? Math.min(1, Math.max(0, raw.veil)) : 0,
       image: typeof raw.image === "string" && raw.image !== "" ? raw.image : "",
+      imageLen: typeof raw.imageLen === "number" && isFinite(raw.imageLen) ? raw.imageLen : 0,
       x: typeof raw.x === "number" && isFinite(raw.x) ? raw.x : 0,
       y: typeof raw.y === "number" && isFinite(raw.y) ? raw.y : 0,
       width: typeof raw.width === "number" && isFinite(raw.width) ? raw.width : 0,

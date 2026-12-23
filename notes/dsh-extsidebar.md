@@ -2768,3 +2768,10 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 - 实现：shell `readWallpaperContext()`（检测主 body `--dsw-alias-bg-base===transparent`，读计算 background-image 回退 `.dsw-skil-bg`，量 iframe rect）→ context `wallpaper{active,image,x,y,width=innerWidth,height=innerHeight}`；独立 UI `normalizeWallpaperContext` + effect 置 `data-wsr-wallpaper` 并在 body 按 `size=父视口/position=负栏偏移` 自绘切片（`--bg/--panel/--panel-subtle` 62% 半透明、`.wsr-app` 去色层；`--*-solid` 实色 + 派生重构）；bundle render 派发 `dsh-wallpaper-change`，shell 监听重发 context → 第四栏实时跟随开关。中途修过一个自伤 bug：曾把 iframe rect 宽高当父视口发给 guest，切片被画到视口外（全黑）。
 - 验证：三态（开/关/再开）OOPIF 直读 `data-wsr-wallpaper` + computed `color(srgb … /0.62)` + 像素采样随开关变化（on: 35,30,39 / off: 28,32,39）+ 截图（`tmp/evidence/wallpaper-4col/`）；`run-all.ps1` 9 步全过（含 standalone-ui 33 项不受默认态影响）。
 - 遗留：远程 Web 同源代理路径与 Desktop webview 容器未真机复验（同一 guest 代码，理论一致）；切片随窗口 resize 由 width 变化触发的 context 重发覆盖，高度突变依赖 resize 事件未监听（下一轮可补）。
+
+## 2026-12-23 壁纸设置开关 + resize 开销优化（续）
+
+- 用户两点：①支持开关 ②resize 是否大开销。落地：第四栏设置页新增「壁纸」组（SettingsToggleRow 透出开关 + range 暗纱滑条），经 `postToShell("wsr:wallpaper",{patch})` → shell `window.__dshWallpaper.set()` → bundle 渲染派发 `dsh-wallpaper-change` → shell 重发 context → 开关状态回读（context 补 `bridge/enabled/veil`；关态早退分支也必须带 bridge 字段，否则开关行消失无法再开——真机抓到并修复）。
+- resize 量化：拖拽时宽度变化每秒触发多次 sendContext，壁纸 data URL（MB 级）每次全量分配 + 结构化克隆 + 跨进程 IPC ≈ MB 级/次，弱机上有感。优化：shell 缓存解析结果（`wallpaperImageRef`，`dsh-wallpaper-change` 失效），context 对当前帧已持有的图以 `image:""`+`imageLen` 代替（`wallpaperSentImageRef` 按帧跟踪，`wsr:init`/sendInit 恒发全量并重置），guest `wallpaperImageCache` 按长度命中补全 → resize 期降为常数级。
+- 验证：五 bundle 真机 7/7（设置组渲染/开关往返两侧联动/滑条 0.4/elided 更新后 guest 保留已画图片），`run-all.ps1` 9 步全过；证据 `tmp/evidence/wallpaper-4col/switch-{on,off}.png` + `switch-result.json`。
+- 提交注意：工作区有并行会话的「搜索停止 + 持久化上限」改动（api/state/i18n/app 同文件混改无法拆分），一并入库并在提交信息注明（门禁含其改动全绿）。

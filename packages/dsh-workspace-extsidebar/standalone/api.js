@@ -208,8 +208,28 @@
         if (frame === null) return;
         onFrame(frame);
       }
+      function abortedError() {
+        try {
+          return new DOMException("Aborted", "AbortError");
+        } catch (_noDomException) {
+          var error = new Error("Aborted");
+          error.name = "AbortError";
+          return error;
+        }
+      }
+      function yieldToMain() {
+        return new Promise(function (resolve) {
+          if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+            window.setTimeout(resolve, 0);
+          } else {
+            setTimeout(resolve, 0);
+          }
+        });
+      }
       try {
+        var sliceStartedAt = Date.now();
         for (;;) {
+          if (signal && signal.aborted) throw abortedError();
           var chunk = await reader.read();
           if (chunk.done) break;
           pending += decoder.decode(chunk.value, { stream: true });
@@ -218,6 +238,15 @@
             var line = pending.slice(0, newline);
             pending = pending.slice(newline + 1);
             consumeLine(line);
+            // A huge ripgrep stream can deliver thousands of records per
+            // chunk burst. Yield to the event loop every ~12ms so clicks,
+            // typing and rendering in the rest of the workbench stay
+            // responsive (and Stop can abort promptly) while results stream.
+            if (Date.now() - sliceStartedAt >= 12) {
+              await yieldToMain();
+              if (signal && signal.aborted) throw abortedError();
+              sliceStartedAt = Date.now();
+            }
             newline = pending.indexOf("\n");
           }
         }

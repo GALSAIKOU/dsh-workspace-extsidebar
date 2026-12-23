@@ -239,6 +239,7 @@
       partial: false,
       truncated: false,
       running: false,
+      stopped: false,
       matchCase: false,
       useRegex: false,
     };
@@ -317,8 +318,151 @@
       partial: value.partial === true,
       truncated: value.truncated === true,
       running: value.running === true,
+      stopped: value.stopped === true,
       matchCase: value.matchCase === true,
       useRegex: value.useRegex === true,
+    };
+  }
+
+  var PERSIST_SEARCH_MAX_MATCHES = 2000;
+  var PERSIST_SEARCH_MAX_GROUPS = 500;
+  var PERSIST_SEARCH_MAX_HITS = 2000;
+  var PERSIST_SEARCH_MAX_CHARS = 900000;
+
+  /**
+   * Build the search slice that is safe to persist to localStorage / send to
+   * the shell. Streaming results are unbounded in memory, but serializing a
+   * huge result set synchronously blocks the UI and overflows the storage
+   * quota. Oversized results are elided to an idle query+mode snapshot: on
+   * reload the workbench restores the query and re-runs the search (see the
+   * initial auto-key logic in TreePane). Small/medium results persist fully,
+   * including the `stopped` marker.
+   */
+  function persistableSearchState(raw) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw) || raw.version !== 1) return raw;
+    var mode = raw.mode === "content" ? "content" : "name";
+    var query = typeof raw.query === "string" ? raw.query : "";
+    var matchCase = raw.matchCase === true;
+    var useRegex = raw.useRegex === true;
+    var state = raw.state === "loading" || raw.state === "done" || raw.state === "error" ? raw.state : "idle";
+    if (state === "error") {
+      return {
+        version: 1,
+        query: query,
+        mode: mode,
+        state: "error",
+        error: typeof raw.error === "string" ? raw.error : "",
+        matches: [],
+        groups: [],
+        totalHits: 0,
+        partial: false,
+        truncated: false,
+        running: false,
+        stopped: false,
+        matchCase: matchCase,
+        useRegex: useRegex,
+      };
+    }
+    function elided() {
+      return {
+        version: 1,
+        query: query,
+        mode: mode,
+        state: "idle",
+        error: "",
+        matches: [],
+        groups: [],
+        totalHits: 0,
+        partial: false,
+        truncated: false,
+        running: false,
+        stopped: false,
+        matchCase: matchCase,
+        useRegex: useRegex,
+      };
+    }
+    var chars = 0;
+    if (mode === "name") {
+      var matches = Array.isArray(raw.matches) ? raw.matches : [];
+      if (matches.length > PERSIST_SEARCH_MAX_MATCHES) return elided();
+      var slimMatches = [];
+      for (var matchIndex = 0; matchIndex < matches.length; matchIndex += 1) {
+        var match = matches[matchIndex];
+        if (match === null || match === undefined || typeof match !== "object") continue;
+        var matchPath = typeof match.path === "string" ? match.path : "";
+        if (matchPath === "") continue;
+        chars += matchPath.length;
+        if (chars > PERSIST_SEARCH_MAX_CHARS) return elided();
+        slimMatches.push({ path: matchPath, type: match.type === "directory" ? "directory" : "file" });
+      }
+      return {
+        version: 1,
+        query: query,
+        mode: "name",
+        state: state,
+        error: typeof raw.error === "string" ? raw.error : "",
+        matches: slimMatches,
+        groups: [],
+        totalHits: 0,
+        partial: raw.partial === true,
+        truncated: raw.truncated === true,
+        running: raw.running === true,
+        stopped: raw.stopped === true,
+        matchCase: matchCase,
+        useRegex: useRegex,
+      };
+    }
+    var groups = Array.isArray(raw.groups) ? raw.groups : [];
+    if (groups.length > PERSIST_SEARCH_MAX_GROUPS) return elided();
+    var totalHits = 0;
+    var slimGroups = [];
+    for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
+      var group = groups[groupIndex];
+      if (group === null || group === undefined || typeof group !== "object") continue;
+      var groupPath = typeof group.path === "string" ? group.path : "";
+      if (groupPath === "") continue;
+      chars += groupPath.length;
+      var items = Array.isArray(group.items) ? group.items : [];
+      var slimItems = [];
+      for (var itemIndex = 0; itemIndex < items.length; itemIndex += 1) {
+        var item = items[itemIndex];
+        if (item === null || item === undefined || typeof item !== "object") continue;
+        totalHits += 1;
+        if (totalHits > PERSIST_SEARCH_MAX_HITS) return elided();
+        var text = typeof item.text === "string" ? item.text : "";
+        var ranges = Array.isArray(item.ranges) ? item.ranges : [];
+        chars += text.length + 8 + ranges.length * 12;
+        if (chars > PERSIST_SEARCH_MAX_CHARS) return elided();
+        slimItems.push({
+          line: typeof item.line === "number" && Number.isFinite(item.line) && item.line >= 0 ? Math.floor(item.line) : 0,
+          text: text,
+          ranges: ranges,
+        });
+      }
+      var hits = typeof group.hits === "number" && Number.isFinite(group.hits) && group.hits >= 0
+        ? Math.floor(group.hits)
+        : slimItems.length;
+      slimGroups.push({ path: groupPath, hits: hits, items: slimItems });
+    }
+    var total = typeof raw.totalHits === "number" && Number.isFinite(raw.totalHits) && raw.totalHits >= 0
+      ? Math.floor(raw.totalHits)
+      : totalHits;
+    if (total > PERSIST_SEARCH_MAX_HITS) return elided();
+    return {
+      version: 1,
+      query: query,
+      mode: "content",
+      state: state,
+      error: typeof raw.error === "string" ? raw.error : "",
+      matches: [],
+      groups: slimGroups,
+      totalHits: total,
+      partial: raw.partial === true,
+      truncated: raw.truncated === true,
+      running: raw.running === true,
+      stopped: raw.stopped === true,
+      matchCase: matchCase,
+      useRegex: useRegex,
     };
   }
 
@@ -1165,6 +1309,7 @@
     normalizeSearchPresets: normalizeSearchPresets,
     emptySearchState: emptySearchState,
     normalizeSearchState: normalizeSearchState,
+    persistableSearchState: persistableSearchState,
     sameSearchPrefs: sameSearchPrefs,
     readPrefs: readPrefs,
     writePrefs: writePrefs,

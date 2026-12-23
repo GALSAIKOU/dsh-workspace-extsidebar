@@ -908,6 +908,9 @@ window.__ModuleLoader__.load({
       const leaseRef = useRef(null);
       const bridgeIdRef = useRef("");
       const modeRef = useRef("iframe");
+      const wallpaperDirtyRef = useRef(true);
+      const wallpaperImageRef = useRef(null);
+      const wallpaperSentImageRef = useRef(null);
       const webviewFailedRef = useRef(false);
       const handleUiMessageRef = useRef(null);
       const bootSeqRef = useRef(0);
@@ -946,9 +949,13 @@ window.__ModuleLoader__.load({
         } catch {
           observer = null;
         }
-        // dsh-wallpaper (or any equivalent) re-renders: re-read the wallpaper
-        // state so the fourth column follows enable/disable without a reload.
-        const onWallpaperChange = () => sendContext();
+        // dsh-wallpaper (or any equivalent) re-renders: invalidate the cached
+        // image and re-read the wallpaper state so the fourth column follows
+        // enable/disable without a reload.
+        const onWallpaperChange = () => {
+          wallpaperDirtyRef.current = true;
+          sendContext();
+        };
         try {
           window.addEventListener("dsh-wallpaper-change", onWallpaperChange);
         } catch {
@@ -984,25 +991,68 @@ window.__ModuleLoader__.load({
        * (`background-size` = parent viewport, `background-position` = minus
        * the frame offset). Panels inside the guest stay translucent via
        * `wallpaper.active` so the guest-side wallpaper shows through them.
+       *
+       * The resolved image string can be a megabyte-scale data URL, so it is
+       * read once and cached (`wallpaperImageRef`, invalidated by the
+       * `dsh-wallpaper-change` event); context sends replace it with an empty
+       * string + true length whenever the current frame already holds it —
+       * see `sendContext`.
        */
       function readWallpaperContext() {
         try {
           const body = document.body;
           if (!body) return { active: false };
           if (getComputedStyle(body).getPropertyValue("--dsw-alias-bg-base").trim() !== "transparent") {
-            return { active: false };
+            // Reveal is off — still report the bridge state so the fourth
+            // column's settings switch can turn it back on.
+            wallpaperImageRef.current = null;
+            wallpaperSentImageRef.current = null;
+            let bridge = null;
+            try {
+              const api = window.__dshWallpaper;
+              if (api && typeof api.get === "function") bridge = api.get();
+            } catch {
+              /* bundle absent */
+            }
+            return {
+              active: false,
+              bridge: bridge !== null,
+              enabled: bridge ? bridge.enabled === true : false,
+              veil: bridge && typeof bridge.veil === "number" ? bridge.veil : 0,
+              image: "",
+              imageLen: 0,
+              x: 0,
+              y: 0,
+              width: 0,
+              height: 0,
+            };
           }
-          let image = getComputedStyle(body).backgroundImage;
-          if (image === "none") {
-            const layer = document.querySelector(".dsw-skil-bg");
-            image = layer ? getComputedStyle(layer).backgroundImage : "none";
+          let bridge = null;
+          try {
+            const api = window.__dshWallpaper;
+            if (api && typeof api.get === "function") bridge = api.get();
+          } catch {
+            /* bundle absent (skin-plugin CSS route) */
           }
-          if (image === "none" || image === "") return { active: true, image: "", x: 0, width: 0, height: 0 };
+          if (wallpaperDirtyRef.current || wallpaperImageRef.current === null) {
+            let image = getComputedStyle(body).backgroundImage;
+            if (image === "none") {
+              const layer = document.querySelector(".dsw-skil-bg");
+              image = layer ? getComputedStyle(layer).backgroundImage : "none";
+            }
+            wallpaperImageRef.current = image === "none" ? "" : image;
+            wallpaperDirtyRef.current = false;
+          }
+          const image = wallpaperImageRef.current;
           const frame = iframeRef.current || webviewRef.current;
           const rect = frame && typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
           return {
             active: true,
+            bridge: bridge !== null,
+            enabled: bridge ? bridge.enabled === true : true,
+            veil: bridge && typeof bridge.veil === "number" ? bridge.veil : 0,
             image,
+            imageLen: image.length,
             // The guest paints the parent-viewport-sized image and negates the
             // column offset, so `width`/`height` must be the parent viewport
             // and `x`/`y` the frame origin inside it.
@@ -1119,6 +1169,15 @@ window.__ModuleLoader__.load({
         const info = infoRef.current;
         if (!info) return;
         const message = { type: "wsr:context", protocol: 1, context: buildContext() };
+        // Resize and other churn re-send context many times a second; the
+        // wallpaper image string can be a megabyte-scale data URL, so elide it
+        // whenever this frame already holds exactly that image (guests keep a
+        // cache keyed by `imageLen`).
+        const wp = message.context.wallpaper;
+        const fullImage = wp && wp.active ? wp.image : null;
+        if (wp && wp.active && wp.image !== "" && wp.image === wallpaperSentImageRef.current) {
+          wp.image = "";
+        }
         if (modeRef.current === "desktop-webview") {
           const webview = webviewRef.current;
           if (!webview || !webview.contentWindow || !uiReadyRef.current || bridgeIdRef.current === "") return;
@@ -1128,6 +1187,7 @@ window.__ModuleLoader__.load({
           } catch {
             /* webview may be navigating */
           }
+          wallpaperSentImageRef.current = fullImage;
           return;
         }
         const frame = iframeRef.current;
@@ -1136,6 +1196,7 @@ window.__ModuleLoader__.load({
         if (targetOrigin === "") return;
         try {
           frame.contentWindow.postMessage(message, targetOrigin);
+          wallpaperSentImageRef.current = fullImage;
         } catch {
           /* frame may be navigating */
         }
@@ -1146,6 +1207,10 @@ window.__ModuleLoader__.load({
         const token = tokenRef.current;
         if (!info || typeof token !== "string" || token === "") return;
         const message = { type: "wsr:init", protocol: 1, token, context: buildContext() };
+        // A freshly mounted frame never holds the wallpaper image: make sure
+        // the full string goes out and the dedup bookkeeping follows suit.
+        const wp = message.context.wallpaper;
+        if (wp && wp.active) wallpaperSentImageRef.current = null;
         if (modeRef.current === "desktop-webview") {
           const webview = webviewRef.current;
           if (!webview || !webview.contentWindow) return;
@@ -1156,6 +1221,7 @@ window.__ModuleLoader__.load({
           } catch {
             /* webview may be navigating */
           }
+          wallpaperSentImageRef.current = wp && wp.active ? wp.image : null;
           return;
         }
         const frame = iframeRef.current;
@@ -1164,6 +1230,7 @@ window.__ModuleLoader__.load({
         if (targetOrigin === "") return;
         try {
           frame.contentWindow.postMessage(message, targetOrigin);
+          wallpaperSentImageRef.current = wp && wp.active ? wp.image : null;
         } catch {
           /* frame may be navigating */
         }
@@ -1560,6 +1627,21 @@ window.__ModuleLoader__.load({
           }
           if (data.type === "wsr:persist-prefs") {
             writePrefsMerge(data.prefs);
+            return;
+          }
+          if (data.type === "wsr:wallpaper") {
+            const patch = data.patch;
+            if (!patch || typeof patch !== "object") return;
+            const api = window.__dshWallpaper;
+            if (!api || typeof api.set !== "function") return;
+            const clean = {};
+            if (typeof patch.enabled === "boolean") clean.enabled = patch.enabled;
+            if (typeof patch.veil === "number" && isFinite(patch.veil)) clean.veil = Math.min(1, Math.max(0, patch.veil));
+            try {
+              api.set(clean);
+            } catch (error) {
+              reportError("wallpaper-set", error);
+            }
             return;
           }
           if (data.type === "wsr:open-external") {

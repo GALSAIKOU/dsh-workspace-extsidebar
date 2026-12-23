@@ -17,10 +17,14 @@ body {
 
 ## 使用
 
-安装并启用后默认即为「只透出」状态（不加图）。配置经 DevTools Console：
+安装并启用后默认即为「只透出」状态（不加图）。两种配置入口：
+
+**第四栏设置页**（推荐，需同时安装本仓主插件 ≥0.9.0）：设置 › 「壁纸」组——「透出页面壁纸」开关与「暗纱浓度」滑条，改动即时生效并随 localStorage 持久化。
+
+**DevTools Console**：
 
 ```js
-__dshWallpaper.set({ image: 'file:// 或 https:// 或 data: 的壁纸图' }) // 加壁纸
+__dshWallpaper.set({ image: 'https:// 或 data: 的壁纸图' }) // 加壁纸（file:// 在桌面端可能被跨源拦截）
 __dshWallpaper.set({ veil: 0.4 })      // 暗纱浓度 0..1，压暗壁纸提升文字对比
 __dshWallpaper.set({ veil: 0 })        // 全透
 __dshWallpaper.set({ enabled: false }) // 暂时恢复官方外观（配置保留）

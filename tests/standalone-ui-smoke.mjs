@@ -280,6 +280,13 @@ async function run() {
     path.join(workspace, "performance-stress-30000-lines-header-width-fixture.txt"),
     "header fixture line 1\nheader fixture line 2\n",
   );
+  // Huge deterministic content-search fixture: enough NDJSON records that the
+  // stream stays in flight long enough to exercise Stop / event-loop yielding.
+  const interruptLines = [];
+  for (let index = 1; index <= 200000; index += 1) {
+    interruptLines.push(`STOPTOKEN interrupted search target ${String(index)} fillers`);
+  }
+  writeFileSync(path.join(workspace, "interrupt-big.txt"), `${interruptLines.join("\n")}\n`);
   writeFileSync(path.join(workspace, "regex.txt"), "item 12\nitem 34\n");
   writeFileSync(
     path.join(workspace, "README.md"),
@@ -1547,6 +1554,79 @@ async function run() {
       await waitFor(`document.querySelector(".wsr-searchProgress") === null`, "progress row cleared after all batches");
       await click('button[aria-label="清除搜索"]');
       await waitFor(`document.getElementById("tree") !== null`, "cleared before persistence test");
+    });
+
+    await check("search: stop keeps partial results and keeps the UI responsive while streaming", async () => {
+      await setSearchMode("content");
+      await evaluate(`(function(){
+        window.__wsrSearchGap = { last: Date.now(), max: 0, samples: 0 };
+        window.__wsrSearchGapTimer = setInterval(function(){
+          var now = Date.now();
+          var gap = now - window.__wsrSearchGap.last;
+          if (gap > window.__wsrSearchGap.max) window.__wsrSearchGap.max = gap;
+          window.__wsrSearchGap.last = now;
+          window.__wsrSearchGap.samples += 1;
+        }, 20);
+        return true;
+      })()`);
+      await setValue("#searchInput", "STOPTOKEN");
+      await waitFor(`document.querySelector(".wsr-searchStop") !== null`, "stop button while running");
+      await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 1`, "partial results before stop");
+      await sleep(300);
+      const responsive = await evaluate(`(function(){
+        clearInterval(window.__wsrSearchGapTimer);
+        return {
+          maxGap: window.__wsrSearchGap.max,
+          samples: window.__wsrSearchGap.samples,
+          stopVisible: document.querySelector(".wsr-searchStop") !== null,
+          summary: document.querySelector(".wsr-searchSummary")?.textContent || ""
+        };
+      })()`);
+      if (!responsive.stopVisible) {
+        throw new Error(`huge search finished before stop could be tested: ${JSON.stringify(responsive)}`);
+      }
+      if (responsive.maxGap > 500) {
+        throw new Error(`main thread blocked while streaming search (${responsive.maxGap}ms): ${JSON.stringify(responsive)}`);
+      }
+      await click(".wsr-searchStop");
+      await waitFor(
+        `document.querySelector(".wsr-searchStop") === null && document.querySelector(".wsr-searchSummary")?.textContent.includes("已停止") === true`,
+        "stopped state with summary",
+      );
+      const stopped = await evaluate(`({
+        input: document.getElementById("searchInput")?.value || "",
+        summary: document.querySelector(".wsr-searchSummary")?.textContent || "",
+        groups: document.querySelectorAll(".wsr-hitGroup").length,
+        hits: document.querySelectorAll(".wsr-hitRow").length,
+        progress: document.querySelector(".wsr-searchProgressText")?.textContent || ""
+      })`);
+      if (stopped.input !== "STOPTOKEN") throw new Error(`stop must keep query: ${JSON.stringify(stopped)}`);
+      if (!stopped.summary.includes("已停止") || stopped.groups < 1 || stopped.hits < 1) {
+        throw new Error(`stopped results not preserved: ${JSON.stringify(stopped)}`);
+      }
+      await sleep(600);
+      const after = await evaluate(`({
+        summary: document.querySelector(".wsr-searchSummary")?.textContent || "",
+        groups: document.querySelectorAll(".wsr-hitGroup").length,
+        progress: document.querySelector(".wsr-searchProgressText")?.textContent || "",
+        stopVisible: document.querySelector(".wsr-searchStop") !== null
+      })`);
+      if (after.summary !== stopped.summary || after.groups !== stopped.groups || after.progress !== stopped.progress || after.stopVisible) {
+        throw new Error(`stopped search kept streaming: ${JSON.stringify({ stopped, after })}`);
+      }
+      const persisted = await evaluate(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        var search = data.tabs && data.tabs.search;
+        return search ? { state: search.state, stopped: search.stopped, running: search.running, query: search.query, groups: search.groups.length, hits: search.totalHits } : null;
+      })()`);
+      if (!persisted || persisted.query !== "STOPTOKEN" || persisted.running !== false || persisted.state !== "idle" || persisted.groups !== 0 || persisted.hits !== 0) {
+        throw new Error(`oversized stopped result persistence should keep query and elide results: ${JSON.stringify(persisted)}`);
+      }
+      await click('button[aria-label="清除搜索"]');
+      await waitFor(
+        `document.getElementById("tree") !== null && document.getElementById("searchInput")?.value === ""`,
+        "clear after stop removes query and results",
+      );
     });
 
     await check("search persistence: reload restores query/results; skip report localized", async () => {

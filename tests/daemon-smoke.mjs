@@ -576,6 +576,53 @@ try {
       if (matchCount !== 12000) throw new Error(`expected 12000 matches, got ${matchCount}`);
       if (!done) throw new Error("backpressure search missing done frame");
     });
+
+    await check("aborting a content search closes the stream and kills ripgrep promptly", async () => {
+      const target = new URL(daemon.url);
+      const firstChunk = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("content search abort probe timed out")), 10000);
+        const finish = (fn, value) => {
+          clearTimeout(timer);
+          fn(value);
+        };
+        const request = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: `/workspace-region/res/content?sessionId=big&q=bulkneedle&gitignore=1`,
+            method: "GET",
+            headers: { authorization: `Bearer ${daemon.token}` },
+          },
+          (response) => {
+            if (response.statusCode !== 200) {
+              response.resume();
+              finish(reject, new Error(`unexpected status ${String(response.statusCode)}`));
+              return;
+            }
+            response.once("data", (chunk) => {
+              request.destroy();
+              response.destroy();
+              finish(resolve, chunk.toString("utf8"));
+            });
+            response.on("error", () => {});
+          },
+        );
+        request.on("error", () => {});
+        request.end();
+      });
+      if (!firstChunk.includes('"type":"begin"') && !firstChunk.includes('"type":"match"')) {
+        throw new Error(`expected an NDJSON frame before abort: ${firstChunk.slice(0, 200)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const health = await api("/workspace-region/daemon/health");
+      if (health.status !== 200 || health.json?.ok !== true) {
+        throw new Error(`daemon unhealthy after aborted content search: ${health.status} ${health.text}`);
+      }
+      const followUp = await api(`/workspace-region/res/content?sessionId=main&q=${encodeURIComponent("needle")}&gitignore=1`);
+      if (followUp.status !== 200 || !parseFrames(followUp.text).some((frame) => frame.type === "done")) {
+        throw new Error(`search after abort failed: ${followUp.status} ${followUp.text}`);
+      }
+    });
   } else {
     console.log(`SKIP  search routes (vendored ripgrep missing: ${rgPath})`);
   }

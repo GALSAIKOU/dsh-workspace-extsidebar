@@ -313,6 +313,55 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   ) {
     throw new Error(`versioned search tab state not normalized: ${JSON.stringify(versionedTabs.search)}`);
   }
+  // Interrupted-search state (`stopped`) round-trips; oversized results are
+  // elided to an idle query+mode snapshot for persistence (auto re-run on
+  // reload) while small stopped results persist as-is.
+  const stoppedState = State.normalizeSearchState({
+    version: 1,
+    query: "partial",
+    mode: "content",
+    state: "done",
+    running: false,
+    stopped: true,
+    groups: [{ path: "a.txt", hits: 1, items: [{ line: 2, text: "partial", ranges: [[0, 7]] }] }],
+    totalHits: 1,
+  });
+  if (stoppedState.stopped !== true || stoppedState.running !== false || stoppedState.groups.length !== 1) {
+    throw new Error(`stopped search state not normalized: ${JSON.stringify(stoppedState)}`);
+  }
+  const persistedStopped = State.persistableSearchState(stoppedState);
+  if (persistedStopped.stopped !== true || persistedStopped.groups.length !== 1 || persistedStopped.totalHits !== 1) {
+    throw new Error(`small stopped result must persist fully: ${JSON.stringify(persistedStopped)}`);
+  }
+  const hugeGroups = [{ path: "huge.txt", hits: 2500, items: [] }];
+  for (let index = 0; index < 2500; index += 1) {
+    hugeGroups[0].items.push({ line: index + 1, text: "huge", ranges: [[0, 4]] });
+  }
+  const persistedHuge = State.persistableSearchState({
+    version: 1,
+    query: "huge",
+    mode: "content",
+    state: "done",
+    running: false,
+    stopped: true,
+    groups: hugeGroups,
+    totalHits: 2500,
+  });
+  if (
+    persistedHuge.state !== "idle" ||
+    persistedHuge.query !== "huge" ||
+    persistedHuge.mode !== "content" ||
+    persistedHuge.groups.length !== 0 ||
+    persistedHuge.stopped !== false ||
+    persistedHuge.running !== false
+  ) {
+    throw new Error(`oversized search must persist as elided idle query snapshot: ${JSON.stringify(persistedHuge)}`);
+  }
+  // Small non-stopped content search persists its groups too.
+  const persistedSmall = State.persistableSearchState(versionedTabs.search);
+  if (persistedSmall.groups.length !== 1 || persistedSmall.groups[0].items.length !== 1 || persistedSmall.state !== "done") {
+    throw new Error(`small content search persistence mismatch: ${JSON.stringify(persistedSmall)}`);
+  }
 
   // Split panes: normalized persistence, drop-to-split, focus/ratios/remove and
   // close compaction. The pane list itself is the split model (2+ = split).
