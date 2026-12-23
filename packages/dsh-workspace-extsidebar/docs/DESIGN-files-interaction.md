@@ -144,6 +144,11 @@
 > `tabs.search.mode` 且清掉旧结果；「搜索词不持久化」原则不变。数据仍在全局
 > `prefs.searchPresets`，不新增持久化键。
 >
+> **目录搜索配置（2026-12-23，v22）**：搜索配置新增目录字段 `dir`（共 14 个字段，默认
+> 空=整个工作区）；文件树目录右键「在此目录下搜索」不新增独立范围 UI，而是按目录新增/
+> 复用一条「在 &lt;目录&gt; 下搜索」的保存配置并切换到它（书签高亮/菜单 ✓/状态提示），
+> 名称/内容搜索与替换按当前配置的 `dir` 限定目录；切回默认或其他配置即恢复/改变范围。
+>
 > **功能性上限与降级清理（2026-12-22，v19）**：去掉功能路径上的硬截断与静默降级——
 > 文件内查找 / Markdown 高亮无 500 命中截断（增量扫描 + CSS Custom Highlight API）；
 > 编辑态无行数上限，超大草稿走分块原子保存；工作区替换无 5 MiB 跳过并展示跳过/失败
@@ -222,7 +227,7 @@
 
 1. **工作区作用域**：第四栏是 root 作用域单槽，不接收 `sessionId`。文件读写一律显式携带「载体会话」（工作区最近活跃且 cwd 匹配的会话），无载体显示空态。
 2. **禁止清单**：不注册 `rightbar` / `rightbar.session` / `sidebar.right.pane.tab*`；不调用 `ctx.sidebarRight` / `sidebarRightTabs` / dockkit；不劫持 `uiSession.adapter.current`；不读写 `dsh.sidebar-right.v1.*` / `dsh-sidebar:v1:*`；不借 `ctx.layout.openRightbar`；不注册 `root`；不在 `shell.overlay` 画假列。
-3. **持久化键域**：只写 `localStorage["dsh.workspace-region.v1.<workspaceId>"]`，字段 `{shown,width,tabs}`。本设计只扩展 `tabs` 内部结构，不新增键域。
+3. **持久化键域**：工作区级数据只写 `localStorage["dsh.workspace-region.v1.<workspaceId>"]`，字段 `{width,tabs}`（旧 `shown` 仅迁移）；开关 `shown` 存全局键 `dsh.workspace-region.v1.global`。本设计只扩展 `tabs` 内部结构，不新增其它键域。
 4. **Host 能力**：宿主 `remote.workspaceFiles` 是只读（`list/read/search/stat/changes`）；写能力走自建 `/workspace-region/{fs,upload,archive,git}/*`。所有写路由必须做工作区包含检查、原子写、危险操作二次确认。
 5. **载体会话**：文件页所有 Host 调用都带 `sessionId`；载体变化时重建 watch、保留树展开态、并按需刷新当前查看器。
 6. **窄栏优先**：列宽 300–400px 是主场景；≥520px 才是增强场景。
@@ -799,7 +804,7 @@
 
 ```
 dsh.workspace-region.v1.<workspaceId> = {
-  shown, width,
+  width,
   tabs: {
     activeType, instances, active,
     view,                       // 'stacked' | 'side'

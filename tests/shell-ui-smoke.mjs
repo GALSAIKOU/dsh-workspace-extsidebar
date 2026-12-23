@@ -222,6 +222,9 @@ async function run() {
   writeFileSync(path.join(workspaceA, "hello.txt"), "alpha needle\n");
   writeFileSync(path.join(workspaceA, "src", "nested.txt"), "nested needle\n");
   writeFileSync(path.join(workspaceB, "second.txt"), "second needle\n");
+  const lineRows = [];
+  for (let index = 1; index <= 140; index += 1) lineRows.push(`workspace line ${index}`);
+  writeFileSync(path.join(workspaceB, "lines.txt"), `${lineRows.join("\n")}\n`);
 
   const token = `wsr-shell-${randomBytes(16).toString("hex")}`;
   let daemon = null;
@@ -481,6 +484,7 @@ async function run() {
       send("wsr:init", { protocol: 1, token: currentToken, context: context });
     },
     openFile: function(path){ send("wsr:open-file", { path: path }); },
+    openFilePayload: function(payload){ send("wsr:open-file", payload || {}); },
     setOpenExternalMode: function(mode){ state.openExternalMode = mode === "fail" ? "fail" : "ok"; },
     errors: function(){ return window.__shellErrors.slice(); }
   };
@@ -702,6 +706,47 @@ async function run() {
       if (!child.tabs.some((name) => name.includes("second.txt"))) throw new Error(`tab missing: ${JSON.stringify(child.tabs)}`);
       if (child.external < 1) throw new Error("res/open result should be marked external");
       if (!child.hasContent) throw new Error("opened file content not rendered");
+    });
+
+    await check("wsr:open-file relativePath opens a normal workspace tab scrolled to its line", async () => {
+      const targetPath = path.join(workspaceB, "lines.txt");
+      await evalIn(
+        parentSession,
+        `window.__shell.openFilePayload(${JSON.stringify({ path: targetPath, relativePath: "lines.txt", line: 118 })})`,
+      );
+      await waitForIn(
+        childSession,
+        `(function(){
+          var tab = document.querySelector(".wsr-tab.active");
+          if (!tab || tab.textContent.indexOf("lines.txt") === -1) return false;
+          var preview = document.getElementById("preview");
+          if (!preview || preview.textContent.indexOf("workspace line 118") === -1) return false;
+          var row = preview.querySelector('.wsr-codeRow[data-line="118"]');
+          if (!row) return false;
+          var box = preview.getBoundingClientRect();
+          var rect = row.getBoundingClientRect();
+          return preview.scrollTop > 0 && rect.top >= box.top - 2 && rect.bottom <= box.bottom + 2;
+        })()`,
+        "relative open-file workspace tab scrolled to line",
+      );
+      const child = await evalIn(
+        childSession,
+        `(function(){
+          var tab = document.querySelector(".wsr-tab.active");
+          return {
+            tabs: Array.from(document.querySelectorAll(".wsr-tab")).map(function(t){ return t.textContent.trim(); }),
+            text: tab ? tab.textContent : "",
+            external: tab ? tab.getAttribute("data-external") : null,
+            tags: document.querySelectorAll(".wsr-tabTag").length
+          };
+        })()`,
+      );
+      if (!child.tabs.some((name) => name.includes("lines.txt"))) {
+        throw new Error(`relative open-file tab missing: ${JSON.stringify(child.tabs)}`);
+      }
+      if (child.external === "true" || !child.text.includes("lines.txt")) {
+        throw new Error(`relative open-file should be a normal workspace tab: ${JSON.stringify(child)}`);
+      }
     });
 
     await check("repeated wsr:init updates token/context idempotently", async () => {

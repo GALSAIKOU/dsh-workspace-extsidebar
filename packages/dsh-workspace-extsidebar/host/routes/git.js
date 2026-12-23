@@ -5,7 +5,7 @@
  * `parseSvnStatus` helper in the package-root vcs.js. `gitRun`/`svnRun` are
  * exported — the Tortoise launcher route reuses them.
  */
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { parseSvnStatus } from '../../vcs.js'
 import { containedPath, workspaceRootOf } from '../workspace.js'
 import { FsError, readJsonBody, respondError, writeJson } from '../wire.js'
@@ -26,10 +26,104 @@ export function gitRun(cwd, args) {
   })
 }
 
+const svnUtf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const svnUtf8Loose = new TextDecoder('utf-8', { ignoreBOM: true })
+
+/** Windows ANSI code page -> WHATWG TextDecoder label (ACP used by svn.exe). */
+const SVN_WINDOWS_ENCODINGS = new Map([
+  [874, 'windows-874'],
+  [932, 'shift_jis'],
+  [936, 'gb18030'],
+  [949, 'euc-kr'],
+  [950, 'big5'],
+  [1250, 'windows-1250'],
+  [1251, 'windows-1251'],
+  [1252, 'windows-1252'],
+  [1253, 'windows-1253'],
+  [1254, 'windows-1254'],
+  [1255, 'windows-1255'],
+  [1256, 'windows-1256'],
+  [1257, 'windows-1257'],
+  [1258, 'windows-1258'],
+  [54936, 'gb18030'],
+  [65001, 'utf-8'],
+])
+
+let svnWindowsEncodingCache
+
+/** Resolve the system ANSI code page once; falls back to the UI locale. */
+function svnWindowsEncoding() {
+  if (svnWindowsEncodingCache !== undefined) return svnWindowsEncodingCache
+  svnWindowsEncodingCache = null
+  try {
+    const raw = execFileSync(
+      'reg',
+      ['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage', '/v', 'ACP'],
+      { encoding: 'utf8', windowsHide: true, timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    const match = /ACP\s+REG_SZ\s+(\d+)/i.exec(raw)
+    if (match !== null) {
+      svnWindowsEncodingCache = SVN_WINDOWS_ENCODINGS.get(Number(match[1])) ?? null
+    }
+  } catch (_registryUnavailable) {
+    /* fall through to the locale heuristic */
+  }
+  if (svnWindowsEncodingCache === null) {
+    const locale = (Intl.DateTimeFormat().resolvedOptions().locale || '').toLowerCase()
+    if (/(?:^|[-_])(tw|hk|mo)(?:[-_]|$)/.test(locale)) svnWindowsEncodingCache = 'big5'
+    else if (/^zh(?:[-_]|$)/.test(locale)) svnWindowsEncodingCache = 'gb18030'
+    else if (/^ja(?:[-_]|$)/.test(locale)) svnWindowsEncodingCache = 'shift_jis'
+    else if (/^ko(?:[-_]|$)/.test(locale)) svnWindowsEncodingCache = 'euc-kr'
+    else svnWindowsEncodingCache = 'windows-1252'
+  }
+  return svnWindowsEncodingCache
+}
+
+function decodeSvnLine(line, fallback) {
+  try {
+    return svnUtf8Strict.decode(line)
+  } catch (_invalidUtf8) {
+    return fallback.decode(line)
+  }
+}
+
+/**
+ * Decode svn stdout/stderr. On Windows the CLI converts human-readable
+ * output (status paths, diff header paths, errors) to the system ANSI code
+ * page while keeping UTF-8 XML and raw file content, so a diff can mix both.
+ * Valid UTF-8 is taken as-is; otherwise each line is decoded as UTF-8 when
+ * possible and via the system ANSI code page otherwise. This recovers
+ * Chinese (GBK/GB18030) paths without corrupting UTF-8 file content in diffs.
+ */
+export function decodeSvnOutput(bytes) {
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes ?? '')
+  try {
+    return svnUtf8Strict.decode(buffer)
+  } catch (_invalidUtf8) {
+    if (process.platform !== 'win32') return svnUtf8Loose.decode(buffer)
+    let fallback
+    try {
+      fallback = new TextDecoder(svnWindowsEncoding(), { ignoreBOM: true })
+    } catch (_unsupportedEncoding) {
+      return svnUtf8Loose.decode(buffer)
+    }
+    const lines = []
+    let start = 0
+    for (let index = 0; index < buffer.length; index += 1) {
+      if (buffer[index] !== 0x0a) continue
+      lines.push(decodeSvnLine(buffer.subarray(start, index + 1), fallback))
+      start = index + 1
+    }
+    if (start < buffer.length) lines.push(decodeSvnLine(buffer.subarray(start), fallback))
+    return lines.join('')
+  }
+}
+
 /**
  * Run svn in `cwd` and resolve stdout; non-zero is an svn-error.
  * `--non-interactive` is mandatory: an unauthenticated checkout must fail
  * immediately instead of blocking a request on a password prompt.
+ * Output goes through `decodeSvnOutput` (Windows ANSI paths vs UTF-8).
  */
 export function svnRun(cwd, args) {
   return new Promise((resolve, reject) => {
@@ -40,8 +134,8 @@ export function svnRun(cwd, args) {
     child.stderr.on('data', (chunk) => err.push(chunk))
     child.on('error', (error) => reject(new FsError('svn-error', `cannot run svn: ${error.message}`)))
     child.on('close', (code) => {
-      if (code === 0) resolve(Buffer.concat(out).toString('utf8'))
-      else reject(new FsError('svn-error', Buffer.concat(err).toString('utf8').trim() || `svn exited ${String(code)}`))
+      if (code === 0) resolve(decodeSvnOutput(Buffer.concat(out)))
+      else reject(new FsError('svn-error', decodeSvnOutput(Buffer.concat(err)).trim() || `svn exited ${String(code)}`))
     })
   })
 }

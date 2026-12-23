@@ -25,7 +25,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
 const pluginDir = path.join(repoRoot, "packages", "dsh-workspace-extsidebar");
 const { parseSvnStatus } = await import(pathToFileURL(path.join(pluginDir, "vcs.js")).href);
-const { parseStatus } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
+const { parseStatus, decodeSvnOutput } = await import(pathToFileURL(path.join(pluginDir, "host", "routes", "git.js")).href);
 const { searchGlobArgs, searchGlobRules, searchPathFilter } = await import(
   pathToFileURL(path.join(pluginDir, "host", "search-globs.js")).href
 );
@@ -65,6 +65,38 @@ check("SVN status parser keeps changed paths and drops ignored/external ones", (
   if (!byPath["missing.py"]) throw new Error("missing file missing");
   if (byPath["ignored.log"] || byPath["external"]) throw new Error("ignored/external entries leaked through");
   if (entries.length !== 4) throw new Error(`expected 4 entries, got ${entries.length}`);
+});
+
+check("SVN output decoding recovers GBK paths and keeps UTF-8 diff content", () => {
+  if (process.platform !== "win32") return;
+  const gbkPath = Buffer.from("d6d0cec4c4bfc2bc2fcec4bcfe2e747874", "hex");
+  const status = Buffer.concat([Buffer.from("M       "), gbkPath, Buffer.from("\r\n")]);
+  const entries = parseSvnStatus(decodeSvnOutput(status));
+  if (entries.length !== 1 || entries[0].path !== "中文目录/文件.txt") {
+    throw new Error(`GBK status path not decoded: ${JSON.stringify(entries)}`);
+  }
+  const diff = Buffer.concat([
+    Buffer.from("Index: "),
+    gbkPath,
+    Buffer.from("\r\n===================================================================\r\n--- "),
+    gbkPath,
+    Buffer.from("\t(revision 1)\r\n+++ "),
+    gbkPath,
+    Buffer.from("\t(working copy)\r\n@@ -1 +1 @@\r\n"),
+    Buffer.from("-旧内容\n+新内容\n", "utf8"),
+  ]);
+  const decoded = decodeSvnOutput(diff);
+  for (const expected of [
+    "Index: 中文目录/文件.txt",
+    "--- 中文目录/文件.txt",
+    "+++ 中文目录/文件.txt",
+    "-旧内容",
+    "+新内容",
+  ]) {
+    if (!decoded.includes(expected)) throw new Error(`decoded diff missing ${expected}`);
+  }
+  const utf8 = "M       中文目录/文件.txt\r\n";
+  if (decodeSvnOutput(Buffer.from(utf8, "utf8")) !== utf8) throw new Error("valid UTF-8 output changed");
 });
 
 check("search globs keep ripgrep gitignore semantics and hard skips", () => {
@@ -1160,6 +1192,135 @@ if (existsSync(rgPath)) {
       if (!on.includes("link-dir/linkneedle.txt")) throw new Error(`symlink not followed with the switch on: ${JSON.stringify(on)}`);
     });
   }
+
+  /* ---- directory-scoped search (dir parameter) ---- */
+
+  const scopeRoot = tempDir("wsr-scope-");
+  mkdirSync(path.join(scopeRoot, "keep", "inner", "empty-nested"), { recursive: true });
+  mkdirSync(path.join(scopeRoot, "outside"), { recursive: true });
+  writeFileSync(path.join(scopeRoot, "keep", "inside.txt"), "scopedneedle inside\n");
+  writeFileSync(path.join(scopeRoot, "keep", "inner", "deep.txt"), "scopedneedle deep\n");
+  writeFileSync(path.join(scopeRoot, "outside", "outside.txt"), "scopedneedle outside\n");
+  writeFileSync(path.join(scopeRoot, "root.txt"), "scopedneedle root\n");
+  workspaceRoot = scopeRoot;
+  const scopeFrames = (text) =>
+    text.split("\n").filter(Boolean).map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+  const contentPathsOf = (text) =>
+    scopeFrames(text).filter((frame) => frame.type === "match").map((match) => match.path).sort();
+  const nameMatchesOf = (text) =>
+    scopeFrames(text).flatMap((frame) => (frame.type === "batch" ? frame.matches : []));
+  const scopedContent = async (dir, query = "scopedneedle", extra = {}) => {
+    const params = new URLSearchParams({ sessionId: "s1", q: query, gitignore: "1", hidden: "0", ...extra });
+    if (dir !== undefined) params.set("dir", dir);
+    return call("/workspace-region/res", "GET", `/workspace-region/res/content?${params.toString()}`);
+  };
+  const scopedNames = async (dir, query) => {
+    const params = new URLSearchParams({ sessionId: "s1", q: query, gitignore: "1", hidden: "0", dir });
+    return call("/workspace-region/res", "GET", `/workspace-region/res/names?${params.toString()}`);
+  };
+
+  const scopedContentRes = await scopedContent("keep");
+  check("content search honours dir scope and keeps workspace-relative paths", () => {
+    const paths = contentPathsOf(scopedContentRes.text);
+    if (paths.length !== 2 || paths[0] !== "keep/inner/deep.txt" || paths[1] !== "keep/inside.txt") {
+      throw new Error(`scoped content paths mismatch: ${JSON.stringify(paths)}`);
+    }
+  });
+  const scopedContentPost = await call("/workspace-region/res", "POST", "/workspace-region/res/content", {
+    sessionId: "s1",
+    q: "scopedneedle",
+    dir: "keep\\inner",
+    gitignore: "1",
+  });
+  check("content search accepts dir scope over POST and normalizes backslashes", () => {
+    const paths = contentPathsOf(scopedContentPost.text);
+    if (paths.length !== 1 || paths[0] !== "keep/inner/deep.txt") {
+      throw new Error(`POST scoped content mismatch: ${JSON.stringify(paths)}`);
+    }
+  });
+
+  const scopedNameTxt = await scopedNames("keep", "txt");
+  check("name search honours dir scope and excludes files outside the folder", () => {
+    const matches = nameMatchesOf(scopedNameTxt.text);
+    const paths = matches.map((m) => m.path).sort();
+    if (paths.length !== 2 || paths[0] !== "keep/inner/deep.txt" || paths[1] !== "keep/inside.txt") {
+      throw new Error(`scoped name paths mismatch: ${JSON.stringify(paths)}`);
+    }
+  });
+  const scopedNameEmpty = await scopedNames("keep", "empty-nested");
+  check("scoped name search still finds empty directories below the scope", () => {
+    const matches = nameMatchesOf(scopedNameEmpty.text);
+    const dir = matches.find((m) => m.path === "keep/inner/empty-nested" && m.type === "directory");
+    if (dir === undefined) throw new Error(`scoped empty dir missing: ${JSON.stringify(matches)}`);
+  });
+  const scopedNameSelf = await scopedNames("keep", "keep");
+  check("scoped name search does not return the scope folder itself", () => {
+    const matches = nameMatchesOf(scopedNameSelf.text);
+    if (matches.some((m) => m.path === "keep")) throw new Error(`scope folder leaked: ${JSON.stringify(matches)}`);
+  });
+  const scopedNamePath = await scopedNames("keep", "inner/deep.txt");
+  const scopedNameFullPath = await scopedNames("keep", "keep/inner/deep.txt");
+  check("scoped name search matches path queries relative to the scope or workspace", () => {
+    for (const [label, result] of [["scope-relative", scopedNamePath], ["workspace-relative", scopedNameFullPath]]) {
+      const matches = nameMatchesOf(result.text);
+      if (!matches.some((m) => m.path === "keep/inner/deep.txt" && m.type === "file")) {
+        throw new Error(`${label} path query missed deep.txt: ${JSON.stringify(matches)}`);
+      }
+    }
+  });
+
+  const scopeEscapeContent = await scopedContent("../outside");
+  const scopeEscapeName = await call(
+    "/workspace-region/res",
+    "GET",
+    `/workspace-region/res/names?${new URLSearchParams({ sessionId: "s1", q: "txt", dir: "../outside" }).toString()}`,
+  );
+  check("scoped search refuses directory escapes", () => {
+    if (scopeEscapeContent.code !== 403 || scopeEscapeName.code !== 403) {
+      throw new Error(`escape status mismatch: content=${scopeEscapeContent.code} name=${scopeEscapeName.code}`);
+    }
+  });
+  const scopeMissingContent = await scopedContent("missing-dir");
+  const scopeMissingName = await scopedNames("missing-dir", "txt");
+  const scopeFileDir = await scopedContent("root.txt");
+  check("scoped search reports missing or non-directory scopes", () => {
+    if (scopeMissingContent.code !== 404 || scopeMissingName.code !== 404) {
+      throw new Error(`missing dir status mismatch: content=${scopeMissingContent.code} name=${scopeMissingName.code}`);
+    }
+    if (scopeFileDir.code !== 400) throw new Error(`file scope expected 400, got ${scopeFileDir.code}`);
+  });
+
+  const scopeReplace = await call("/workspace-region/fs", "POST", "/workspace-region/fs/replace", {
+    sessionId: "s1",
+    q: "scopedneedle",
+    replacement: "scopeddone",
+    dir: "keep",
+  });
+  check("workspace replace honours dir scope and leaves other folders untouched", () => {
+    const frames = scopeFrames(scopeReplace.text);
+    const done = frames.find((frame) => frame.type === "done");
+    if (!done || done.files !== 2 || done.count !== 2 || done.failed !== 0) {
+      throw new Error(`scoped replace done mismatch: ${scopeReplace.text}`);
+    }
+    if (readFileSync(path.join(scopeRoot, "keep", "inside.txt"), "utf8") !== "scopeddone inside\n") {
+      throw new Error("inside file was not replaced");
+    }
+    if (readFileSync(path.join(scopeRoot, "keep", "inner", "deep.txt"), "utf8") !== "scopeddone deep\n") {
+      throw new Error("deep file was not replaced");
+    }
+    if (!readFileSync(path.join(scopeRoot, "outside", "outside.txt"), "utf8").includes("scopedneedle")) {
+      throw new Error("file outside the scope was modified");
+    }
+    if (!readFileSync(path.join(scopeRoot, "root.txt"), "utf8").includes("scopedneedle")) {
+      throw new Error("root file was modified");
+    }
+  });
 
   // Workspace content replace (feedback #5): atomic write, CRLF preservation,
   // regex capture groups, skipPaths for dirty tabs, and bad-regex rejection.

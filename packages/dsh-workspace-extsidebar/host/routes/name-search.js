@@ -17,7 +17,7 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { SEARCH_SKIP_DIR_SET, SEARCH_SKIP_DIRS, searchGlobArgs, searchPathFilter } from '../search-globs.js'
 import { resolveRipgrep } from '../ripgrep.js'
-import { workspaceRootOf } from '../workspace.js'
+import { resolveSearchDir, workspaceRootOf } from '../workspace.js'
 import { createNdjsonWriter, FsError, writeJson } from '../wire.js'
 
 const NAME_BATCH_SIZE = 256
@@ -33,20 +33,26 @@ const NAME_FLUSH_MS = 120
  */
 function nameMatcher(query, options) {
   const opts = options !== null && typeof options === 'object' ? options : {}
+  const scope = typeof opts.scope === 'string' ? opts.scope : ''
+  const variantsOf = (target, byPath) => {
+    const base = target.slice(target.lastIndexOf('/') + 1)
+    if (!byPath) return [base]
+    if (scope !== '' && target.startsWith(`${scope}/`)) return [target.slice(scope.length + 1), target]
+    return [target]
+  }
   if (opts.regex === true) {
     const byPath = query.includes('/')
     const re = new RegExp(query, opts.caseSensitive === true ? '' : 'i')
-    return (target) => {
-      const subject = byPath ? target : target.slice(target.lastIndexOf('/') + 1)
-      return re.test(subject)
-    }
+    return (target) => variantsOf(target, byPath).some((subject) => re.test(subject))
   }
   const literal = query.replace(/\\/g, '/')
   const byPath = literal.includes('/')
   const needle = opts.caseSensitive === true ? literal : literal.toLowerCase()
   return (target) => {
-    const subject = byPath ? target : target.slice(target.lastIndexOf('/') + 1)
-    return (opts.caseSensitive === true ? subject : subject.toLowerCase()).includes(needle)
+    return variantsOf(target, byPath).some((subject) => {
+      const text = opts.caseSensitive === true ? subject : subject.toLowerCase()
+      return text.includes(needle)
+    })
   }
 }
 
@@ -82,6 +88,9 @@ function spawnRgList(executable, root, options, onPath, control) {
       // excludeVcs / excludeNodeModules switches; the visible pass feeds the
       // resulting searchGlobArgs in, the pruning pass builds its own list.
       ...(options.globArgs ?? SEARCH_SKIP_DIRS.map((name) => `--glob=!${name}`)),
+      // Scoped listing: a relative path argument makes ripgrep emit
+      // workspace-relative paths while walking only the chosen subtree.
+      ...(options.scope ? ['--', options.scope] : []),
     ]
     let child
     try {
@@ -227,6 +236,20 @@ export async function handleNameSearch(req, res, ctx, url) {
     writeJson(res, 400, { ok: false, error: { code: 'not-a-directory', message: `"${root}" is not a directory` } })
     return
   }
+  let scope
+  try {
+    scope = await resolveSearchDir(root, url.searchParams.get('dir') ?? '')
+  } catch (error) {
+    const status = error instanceof FsError ? error.status : 500
+    writeJson(res, status, {
+      ok: false,
+      error: { code: error instanceof FsError ? error.code : 'bad-request', message: error instanceof Error ? error.message : String(error) },
+    })
+    return
+  }
+  const scopeRel = scope.rel
+  const scopePrefix = scopeRel === '' ? '' : `${scopeRel}/`
+  const inScopeDir = (dir) => scopeRel === '' || dir.startsWith(scopePrefix)
   const executable = await resolveRipgrep()
   const writer = createNdjsonWriter(res)
   if (executable === undefined) {
@@ -240,6 +263,7 @@ export async function handleNameSearch(req, res, ctx, url) {
       return nameMatcher(query, {
         caseSensitive: url.searchParams.get('case') === '1',
         regex: url.searchParams.get('regex') === '1',
+        scope: scopeRel,
       })
     } catch (error) {
       // An invalid regex is a user input problem, not a server error: report
@@ -369,7 +393,9 @@ export async function handleNameSearch(req, res, ctx, url) {
     let at = target.lastIndexOf('/')
     while (at > 0) {
       const dir = target.slice(0, at)
-      if (pathFilter.dirVisible(dir) && matchesQuery(dir)) pushMatch({ path: dir, type: 'directory' })
+      // Scoped search covers what is UNDER the chosen folder, not the folder
+      // itself or its ancestors.
+      if (inScopeDir(dir) && pathFilter.dirVisible(dir) && matchesQuery(dir)) pushMatch({ path: dir, type: 'directory' })
       at = dir.lastIndexOf('/')
     }
   }
@@ -388,6 +414,7 @@ export async function handleNameSearch(req, res, ctx, url) {
           globArgs: searchGlobArgs('', '', hardSkipOptions),
           follow: followSymlinks,
           dotIgnore: respectDotIgnore,
+          scope: scopeRel,
         },
         (target) => addPathAncestors(target, allAncestors),
         control,
@@ -405,6 +432,7 @@ export async function handleNameSearch(req, res, ctx, url) {
         globArgs: searchGlobArgs(include, exclude, hardSkipOptions),
         follow: followSymlinks,
         dotIgnore: respectDotIgnore,
+        scope: scopeRel,
       },
       onVisibleFile,
       control,
@@ -446,7 +474,7 @@ export async function handleNameSearch(req, res, ctx, url) {
       /* root already passed stat; a failed realpath just means no seed */
     }
   }
-  const queue = ['']
+  const queue = [scopeRel]
   for (let head = 0; head < queue.length; head += 1) {
     if (control.stopped()) return
     await waitUntilWritable()

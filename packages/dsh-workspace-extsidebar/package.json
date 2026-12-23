@@ -18,7 +18,8 @@
     },
     "client": {
       "inject": [
-        "dsh-client-ui-layout-4col"
+        "dsh-client-ui-layout-4col",
+        "@deepseek-ai/dsh-client-ui-context-menu"
       ],
       "immediately": true,
       "platform": "web"

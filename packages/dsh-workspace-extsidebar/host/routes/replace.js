@@ -18,7 +18,7 @@
  */
 import { spawn } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
-import { containedPath, atomicWrite, crlfOf, restoreCrlf, workspaceRootOf } from '../workspace.js'
+import { containedPath, atomicWrite, crlfOf, resolveSearchDir, restoreCrlf, workspaceRootOf } from '../workspace.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { searchGlobArgs } from '../search-globs.js'
 import { createNdjsonWriter, FsError, readJsonBody, writeJson } from '../wire.js'
@@ -133,6 +133,16 @@ export async function handleReplace(req, res, ctx, fence) {
     writeJson(res, 500, { ok: false, error: { code: 'rg-unavailable', message: 'packaged ripgrep is not available in this build' } })
     return
   }
+  let scope
+  try {
+    scope = await resolveSearchDir(root, typeof body.dir === 'string' ? body.dir : '')
+  } catch (error) {
+    writeJson(res, error instanceof FsError ? error.status : 500, {
+      ok: false,
+      error: { code: error instanceof FsError ? error.code : 'bad-request', message: error instanceof Error ? error.message : String(error) },
+    })
+    return
+  }
   const skipSet = new Set(
     Array.isArray(body.skipPaths)
       ? body.skipPaths
@@ -159,6 +169,7 @@ export async function handleReplace(req, res, ctx, fence) {
   if (wholeWord) rgArgs.push('--word-regexp')
   if (!useRegex) rgArgs.push('--fixed-strings')
   rgArgs.push('--', query)
+  if (scope.rel !== '') rgArgs.push(scope.rel)
   const writer = createNdjsonWriter(res)
   const REPLACE_CONCURRENCY = 4
   let files = 0

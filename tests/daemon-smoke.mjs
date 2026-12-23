@@ -531,6 +531,26 @@ try {
         throw new Error(`content search missed src/app.txt: ${content.text}`);
       }
       if (!contentFrames.some((frame) => frame.type === "done")) throw new Error("content search missing done frame");
+      const scopedNames = await api(
+        `/workspace-region/res/names?sessionId=main&q=${encodeURIComponent("app")}&gitignore=1&dir=src`,
+      );
+      if (scopedNames.status !== 200) throw new Error(`scoped names search ${scopedNames.status}: ${scopedNames.text}`);
+      const scopedNameFrames = parseFrames(scopedNames.text);
+      if (!scopedNameFrames.some((frame) => frame.type === "batch" && frame.matches.some((match) => match.path === "src/app.txt"))) {
+        throw new Error(`scoped name search missed src/app.txt: ${scopedNames.text}`);
+      }
+      const scopedContent = await api(
+        `/workspace-region/res/content?sessionId=main&q=${encodeURIComponent("changed")}&gitignore=1&dir=src/nested`,
+      );
+      if (scopedContent.status !== 200) throw new Error(`scoped content search ${scopedContent.status}: ${scopedContent.text}`);
+      const scopedContentFrames = parseFrames(scopedContent.text);
+      const scopedMatches = scopedContentFrames.filter((frame) => frame.type === "match");
+      if (
+        scopedMatches.length !== 1 ||
+        scopedMatches[0].path !== "src/nested/deep.txt"
+      ) {
+        throw new Error(`scoped content search paths mismatch: ${scopedContent.text}`);
+      }
     });
 
     await check("content search applies backpressure and still delivers every match", async () => {

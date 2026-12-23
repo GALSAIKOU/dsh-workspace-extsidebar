@@ -167,13 +167,16 @@ try {
     if (!Array.isArray(pkg.files) || !pkg.files.includes("shell-client.js")) {
       throw new Error("files whitelist missing shell-client.js");
     }
+    if (!Array.isArray(pkg.dsh?.client?.inject) || !pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-context-menu")) {
+      throw new Error(`dsh.client.inject missing context-menu package: ${JSON.stringify(pkg.dsh?.client?.inject)}`);
+    }
     if (!existsSync(path.join(pluginDir, "shell-client.js"))) throw new Error("shell-client.js missing");
     if (existsSync(path.join(pluginDir, "client.js"))) throw new Error("retired legacy client.js still exists");
     if (existsSync(path.join(pluginDir, "verify", "render-smoke.mjs"))) {
       throw new Error("retired render-smoke harness still exists");
     }
     const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
-    if (shell.length > 100 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
+    if (shell.length > 112 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
     for (const needed of [
       "wsr:init",
       "wsr:ui-ready",
@@ -186,6 +189,9 @@ try {
       "wsr:open-external",
       "wsr:open-external-result",
       "remote.desktopFiles",
+      "contextMenus",
+      "wsr:open-file",
+      "menu.openInWorkspace",
     ]) {
       if (!shell.includes(needed)) throw new Error(`shell client missing ${needed}`);
     }
@@ -410,6 +416,296 @@ try {
     if (outsideApplicationsCalled) throw new Error("outside path reached desktopFiles.applications");
     if (outsideAppReplies.length !== 1 || outsideAppReplies[0].payload.ok !== false || outsideAppReplies[0].payload.error !== "outside") {
       throw new Error(`outside applications reply mismatch: ${JSON.stringify(outsideAppReplies)}`);
+    }
+  });
+
+  await check("shell file context menu resolves workspace targets and queues open", async () => {
+    const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    let definition = null;
+    const fakeReact = {
+      createElement() { return null; },
+      useEffect() {},
+      useRef(value) { return { current: value }; },
+      useState(value) { return [value, () => {}]; },
+      Component: class FakeComponent { constructor(props) { this.props = props; this.state = {}; } },
+      Fragment: "Fragment",
+    };
+    const storageMap = new Map();
+    const sandbox = {
+      window: {
+        __ModuleLoader__: { load(def) { definition = def; } },
+        addEventListener() {},
+        removeEventListener() {},
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+      },
+      document: {},
+      navigator: {},
+      location: { href: "http://" + [127, 0, 0, 1].join(".") + "/" },
+      localStorage: {
+        getItem(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+        setItem(key, value) { storageMap.set(key, String(value)); },
+        removeItem(key) { storageMap.delete(key); },
+      },
+      console,
+      URL,
+      Promise,
+      Date,
+      Math,
+      JSON,
+      setTimeout,
+      clearTimeout,
+    };
+    vm.runInNewContext(source, sandbox, { filename: "shell-client.js" });
+    if (!definition || typeof definition.factory !== "function") throw new Error("shell module definition missing");
+    const helpers = definition.factory(() => fakeReact).__test;
+    const win = (value) => value.replace(/\//g, String.fromCharCode(92));
+    for (const [root, target, expected] of [
+      [win("C:/work/ws"), win("C:/work/ws/src/a.txt"), "src/a.txt"],
+      ["/home/ws", "/home/ws/src/a.txt", "src/a.txt"],
+      [win("C:/work/ws"), win("C:/work/ws2/a.txt"), ""],
+      [win("C:/work/ws"), win("C:/work/ws"), ""],
+    ]) {
+      const actual = helpers.hostPathRelativeToWorkspace(root, target);
+      if (actual !== expected) {
+        throw new Error(`hostPathRelativeToWorkspace mismatch: root=${root} target=${target} expected=${expected} actual=${actual}`);
+      }
+    }
+
+    const workspaces = [
+      { workspaceId: "ws-a", title: "Alpha", path: win("C:/work/ws"), sessionIds: ["s-a"] },
+      { workspaceId: "ws-b", title: "Beta", path: win("C:/work/other"), sessionIds: ["s-b"] },
+    ];
+    const calls = [];
+    let contribution = null;
+    const menus = {
+      register(input) { contribution = input; return () => { contribution = null; }; },
+      notify(text, ok) { calls.push(["notify", text, ok]); },
+    };
+    const layout = {
+      openWorkspacebar(value) { calls.push(["open", value]); },
+      closeWorkspacebar() { calls.push(["close"]); },
+      setWorkspacebar(width) { calls.push(["width", width]); },
+    };
+    const ctx = {
+      get(name) {
+        if (name === "workspaces") return { list: { getSnapshot: () => ({ items: workspaces }) } };
+        if (name === "layout") return layout;
+        return undefined;
+      },
+      inject(deps, callback) {
+        if (deps.includes("contextMenus")) callback({ contextMenus: menus, effect(fn) { return fn(); }, get: ctx.get });
+      },
+    };
+    helpers.regionSource.set({
+      ...helpers.regionSource.getSnapshot(),
+      workspaceId: "ws-a",
+      workspacePath: win("C:/work/ws"),
+      shown: false,
+      forkPresent: true,
+      broken: false,
+    });
+    helpers.registerFileContextMenu(ctx);
+    if (
+      !contribution ||
+      contribution.id !== "workspace-extsidebar.openInWorkspace" ||
+      contribution.target !== "file" ||
+      contribution.order !== 90
+    ) {
+      throw new Error(`file menu contribution registration mismatch: ${JSON.stringify(contribution)}`);
+    }
+    const foreign = contribution.resolve({ sessionId: "s-b", path: win("C:/work/other/a.txt") });
+    if (foreign.length !== 0) throw new Error(`foreign-workspace target should be hidden: ${JSON.stringify(foreign)}`);
+    const actions = contribution.resolve({ sessionId: "s-a", path: win("C:/work/ws/src/a.txt"), line: 7 });
+    if (actions.length !== 1 || actions[0].label !== "在工作区内打开" || !actions[0].failureLabel) {
+      throw new Error(`file menu action mismatch: ${JSON.stringify(actions)}`);
+    }
+    actions[0].run();
+    const pending = helpers.peekPendingOpen();
+    if (
+      !pending ||
+      pending.workspaceId !== "ws-a" ||
+      pending.path !== "c:/work/ws/src/a.txt" ||
+      pending.relativePath !== "src/a.txt" ||
+      pending.line !== 7
+    ) {
+      throw new Error(`pending open mismatch: ${JSON.stringify(pending)}`);
+    }
+    if (helpers.regionSource.getSnapshot().shown !== true) throw new Error("menu open did not show the fourth region");
+    if (storageMap.get("dsh.workspace-region.v1.global") !== JSON.stringify({ shown: true })) {
+      throw new Error(`global shown not persisted: ${storageMap.get("dsh.workspace-region.v1.global")}`);
+    }
+    if (!calls.some((call) => call[0] === "open" && call[1] === true)) {
+      throw new Error(`layout.openWorkspacebar was not called: ${JSON.stringify(calls)}`);
+    }
+    helpers.clearPendingOpen();
+
+    const outside = helpers.resolveWorkbenchTarget(ctx, { sessionId: "s-a", path: win("D:/elsewhere/x.txt") });
+    if (!outside || outside.path !== "d:/elsewhere/x.txt" || outside.relativePath !== "") {
+      throw new Error(`external target mismatch: ${JSON.stringify(outside)}`);
+    }
+    const relative = helpers.resolveWorkbenchTarget(ctx, { sessionId: "s-a", path: "src/rel.txt" });
+    if (!relative || relative.path !== "c:/work/ws/src/rel.txt" || relative.relativePath !== "src/rel.txt") {
+      throw new Error(`relative target mismatch: ${JSON.stringify(relative)}`);
+    }
+    if (helpers.resolveWorkbenchTarget(ctx, { sessionId: "s-a", path: win("C:/work/ws") }) !== null) {
+      throw new Error("workspace root must not resolve as a file target");
+    }
+    helpers.clearPendingOpen();
+  });
+
+  await check("shell toggle persists globally and survives workspace switches", async () => {
+    const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    const loadShell = (storage) => {
+      let definition = null;
+      const fakeReact = {
+        createElement() { return null; },
+        useEffect() {},
+        useRef(value) { return { current: value }; },
+        useState(value) { return [value, () => {}]; },
+        Component: class FakeComponent { constructor(props) { this.props = props; this.state = {}; } },
+        Fragment: "Fragment",
+      };
+      const sandbox = {
+        window: {
+          __ModuleLoader__: { load(def) { definition = def; } },
+          addEventListener() {},
+          removeEventListener() {},
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          innerWidth: 1280,
+          innerHeight: 800,
+          matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+        },
+        document: {},
+        navigator: {},
+        location: { href: "http://" + loopbackV4 + "/" },
+        localStorage: storage,
+        console,
+        URL,
+        Promise,
+        Date,
+        Math,
+        JSON,
+      };
+      vm.runInNewContext(source, sandbox, { filename: "shell-client.js" });
+      if (!definition || typeof definition.factory !== "function") throw new Error("shell module definition missing");
+      return definition.factory(() => fakeReact).__test;
+    };
+    const makeStorage = (initial) => {
+      const map = new Map(Object.entries(initial || {}));
+      return {
+        getItem(key) { return map.has(key) ? map.get(key) : null; },
+        setItem(key, value) { map.set(key, String(value)); },
+        removeItem(key) { map.delete(key); },
+      };
+    };
+    const makeCtx = (state) => {
+      const calls = [];
+      const workspaces = [
+        { workspaceId: "ws-a", title: "Alpha", path: "C:/ws/a", sessionIds: ["s-a"] },
+        { workspaceId: "ws-b", title: "Beta", path: "C:/ws/b", sessionIds: ["s-b"] },
+      ];
+      const ctx = {
+        get(name) {
+          if (name === "uiSession") {
+            return { adapter: { current: { getSnapshot: () => ({ key: state.sessionId }) } } };
+          }
+          if (name === "workspaces") {
+            return { list: { getSnapshot: () => ({ items: workspaces }) } };
+          }
+          if (name === "layout") {
+            return {
+              openWorkspacebar(value) { calls.push(["open", value]); },
+              closeWorkspacebar() { calls.push(["close"]); },
+              setWorkspacebar(width) { calls.push(["width", width]); },
+            };
+          }
+          return undefined;
+        },
+      };
+      return { ctx, calls };
+    };
+    const GLOBAL_KEY = "dsh.workspace-region.v1.global";
+
+    const storage = makeStorage({
+      "dsh.workspace-region.v1.ws-a": JSON.stringify({ shown: true, width: 600, tabs: { instances: [] } }),
+      "dsh.workspace-region.v1.ws-b": JSON.stringify({ shown: false, width: 480, tabs: { instances: [] } }),
+    });
+    const shell = loadShell(storage);
+    const state = { sessionId: "s-a" };
+    const first = makeCtx(state);
+    shell.rebind(first.ctx);
+    if (shell.regionSource.getSnapshot().shown !== true) {
+      throw new Error(`initial global shown not resolved: ${JSON.stringify(shell.regionSource.getSnapshot())}`);
+    }
+    if (storage.getItem(GLOBAL_KEY) !== JSON.stringify({ shown: true })) {
+      throw new Error(`legacy shown not seeded into global key: ${storage.getItem(GLOBAL_KEY)}`);
+    }
+    if (!first.calls.some((call) => call[0] === "open")) {
+      throw new Error(`initial open not reported: ${JSON.stringify(first.calls)}`);
+    }
+    first.calls.length = 0;
+
+    state.sessionId = "s-b";
+    shell.rebind(first.ctx);
+    const regionB = shell.regionSource.getSnapshot();
+    if (regionB.workspaceId !== "ws-b" || regionB.shown !== true || regionB.width !== 480) {
+      throw new Error(`workspace switch lost global shown / width: ${JSON.stringify(regionB)}`);
+    }
+    if (first.calls.some((call) => call[0] === "close")) {
+      throw new Error(`workspace switch collapsed the global sidebar: ${JSON.stringify(first.calls)}`);
+    }
+    if (!first.calls.some((call) => call[0] === "width" && call[1] === 480)) {
+      throw new Error(`workspace width not applied on switch: ${JSON.stringify(first.calls)}`);
+    }
+    first.calls.length = 0;
+
+    shell.toggleRegion(first.ctx, false);
+    if (storage.getItem(GLOBAL_KEY) !== JSON.stringify({ shown: false })) {
+      throw new Error(`global shown=false not persisted: ${storage.getItem(GLOBAL_KEY)}`);
+    }
+    if (shell.regionSource.getSnapshot().shown !== false) throw new Error("toggle off did not update region");
+    if (!first.calls.some((call) => call[0] === "close")) {
+      throw new Error(`toggle off did not close layout: ${JSON.stringify(first.calls)}`);
+    }
+    first.calls.length = 0;
+
+    state.sessionId = "s-a";
+    shell.rebind(first.ctx);
+    const regionA = shell.regionSource.getSnapshot();
+    if (regionA.workspaceId !== "ws-a" || regionA.shown !== false) {
+      throw new Error(`global off overridden by legacy workspace shown: ${JSON.stringify(regionA)}`);
+    }
+    if (first.calls.some((call) => call[0] === "open")) {
+      throw new Error(`workspace switch re-opened despite global off: ${JSON.stringify(first.calls)}`);
+    }
+
+    shell.toggleRegion(first.ctx, true);
+    if (storage.getItem(GLOBAL_KEY) !== JSON.stringify({ shown: true })) {
+      throw new Error(`global shown=true not persisted: ${storage.getItem(GLOBAL_KEY)}`);
+    }
+    if (shell.regionSource.getSnapshot().shown !== true) throw new Error("toggle on did not update region");
+    if (!first.calls.some((call) => call[0] === "open")) {
+      throw new Error(`toggle on did not open layout: ${JSON.stringify(first.calls)}`);
+    }
+
+    const storage2 = makeStorage({
+      "dsh.workspace-region.v1.ws-a": JSON.stringify({ shown: true, width: 600 }),
+      [GLOBAL_KEY]: JSON.stringify({ shown: false }),
+    });
+    const shell2 = loadShell(storage2);
+    const second = makeCtx({ sessionId: "s-a" });
+    shell2.rebind(second.ctx);
+    if (shell2.regionSource.getSnapshot().shown !== false || second.calls.some((call) => call[0] === "open")) {
+      throw new Error(`existing global off must win over legacy workspace shown: ${JSON.stringify(second.calls)}`);
     }
   });
 

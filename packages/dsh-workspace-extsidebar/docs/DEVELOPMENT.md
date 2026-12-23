@@ -63,7 +63,8 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 ### 2.2 持久化键域
 
 - 写入：`localStorage["dsh.workspace-region.v1.<workspaceId>"]` =
-  `{shown, width, tabs}`。`tabs` = `{activeType, instances[], active{type:key|null}}`。
+  `{width, tabs}`（旧 `shown` 保留只读，仅用于首次播种全局开关）；全局开关
+  `localStorage["dsh.workspace-region.v1.global"] = {shown}`（切换工作区不收起）。`tabs` = `{activeType, instances[], active{type:key|null}}`。
 - **绝不读写**：`dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
 - 落盘只写 `preference`（拖拽/回放），**不落求解 `width`**。
 - 实例去重键：文件 = `file:<工作区相对路径>`；Git/任务为单实例；终端 =
@@ -547,7 +548,7 @@ AbortController，卸载时取消。
   带同一组字段（Host 复用同一套流式处理，body 仍受 8 MiB `readJsonBody` 上限约束），
   因此长选区或大量过滤规则不再报 `filters-too-long`。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`（全局偏好，
-  随 `prefs.v2` 持久化），保存全部 13 个搜索配置字段（`mode` / `include` / `exclude` /
+  随 `prefs.v2` 持久化），保存全部 14 个搜索配置字段（`mode` / `dir` / `include` / `exclude` /
   `caseSensitive` / `wholeWord` / `regex` / `includeHidden` / `respectGitignore` /
   5 条默认过滤规则开关），不保存搜索词。名字 trim 后空名拒绝、同名原地覆盖；
   `normalizePresets` 去空名/重名并丢弃未知字段，`sameSearchPrefs` 判断当前配置是否
@@ -589,16 +590,42 @@ AbortController，卸载时取消。
   `unmatched`），`done` 带 `skippedReasons` 计数；客户端累计 `skips` / `errors` 明细并显示
   替换结果报告（文件/处数/跳过/失败汇总，可展开查看每个跳过路径的原因与失败消息，可关闭），
   触发前经居中危险 `ConfirmDialog` 确认。
-- **内容搜索**：仍由宿主用打包的 ripgrep 流式输出 NDJSON
-  （`GET`，长参数 `POST` `/workspace-region/res/content`），客户端按 `CONTENT_FLUSH_MS`
-  （120ms）分批提交，结果是「逐渐列出」而不是一次大绘制。每个文件的命中行**全部保留**
-  在 `groups[].hunks`（无 50 截断）；`contentRows` 默认只预览前
-  `CONTENT_HUNKS_PER_FILE`（50）行并在末尾生成 `contentMore` 行（「显示其余 N 行」），
-  点击/回车切换 `search.expandedFiles` 展开全部或收起；`totalHits` 始终是真实总数。
-  结果渐进渲染的 `searchVisible` 仅在查询/模式变化时重置，流式追加不会把已显示列表
-  拉回 200；`Ctrl+A` 用 `selectAllRef` 选中完整结果集（含尚未挂载的前缀之外的行，
-  但不含提示/展开行）。内容/名称搜索启动时都会把实际模式写回 `tabs.search.mode`，
-  与 `prefs.search.mode` 保持一致。
+- **内容搜索（流式隔离 + 停止/清除分离）**：由 daemon 用打包的 ripgrep 流式输出 NDJSON
+  （`GET`，长参数 `POST` `/workspace-region/res/content`），`standalone/api.js` 的 `readNdjson`
+  每约 12ms 让出主线程并检查 `AbortSignal`，防止结果洪峰里微任务连续解析饿死点击/输入。
+  客户端流式快照不写进 Workbench 顶层 `search` state，而是更新 `TreePane` 局部
+  `viewSearch`（Workbench 只在开始/完成/停止/错误/清除等边界 `commitSearch`）；内容区
+  `content` 元素作为稳定 prop 传入，因此每 120ms（超大结果自动放宽到 300ms）的 flush
+  只重绘文件树面板，不触发编辑器/内容区重渲染。每个文件的命中行**全部保留**在
+  `search.groups[].items`；`SearchResults` 每次只构建实际挂载行（`visibleCount` 自动渐进
+  挂载上限 `SEARCH_AUTO_ROWS=600`，超出保留内存并提供「再显示 N 行」按钮），按文件汇总
+  `totalRows` 与 `selectablePaths`（Set 去重，O(文件数) 而非逐行 `indexOf`）；默认预览前
+  `CONTENT_HUNKS_PER_FILE`（50）行并在末尾生成「显示其余 N 行」行，点击/回车展开全部或
+  收起；`totalHits` 始终是真实总数，`Ctrl+A` 仍选中完整结果集。内容/名称搜索启动时都会把
+  实际模式写回 `tabs.search.mode`，与 `prefs.search.mode` 保持一致。
+- **停止搜索（`stopped`）**：运行中摘要行显示「停止搜索」按钮（与「清除搜索」并排但语义
+  分离）。`TreePane.stopSearch` 调用当前 run 的 `stop()`：清除 flush 定时器、abort 请求
+  （daemon `res` close 随即结束 ripgrep 子进程）、递增 `searchSeqRef` 丢弃迟到帧、把当前
+  缓冲结果与查询词以 `{state:"done", running:false, stopped:true}` 一次提交到局部与
+  Workbench（持久化）；摘要显示「已停止 · N 处/个匹配」，结果不再增长，重载后 `stopped`
+  字段随 `normalizeSearchState` 保留。「清除搜索」仍中止并清空查询词与结果回到 idle。
+- **持久化裁剪（`State.persistableSearchState`）**：`persistWorkspaceSnapshot` 只把有界
+  搜索快照写入 localStorage / 发给 shell——上限 2000 匹配 / 500 文件分组 / 2000 命中 /
+  900k 字符（按文本与 ranges 估算）；小/中结果（含 `stopped` 标记）完整持久化，超限时
+  裁剪为保留 `query` + `mode` 的 idle 快照，重载后挂载 effect 按查询自动重跑（与旧版
+  「大结果不缓存只恢复查询」语义一致），避免同步 `JSON.stringify` 阻塞交互与配额溢出。
+- **目录范围搜索（配置字段 `dir`）**：搜索配置（`prefs.search` 与 `prefs.searchPresets`
+  条目）新增工作区相对目录字段 `dir`（默认空=整个工作区；`State.normalizeSearchScope`
+  归一化正斜杠并拒绝 `..` / 开头斜杠 / 盘符）。文件树目录右键「在此目录下搜索」复用
+  现有搜索配置流程：按 `dir` 查找已有配置，否则以当前搜索选项为基础新建
+  `在 <dir> 下搜索` 配置（重名追加序号）写入 `prefs.searchPresets`，随后调用
+  `applySearchSetup` 切换并重跑当前查询——书签按钮高亮/配置菜单 ✓/状态提示，
+  不引入独立的范围条或 `tabs.search.scope` 状态；切回默认或其他配置即改变/清空范围。
+  Host 端 `host/workspace.js` 的 `resolveSearchDir` 校验目录（越界 403、缺失 404、
+  非目录 400）；`res/content` / `res/names` / `fs/replace` 均接受 `dir`：内容/替换把
+  相对目录作为 ripgrep 路径参数（输出仍是工作区相对路径），名称搜索把 `rg --files`
+  与 BFS 遍历限定在该子树（保留空目录，不返回范围目录自身及祖先，带 `/` 的查询兼容
+  范围相对与工作区相对两种写法）。范围有效时替换确认文案注明限定目录。
 - **宿主保护**：内容搜索的 `--max-count` / 总记录预算 / `deadlineMs` 已按用户
   要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死。原先写死的
   `.git` / `node_modules` 跳过、二进制跳过、符号链接不跟随、`.ignore` 强制尊重，
@@ -693,6 +720,14 @@ AbortController，卸载时取消。
     `byte cap`（单页 2 MiB）时改由插件 `/workspace-region/res/read` 分页兜底，单行
     超大文件也能打开。no-wrap 分块额外给 `.wsr-codeChunk{width:max-content;min-width:100%}`，否则
     `content-visibility` 块会吞掉横向滚动溢出。
+
+### 3.9 会话文件右键「在工作区内打开」（2026-12-23）
+
+- **扩展点**：宿主共享 `contextMenus` 服务的 `file` target（会话 `@file`/Markdown 链接、文件预览、文件树等菜单共用）上注册 `workspace-extsidebar.openInWorkspace`（order `90`，排在其他文件菜单 100/200/300 之前）。`shell-client.js` 不把 `contextMenus` 固定写进模块 `inject`（避免旧环境缺服务时整插件挂载失败），而在 `apply` 内 `ctx.inject(["contextMenus"], ...)` 动态注入并用 `menuCtx.effect` 注册；`package.json` 的 `dsh.client.inject` 声明 `@deepseek-ai/dsh-client-ui-context-menu` 依赖。文案键 `menu.openInWorkspace` / `menu.openInWorkspaceFailed` / `menu.openInWorkspaceConceded` 已在薄壳自身 `zh`/`en` 词典同步。
+- **目标解析**：`resolve` 只在第四栏已绑定工作区、目标 `target.sessionId` 对应会话属于当前绑定工作区、路径可解析且不是工作区根目录本身时返回一项。`target.path` 支持绝对路径与工作区相对路径：工作区内路径额外计算正斜杠 `relativePath`（普通工作区页签 key；空串表示工作区外或根目录，根目录拒绝）；`line` 仅为正数时透传并取整。
+- **自动展开与待打开队列**：点击运行时 `requestOpenInWorkbench` 先入 15 秒 TTL 的 `pendingOpenRequest`，第四栏若 `shown !== true` 则调用 `toggleRegion(ctx, true)`（写全局 `dsh.workspace-region.v1.global` `{shown:true}` + `layout.openWorkspacebar(true)`），再尝试立即 flush；若 iframe/webview 尚未就绪（`phase !== "ready"`、无 `uiReady`、无 `contentWindow`），等 `wsr:ui-ready`、`wsr:init` 或 iframe `onLoad` 后 flush。flush 发送 `wsr:open-file` `{path, relativePath?, line?}`，发出即消费队列；工作区切换（`rebind`）与队列过期会清理，避免跨工作区误开。若第四栏已展开但窄窗让位（`shown && !canShow`），`WorkspaceShell` effect 调用 `cancelPendingOpen` 并经 `contextMenus.notify` 提示 `menu.openInWorkspaceConceded`。
+- **UI 处理**：`standalone/app.js` 的 `handleShellMessage` 校验并转发 `wsr:open-file` payload（`relativePath` 长度 ≤4096、`line` 仅正数）；`openShellFile` 先经 `safeWorkspaceRelativePath` 校验相对路径（拒绝绝对路径、盘符、`..`、控制字符），有 `relativePath` 时打开普通工作区页签并传 `line`，否则用绝对 `path` 调 `openPathAsTab`（内部 `POST /workspace-region/res/open` 铸造 token 外部页签，带 `line`）；`state.js` 的 `openFileInstance` / `openExternalInstance` 接受 `cursorLine`，预览/编辑器定位到该行。`safeWorkspaceRelativePath` 与薄壳 `joinWorkspaceRelativePath` 双重把关。
+- **验证**：`tests/phase3-smoke.mjs` 新增 VM 用例（菜单注册/目标解析/自动展开/队列/外部路径/根目录拒绝）、`tests/phase4-smoke.mjs` 新增 `cursorLine` 断言、`tests/shell-ui-smoke.mjs` 新增相对路径 + 行号滚动用例；隔离 DSH Web 真机两轮 18/18 PASS（首轮 `result.json` 10/10 菜单/自动展开/工作区普通页签；第二轮 `result-ext.json` 8/8 合成助手消息 Markdown 链接打开工作区外绝对路径外部页签并按 `#L35` 滚动到第 35 行）。
 
 ## 4. 扩展点（给后续批次）
 

@@ -1734,27 +1734,60 @@
     return sum > 0 ? out.map(function (value) { return value / sum; }) : sizes;
   }
 
+  function legacyCopiedText(text) {
+    var area = null;
+    var previous = document.activeElement;
+    try {
+      area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "0";
+      area.style.left = "0";
+      area.style.width = "1px";
+      area.style.height = "1px";
+      area.style.padding = "0";
+      area.style.border = "0";
+      area.style.opacity = "0";
+      area.style.pointerEvents = "none";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      if (typeof area.setSelectionRange === "function") area.setSelectionRange(0, area.value.length);
+      return document.execCommand("copy") === true;
+    } catch (_failed) {
+      return false;
+    } finally {
+      if (area !== null && area.parentNode !== null) {
+        try {
+          area.parentNode.removeChild(area);
+        } catch (_remove) {
+          /* already detached */
+        }
+      }
+      if (previous && previous !== document.body && typeof previous.focus === "function") {
+        try {
+          previous.focus();
+        } catch (_refocus) {
+          /* focus target may be gone */
+        }
+      }
+    }
+  }
+
   function copiedText(text) {
+    var value = typeof text === "string" ? text : String(text === undefined || text === null ? "" : text);
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return false; });
+        return navigator.clipboard.writeText(value).then(
+          function () { return true; },
+          function () { return legacyCopiedText(value); }
+        );
       }
     } catch (_unavailable) {
       /* fall through to legacy path */
     }
-    try {
-      var area = document.createElement("textarea");
-      area.value = text;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.appendChild(area);
-      area.select();
-      var ok = document.execCommand("copy");
-      document.body.removeChild(area);
-      return Promise.resolve(ok === true);
-    } catch (_failed) {
-      return Promise.resolve(false);
-    }
+    return Promise.resolve(legacyCopiedText(value));
   }
 
   /* ------------------------------------------------------------------ *
@@ -6268,6 +6301,7 @@
       return [
         String(rawQuery === undefined || rawQuery === null ? "" : rawQuery),
         value.mode === "content" ? "content" : "name",
+        value.dir || "",
         value.include || "",
         value.exclude || "",
         value.caseSensitive === true ? "1" : "0",
@@ -6398,6 +6432,47 @@
       commitSearch(idleSearch());
     }
 
+    /**
+     * Tree folder context menu action: reuse the existing saved search-config
+     * mechanism (`prefs.searchPresets`). Add (or reuse) a config scoped to the
+     * folder and switch to it through `applySearchSetup`, so it appears in the
+     * bookmark config menu, becomes the active ✓ config and reruns any query.
+     */
+    function searchInDir(rawDir) {
+      var dir = typeof State.normalizeSearchScope === "function"
+        ? State.normalizeSearchScope(rawDir)
+        : String(rawDir || "");
+      if (dir === "") return;
+      if (narrowFiles === true) {
+        if (narrowTreeVisible !== true && typeof onNarrowShowTree === "function") onNarrowShowTree();
+      } else if (tabsRef.current.treeCollapsed === true) {
+        setTabs(function (prev) { return State.setTreeCollapsed(prev, false); });
+      }
+      if (tabsRef.current.fileBarCollapsed === true) {
+        setTabs(function (prev) { return State.setFileBarCollapsed(prev, false); });
+      }
+      var latest = prefsRef.current;
+      var presets = Array.isArray(latest.searchPresets) ? latest.searchPresets.slice() : [];
+      var existing = presets.find(function (preset) { return preset.dir === dir; }) || null;
+      if (existing === null) {
+        var config = State.normalizeSearchPrefs(latest.search);
+        config.dir = dir;
+        var baseName = tf(t, "search.dirPresetName", { dir: dir });
+        var name = baseName;
+        var serial = 2;
+        while (presets.some(function (preset) { return preset.name === name; })) {
+          name = baseName + " " + String(serial);
+          serial += 1;
+        }
+        existing = Object.assign({ name: name }, config);
+        presets = presets.concat([existing]);
+        commitPrefs({ searchPresets: presets });
+        prefsRef.current = Object.assign({}, latest, { searchPresets: presets });
+      }
+      applySearchSetup(existing, tf(t, "search.preset.applied", { name: existing.name }));
+      setFocusSearchTick(function (value) { return value + 1; });
+    }
+
     async function runSearch(rawQuery, modeOverride, prefsOverride) {
       var trimmed = String(rawQuery || "").trim();
       if (trimmed === "") {
@@ -6428,6 +6503,7 @@
       var base = {
         sessionId: sessionId,
         q: trimmed,
+        dir: typeof prefsNow.dir === "string" ? prefsNow.dir : "",
         case: prefsNow.caseSensitive === true ? "1" : "0",
         caseSensitive: prefsNow.caseSensitive === true ? "1" : "0",
         wholeWord: prefsNow.wholeWord === true ? "1" : "0",
@@ -6936,7 +7012,12 @@
         return;
       }
       var sample = current.groups.slice(0, 3).map(function (group) { return group.path; }).join(", ");
-      setReplaceConfirm({ files: current.groups.length, count: current.totalHits || 0, sample: sample });
+      setReplaceConfirm({
+        files: current.groups.length,
+        count: current.totalHits || 0,
+        sample: sample,
+        scope: typeof prefsRef.current.search.dir === "string" ? prefsRef.current.search.dir : "",
+      });
     }
 
     function revealActiveFileInTree() {
@@ -7040,6 +7121,7 @@
           {
             sessionId: sessionId,
             q: trimmed,
+            dir: typeof prefsNow.dir === "string" ? prefsNow.dir : "",
             replacement: replaceValue,
             caseSensitive: prefsNow.caseSensitive === true,
             wholeWord: prefsNow.wholeWord === true,
@@ -7647,6 +7729,7 @@
       var items = [{ id: "open", label: t("file.open") }];
       if (!isDir) items.push({ id: "open-new", label: t("file.openNew") });
       if (isDir) {
+        if (path !== "") items.push({ id: "search-in-dir", label: t("file.searchInDir") });
         items.push({ id: "reveal", label: t("file.reveal") });
         items.push({ id: "new-file", label: t("file.new.file") });
         items.push({ id: "new-folder", label: t("file.new.folder") });
@@ -7712,6 +7795,10 @@
       }
       if (id === "open-new") {
         onOpenFile(path, 1, true);
+        return;
+      }
+      if (id === "search-in-dir") {
+        if (isDir) searchInDir(path);
         return;
       }
       if (id === "new-file" || id === "new-folder") {
@@ -8094,7 +8181,9 @@
               files: String(replaceConfirm.files),
               count: String(replaceConfirm.count),
               sample: replaceConfirm.sample,
-            }),
+            }) + (typeof replaceConfirm.scope === "string" && replaceConfirm.scope !== ""
+              ? " " + tf(t, "search.replaceScope", { dir: replaceConfirm.scope })
+              : ""),
             busy: replaceBusy,
             onCancel: function () { if (replaceBusy !== true) setReplaceConfirm(null); },
             actions: [
@@ -8845,9 +8934,7 @@
 
     useEffect(function () {
       if (!props.shellEvent || props.shellEvent.type !== "open-file") return;
-      var payload = props.shellEvent.payload || {};
-      if (typeof payload.path !== "string" || payload.path === "") return;
-      void openPathAsTab(payload.path);
+      openShellFile(props.shellEvent.payload || {});
     }, [props.shellEvent && props.shellEvent.seq]);
 
     function persistWorkspaceSnapshot() {
@@ -9083,6 +9170,37 @@
       }
     }
 
+    function safeWorkspaceRelativePath(value) {
+      var text = typeof value === "string" ? value.trim() : "";
+      if (text === "" || text.length > 4096) return "";
+      text = text.replace(/\\/g, "/");
+      if (text.charAt(0) === "/" || /^[A-Za-z]:/.test(text)) return "";
+      var parts = [];
+      var segments = text.split("/");
+      for (var index = 0; index < segments.length; index += 1) {
+        var segment = segments[index];
+        if (segment === "" || segment === ".") continue;
+        if (segment === ".." || /[\u0000-\u001f\u007f]/.test(segment)) return "";
+        parts.push(segment);
+      }
+      return parts.join("/");
+    }
+
+    function openShellFile(payload) {
+      if (payload === null || payload === undefined || typeof payload !== "object") return false;
+      var line = typeof payload.line === "number" && isFinite(payload.line) && payload.line > 0
+        ? Math.floor(payload.line)
+        : 1;
+      var relative = safeWorkspaceRelativePath(payload.relativePath);
+      if (relative !== "") {
+        openFile(relative, line, false);
+        return true;
+      }
+      if (typeof payload.path !== "string" || payload.path === "") return false;
+      void openPathAsTab(payload.path, line);
+      return true;
+    }
+
     function openFile(path, cursorLine, newInstance) {
       var line = typeof cursorLine === "number" && cursorLine > 0 ? Math.floor(cursorLine) : 1;
       setTabs(function (prev) {
@@ -9094,13 +9212,16 @@
       setNarrowTreeOpen(false);
     }
 
-    async function openPathAsTab(raw) {
+    async function openPathAsTab(raw, cursorLine) {
       var query = String(raw || "").trim();
       if (query === "") return false;
+      var line = typeof cursorLine === "number" && isFinite(cursorLine) && cursorLine > 0
+        ? Math.floor(cursorLine)
+        : 1;
       try {
         var payload = await client.resOpen(sessionId, query);
         setTabs(function (prev) {
-          return State.setActiveType(State.openExternalInstance(prev, payload), "file");
+          return State.setActiveType(State.openExternalInstance(prev, payload, { cursorLine: line }), "file");
         });
         setNarrowTreeOpen(false);
         setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "", steady: true });
@@ -10963,7 +11084,14 @@
       return;
     }
     if (data.type === "wsr:open-file" && typeof data.path === "string" && data.path !== "") {
-      dispatchShellEvent("open-file", { path: data.path });
+      var openPayload = { path: data.path };
+      if (typeof data.relativePath === "string" && data.relativePath !== "" && data.relativePath.length <= 4096) {
+        openPayload.relativePath = data.relativePath;
+      }
+      if (typeof data.line === "number" && isFinite(data.line) && data.line > 0) {
+        openPayload.line = Math.floor(data.line);
+      }
+      dispatchShellEvent("open-file", openPayload);
       return;
     }
     if (data.type === "wsr:term-state" && typeof data.key === "string" && data.key !== "") {

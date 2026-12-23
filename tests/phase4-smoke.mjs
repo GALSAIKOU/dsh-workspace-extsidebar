@@ -135,7 +135,7 @@ check("thin shell carries terminal bridge + legacy context readers without heavy
   for (const forbidden of ["function TerminalTabBody", "xterm.js", "addon-fit.js", "mermaid.min.js", "chunks/markdown"]) {
     if (shell.includes(forbidden)) throw new Error(`thin shell must not embed heavy terminal/UI code: ${forbidden}`);
   }
-  if (shell.length > 100 * 1024) throw new Error(`thin shell exceeded 100 KB: ${shell.length}`);
+  if (shell.length > 112 * 1024) throw new Error(`thin shell exceeded 112 KB: ${shell.length}`);
 });
 
 check("standalone state imports legacy DSH-origin prefs/tabs once and persists terminal tabs", () => {
@@ -271,6 +271,20 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   live = State.attachTerminalInstance(live, "s3", { id: "host-9", title: "Attached" });
   if (!live.instances.some((row) => row.terminalId === "host-9" && row.key.includes("attach:host-9"))) {
     throw new Error(`attachTerminalInstance failed: ${JSON.stringify(live)}`);
+  }
+  const externalLine = State.openExternalInstance(
+    State.normalizeTabs({ instances: [] }),
+    { absolutePath: "/tmp/external-line.txt", token: "external-token", name: "external-line.txt" },
+    { cursorLine: 9 },
+  );
+  const externalRow = externalLine.instances.find((row) => row.path === "/tmp/external-line.txt");
+  if (!externalRow || externalRow.external !== true || externalRow.cursorLine !== 9 || externalRow.name !== "external-line.txt") {
+    throw new Error(`openExternalInstance cursorLine mismatch: ${JSON.stringify(externalLine)}`);
+  }
+  const relativeLine = State.openFileInstance(State.normalizeTabs({ instances: [] }), "src/relative-line.txt", { cursorLine: 14 });
+  const relativeRow = relativeLine.instances.find((row) => row.path === "src/relative-line.txt");
+  if (!relativeRow || relativeRow.external === true || relativeRow.cursorLine !== 14) {
+    throw new Error(`openFileInstance cursorLine mismatch: ${JSON.stringify(relativeLine)}`);
   }
   State.writePersisted("ws-import", live);
   const reloaded = State.readPersisted("ws-import");
@@ -479,7 +493,13 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   }
   if (
     !State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { ...State.DEFAULT_SEARCH_PREFS, mode: "content", include: "*.ts" }) ||
-    State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { mode: "name", include: "*.ts" })
+    State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { mode: "name", include: "*.ts" }) ||
+    State.normalizeSearchPrefs({ mode: "content", dir: "src\\nested/" }).dir !== "src/nested" ||
+    State.normalizeSearchPrefs({ dir: "../escape" }).dir !== "" ||
+    State.normalizeSearchPrefs({ dir: "/abs" }).dir !== "" ||
+    State.normalizeSearchPrefs({ dir: "C:/drive" }).dir !== "" ||
+    !State.sameSearchPrefs({ mode: "name", dir: "src" }, { ...State.DEFAULT_SEARCH_PREFS, dir: "src" }) ||
+    State.sameSearchPrefs({ mode: "name", dir: "src" }, { ...State.DEFAULT_SEARCH_PREFS, dir: "" })
   ) {
     throw new Error("sameSearchPrefs comparison mismatch");
   }

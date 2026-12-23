@@ -58,9 +58,10 @@
 
 ### 2.1 数据与协议契约不能动
 
-- 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown` / `width` / `tabs`）、
-  `dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`。
-  新增键必须带 `dsh.workspace-region.v` 前缀并按工作区隔离。
+- 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`width` / `tabs`；旧 `shown` 仅作一次性迁移）、
+  `dsh.workspace-region.v1.global`（全局开关 `shown`）、`dsh.workspace-region.v1.prefs.v2`、
+  `dsh.workspace-region.diag.v1`。
+  新增键必须带 `dsh.workspace-region.v` 前缀并按工作区隔离（全局开关为显式例外）。
 - **绝不读写** `dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
 - 宿主路由前缀 `/workspace-region/*`、locale 命名空间 `workspaceRegion`、快捷键 id
   `sidebar.workspace.toggle` 是内部契约；改名或迁移需用户明确同意。

@@ -334,6 +334,10 @@ async function run() {
   writeFileSync(path.join(workspace, "big-lines.txt"), `${bigLines.join("\n")}\n`);
   writeFileSync(path.join(workspace, "tracked.txt"), "tracked base\n");
   writeFileSync(path.join(workspace, "src", "app.txt"), "app base\n");
+  mkdirSync(path.join(workspace, "scope-dir", "inner"), { recursive: true });
+  writeFileSync(path.join(workspace, "scope-dir", "alpha.txt"), "scopetoken alpha\n");
+  writeFileSync(path.join(workspace, "scope-dir", "inner", "beta.txt"), "scopetoken beta\n");
+  writeFileSync(path.join(workspace, "scope-outside.txt"), "scopetoken outside\n");
   writeFileSync(
     path.join(workspace, "picture.png"),
     Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlqR1sAAAAASUVORK5CYII=", "base64"),
@@ -2089,6 +2093,214 @@ async function run() {
         return true;
       })()`);
       await waitFor(`document.querySelectorAll(".wsr-tab").length === ${beforeTabs}`, "duplicate tab closed");
+    });
+
+    await check("context menu copy falls back to execCommand when clipboard API is denied", async () => {
+      const deniedSetup = await evaluate(`(function(){
+        window.__wsrCopyFallback = [];
+        window.__wsrClipboardDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+        window.__wsrOrigExecCommand = document.execCommand;
+        Object.defineProperty(Navigator.prototype, "clipboard", {
+          configurable: true,
+          get: function () {
+            return { writeText: function () { return Promise.reject(new Error("NotAllowedError")); } };
+          },
+        });
+        document.execCommand = function (command) {
+          if (command === "copy") {
+            var active = document.activeElement;
+            window.__wsrCopyFallback.push(active && typeof active.value === "string" ? active.value : "");
+            return true;
+          }
+          return window.__wsrOrigExecCommand.call(document, command);
+        };
+        return true;
+      })()`);
+      if (deniedSetup !== true) throw new Error("failed to simulate denied clipboard API");
+      try {
+        const rowContext = async (text) => {
+          const ok = await evaluate(`(function(){
+            var rows = Array.from(document.querySelectorAll(".treeRow"));
+            var row = rows.find(function(item){ return item.textContent.trim() === ${JSON.stringify(text)}; });
+            if (!row) return false;
+            row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }));
+            return true;
+          })()`);
+          if (!ok) throw new Error(`tree row missing for copy fallback: ${text}`);
+          await waitFor(`document.querySelector(".wsr-menu") !== null`, `tree copy menu for ${text}`);
+        };
+        const openTabMenu = async (label) => {
+          const opened = await evaluate(`(function(){
+            var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(el){ return el.textContent.includes("hello.txt"); });
+            if (!tab) return false;
+            var btn = tab.querySelector(".wsr-tabMenuBtn");
+            if (!btn) return false;
+            btn.click();
+            return true;
+          })()`);
+          if (opened !== true) throw new Error(`hello tab menu button missing for ${label}`);
+          await waitFor(`document.querySelector(".wsr-menu") !== null`, `tab copy menu opened for ${label}`);
+        };
+        const expectedAbsolute = path.join(workspace, "hello.txt").replace(/\\/g, "/");
+
+        await rowContext("hello.txt");
+        await clickText(".wsr-menuRow", "复制绝对路径");
+        await waitFor(`window.__wsrCopyFallback.length === 1`, "tree copy-absolute fallback");
+        await waitFor(`document.getElementById("status")?.textContent.includes("已复制。") === true`, "tree copy success status");
+        const copiedAbsolute = await evaluate(`window.__wsrCopyFallback[0]`);
+        if (copiedAbsolute !== expectedAbsolute) {
+          throw new Error(`tree absolute copy mismatch: ${JSON.stringify({ copiedAbsolute, expectedAbsolute })}`);
+        }
+
+        await rowContext("hello.txt");
+        await clickText(".wsr-menuRow", "复制文件名");
+        await waitFor(`window.__wsrCopyFallback.length === 2`, "tree copy-name fallback");
+        const copiedTreeName = await evaluate(`window.__wsrCopyFallback[1]`);
+        if (copiedTreeName !== "hello.txt") throw new Error(`tree file-name copy mismatch: ${JSON.stringify(copiedTreeName)}`);
+
+        await rowContext("hello.txt");
+        await clickText(".wsr-menuRow", "复制相对路径");
+        await waitFor(`window.__wsrCopyFallback.length === 3`, "tree copy-relative fallback");
+        const copiedRelative = await evaluate(`window.__wsrCopyFallback[2]`);
+        if (copiedRelative !== "hello.txt") throw new Error(`tree relative copy mismatch: ${JSON.stringify(copiedRelative)}`);
+
+        await openTabMenu("copy-name");
+        await clickText(".wsr-menuRow", "复制文件名");
+        await waitFor(`window.__wsrCopyFallback.length === 4`, "tab copy-name fallback");
+        const copiedTabName = await evaluate(`window.__wsrCopyFallback[3]`);
+        if (copiedTabName !== "hello.txt") throw new Error(`tab file-name copy mismatch: ${JSON.stringify(copiedTabName)}`);
+
+        await openTabMenu("copy-absolute");
+        await clickText(".wsr-menuRow", "复制绝对路径");
+        await waitFor(`window.__wsrCopyFallback.length === 5`, "tab copy-absolute fallback");
+        const copiedTabAbsolute = await evaluate(`window.__wsrCopyFallback[4]`);
+        if (copiedTabAbsolute !== expectedAbsolute) {
+          throw new Error(`tab absolute copy mismatch: ${JSON.stringify({ copiedTabAbsolute, expectedAbsolute })}`);
+        }
+      } finally {
+        await evaluate(`(function(){
+          if (window.__wsrClipboardDesc) Object.defineProperty(Navigator.prototype, "clipboard", window.__wsrClipboardDesc);
+          else delete Navigator.prototype.clipboard;
+          document.execCommand = window.__wsrOrigExecCommand;
+          delete window.__wsrCopyFallback;
+          delete window.__wsrClipboardDesc;
+          delete window.__wsrOrigExecCommand;
+          return true;
+        })()`);
+      }
+    });
+
+    await check("tree context menu adds a directory search config and switches to it", async () => {
+      const rowContext = async (text) => {
+        const ok = await evaluate(`(function(){
+          var rows = Array.from(document.querySelectorAll(".treeRow"));
+          var row = rows.find(function(item){ return item.textContent.trim() === ${JSON.stringify(text)}; });
+          if (!row) return false;
+          row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 130, clientY: 140 }));
+          return true;
+        })()`);
+        if (!ok) throw new Error(`tree row missing for directory search config: ${text}`);
+        await waitFor(`document.querySelector(".wsr-menu") !== null`, `directory search config menu for ${text}`);
+      };
+      const readSearchConfig = async () => evaluate(`(function(){
+        var prefs = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}");
+        var btn = document.querySelector('button[aria-label="搜索配置"]');
+        return {
+          dir: (prefs.search || {}).dir || "",
+          mode: (prefs.search || {}).mode || "",
+          presets: (prefs.searchPresets || []).map(function(preset){ return { name: preset.name, dir: preset.dir || "", mode: preset.mode || "" }; }),
+          pressed: btn ? btn.getAttribute("data-pressed") : null,
+          title: btn ? (btn.getAttribute("title") || "") : "",
+          scopeBar: document.querySelector(".wsr-scopeBar") !== null
+        };
+      })()`);
+      const openConfigMenu = async () => {
+        await click('button[aria-label="搜索配置"]');
+        await waitFor(`document.querySelector(".wsr-menu") !== null`, "search config menu open");
+      };
+      const closeConfigMenu = async () => {
+        await evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+        await waitFor(`document.querySelector(".wsr-menu") === null`, "search config menu closed");
+      };
+      await setSearchMode("name");
+      await rowContext("scope-dir");
+      const menuText = await evaluate(`document.querySelector(".wsr-menu").textContent`);
+      if (!menuText.includes("在此目录下搜索")) throw new Error(`folder menu missing search item: ${menuText}`);
+      await clickText(".wsr-menuRow", "在此目录下搜索");
+      await waitFor(
+        `document.querySelector(".wsr-scopeBar") === null && document.querySelector('button[aria-label="搜索配置"]')?.getAttribute("data-pressed") === "true"`,
+        "directory search config applied",
+      );
+      await waitFor(`document.activeElement?.id === "searchInput"`, "directory config focuses search input");
+      const created = await readSearchConfig();
+      if (
+        created.dir !== "scope-dir" ||
+        created.presets.length !== 1 ||
+        created.presets[0].name !== "在 scope-dir 下搜索" ||
+        created.presets[0].dir !== "scope-dir" ||
+        created.pressed !== "true" ||
+        !created.title.includes("在 scope-dir 下搜索") ||
+        created.scopeBar !== false
+      ) {
+        throw new Error(`directory config creation mismatch: ${JSON.stringify(created)}`);
+      }
+      await openConfigMenu();
+      const checkedName = await evaluate(`document.querySelector(".wsr-menuRow.wsr-menuChecked")?.textContent || ""`);
+      if (!checkedName.includes("在 scope-dir 下搜索")) {
+        throw new Error(`directory config not checked in menu: ${JSON.stringify(checkedName)}`);
+      }
+      await closeConfigMenu();
+
+      await setValue("#searchInput", "hello");
+      await waitFor(
+        `document.querySelector(".wsr-searchPanel") !== null && document.querySelector(".wsr-searchRow") === null && document.querySelector(".wsr-empty")?.textContent.includes("没有匹配的文件") === true`,
+        "directory config restricts name search",
+      );
+
+      await openConfigMenu();
+      await clickText(".wsr-menuRow", "恢复默认搜索配置");
+      await waitFor(
+        `document.querySelector(".wsr-searchStop") === null && Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("hello.txt"); })`,
+        "switching to default config reruns workspace-wide",
+      );
+      const reset = await readSearchConfig();
+      if (reset.dir !== "" || reset.pressed !== null || reset.presets.length !== 1) {
+        throw new Error(`default config reset mismatch: ${JSON.stringify(reset)}`);
+      }
+      await click('button[aria-label="清除搜索"]');
+      await waitFor(`document.getElementById("tree") !== null && document.getElementById("searchInput")?.value === ""`, "cleared before reusing directory config");
+
+      await rowContext("scope-dir");
+      await clickText(".wsr-menuRow", "在此目录下搜索");
+      await waitFor(
+        `document.querySelector('button[aria-label="搜索配置"]')?.getAttribute("data-pressed") === "true"`,
+        "reused directory config applied",
+      );
+      const reused = await readSearchConfig();
+      if (reused.dir !== "scope-dir" || reused.presets.length !== 1) {
+        throw new Error(`directory config reuse mismatch: ${JSON.stringify(reused)}`);
+      }
+      await setSearchMode("content");
+      await setValue("#searchInput", "scopetoken");
+      await waitFor(
+        `document.querySelector(".wsr-searchStop") === null && document.querySelectorAll(".wsr-hitGroup").length >= 1`,
+        "scoped content groups",
+      );
+      const groupPaths = await evaluate(`Array.from(document.querySelectorAll(".wsr-hitGroupHead")).map(function(row){ return row.getAttribute("title"); }).sort()`);
+      if (groupPaths.length !== 2 || groupPaths[0] !== "scope-dir/alpha.txt" || groupPaths[1] !== "scope-dir/inner/beta.txt") {
+        throw new Error(`scoped content group paths mismatch: ${JSON.stringify(groupPaths)}`);
+      }
+      await click('button[aria-label="清除搜索"]');
+      await waitFor(`document.getElementById("tree") !== null && document.getElementById("searchInput")?.value === ""`, "cleared before restoring default config");
+      await openConfigMenu();
+      await clickText(".wsr-menuRow", "恢复默认搜索配置");
+      await waitFor(
+        `(function(){
+          var prefs = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}");
+          return ((prefs.search || {}).dir || "") === "";
+        })()`,
+        "default search config restored",
+      );
     });
 
     await check("file toolbar collapse + narrow more menu + type bar collapse", async () => {

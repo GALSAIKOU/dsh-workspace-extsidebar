@@ -9,8 +9,8 @@
  * Responsibilities kept in the DSH page:
  *   - workspacebar seat container (iframe, loading/error fallback, retry);
  *   - footer toggle, settings switch and `sidebar.workspace.toggle` shortcut;
- *   - per-workspace shown/width persistence (`dsh.workspace-region.v1.<id>`,
- *     preserving other fields such as legacy `tabs`);
+ *   - global shown (`dsh.workspace-region.v1.global`) and per-workspace
+ *     width persistence (`dsh.workspace-region.v1.<id>`, keeping legacy `tabs`);
  *   - a small postMessage context bridge: workspace/theme/locale/width/show
  *     to the UI, plus token handshake (token never enters the iframe URL).
  *
@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({
       "footer.aria": "切换工作区侧边栏（第四栏）",
       "footer.concededTitle": "第四栏已打开，但窗口过窄暂时让位；点击可将其收起",
       "setting.title": "工作区侧边栏（第四栏）",
-      "setting.description": "在会话区域右侧显示独立的第四栏：绑定当前工作区的工作台（文件 / 改动 / Git / 任务 / 终端），宽度按工作区记忆。需要四栏布局 fork（dsh-client-ui-layout-4col）。",
+      "setting.description": "在会话区域右侧显示独立的第四栏：绑定当前工作区的工作台（文件 / 改动 / Git / 任务 / 终端）。开关全局生效，宽度按工作区记忆。需要四栏布局 fork（dsh-client-ui-layout-4col）。",
       "setting.hintFork": "未检测到四栏布局 fork：请安装 dsh-client-ui-layout-4col 后刷新客户端。",
       "setting.status.off": "已收起：第四栏不占用布局空间",
       "setting.status.conceded": "已展开，但窗口宽度不足，第四栏暂时让位给会话侧边栏",
@@ -70,13 +70,16 @@ window.__ModuleLoader__.load({
       "shell.remoteHint": "当前页面通过非 loopback 地址访问；同源代理未能加载独立工作台。请确认反向代理转发 /workspace-region 路径，或在新窗口打开独立工作台。",
       "shell.openUnavailable": "独立工作台未能加载。",
       "shell.popout": "在新窗口打开",
+      "menu.openInWorkspace": "在工作区内打开",
+      "menu.openInWorkspaceFailed": "无法在工作区内打开文件",
+      "menu.openInWorkspaceConceded": "第四栏因窗口过窄暂时让位；请拉宽窗口后重试",
     };
     const en = {
       "footer.label": "Workspace Sidebar",
       "footer.aria": "Toggle the workspace sidebar (fourth region)",
       "footer.concededTitle": "The fourth region is open but conceded for width; click to collapse it",
       "setting.title": "Workspace sidebar (fourth region)",
-      "setting.description": "Show an independent fourth region to the right of the conversation area: the current workspace's workbench (files / changes / Git / tasks / terminals), with per-workspace width memory. Requires the four-column layout fork (dsh-client-ui-layout-4col).",
+      "setting.description": "Show an independent fourth region to the right of the conversation area: the current workspace's workbench (files / changes / Git / tasks / terminals). Global toggle; per-workspace width. Requires the four-column layout fork (dsh-client-ui-layout-4col).",
       "setting.hintFork": "Four-column layout fork not detected: install dsh-client-ui-layout-4col and refresh the client.",
       "setting.status.off": "Collapsed: the fourth region reserves no layout space",
       "setting.status.conceded": "Expanded, but the frame is too narrow for both columns; the fourth region is conceded",
@@ -93,6 +96,9 @@ window.__ModuleLoader__.load({
       "shell.remoteHint": "This non-loopback page could not load the workbench through the same-origin proxy. Check that the reverse proxy forwards /workspace-region, or open the standalone workbench in a new window.",
       "shell.openUnavailable": "The standalone workbench failed to load.",
       "shell.popout": "Open in new window",
+      "menu.openInWorkspace": "Open in workspace",
+      "menu.openInWorkspaceFailed": "Could not open the file in the workspace",
+      "menu.openInWorkspaceConceded": "The fourth region was conceded for width; widen the window and try again",
     };
 
     function service(ctx, name) {
@@ -183,7 +189,7 @@ window.__ModuleLoader__.load({
     function writePersistedPatch(workspaceId, patch) {
       if (typeof workspaceId !== "string" || workspaceId === "") return;
       try {
-        const current = readPersistedRaw(workspaceId) || { shown: false, width: null };
+        const current = readPersistedRaw(workspaceId) || { width: null };
         const next = { ...current, ...patch };
         const serialized = JSON.stringify(next);
         if (localStorage.getItem(PERSIST_PREFIX + workspaceId) === serialized) return;
@@ -191,6 +197,37 @@ window.__ModuleLoader__.load({
       } catch {
         /* preference still applies to this page */
       }
+    }
+
+    const GLOBAL_KEY = PERSIST_PREFIX + "global";
+
+    function readGlobalShownState() {
+      try {
+        const raw = localStorage.getItem(GLOBAL_KEY);
+        const parsed = typeof raw === "string" && raw !== "" ? JSON.parse(raw) : null;
+        return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed.shown === true : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function writeGlobalShown(shown) {
+      try {
+        const next = JSON.stringify({ shown: shown === true });
+        if (localStorage.getItem(GLOBAL_KEY) !== next) localStorage.setItem(GLOBAL_KEY, next);
+      } catch {
+        /* preference still applies to this page */
+      }
+    }
+
+    function resolveGlobalShown(workspaceId) {
+      const stored = readGlobalShownState();
+      if (stored !== null) return stored;
+      if (typeof workspaceId !== "string" || workspaceId === "") return false;
+      const legacy = readPersisted(workspaceId);
+      const shown = legacy !== null && legacy.shown === true;
+      writeGlobalShown(shown);
+      return shown;
     }
 
     function writePrefsMerge(patch) {
@@ -349,6 +386,196 @@ window.__ModuleLoader__.load({
       const normalizedTarget = fold ? target.toLowerCase() : target;
       if (normalizedTarget === normalizedRoot) return true;
       return normalizedTarget.startsWith(normalizedRoot.endsWith("/") ? normalizedRoot : normalizedRoot + "/");
+    }
+
+    /** Workspace-relative forward-slash path, or "" when outside/equal to the root. */
+    function hostPathRelativeToWorkspace(rootValue, targetValue) {
+      const root = normalizeHostPath(rootValue);
+      const target = normalizeHostPath(targetValue);
+      if (root === "" || target === "") return "";
+      const fold = root.charAt(0) !== "/" || root.startsWith("//");
+      const normalizedRoot = fold ? root.toLowerCase() : root;
+      const normalizedTarget = fold ? target.toLowerCase() : target;
+      const prefix = normalizedRoot.endsWith("/") ? normalizedRoot : normalizedRoot + "/";
+      if (!normalizedTarget.startsWith(prefix) || target.length <= prefix.length) return "";
+      return target.slice(prefix.length);
+    }
+
+    function joinWorkspaceRelativePath(rootValue, rawValue) {
+      const root = normalizeHostPath(rootValue);
+      const raw = typeof rawValue === "string" ? rawValue.trim() : "";
+      if (root === "" || raw === "") return "";
+      const rel = raw.replace(/\\/g, "/");
+      if (rel.charAt(0) === "/" || /^[A-Za-z]:/.test(rel) || /[\u0000-\u001f\u007f]/.test(rel)) return "";
+      const joined = normalizeHostPath(root.replace(/\/+$/, "") + "/" + rel);
+      if (joined === "" || !hostPathInsideWorkspace(root, joined)) return "";
+      return joined;
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Context menu -> fourth-column file open bridge                      *
+     * ------------------------------------------------------------------ */
+
+    const PENDING_OPEN_TTL_MS = 15000;
+    let pendingOpenRequest = null;
+    let pendingOpenTimer = null;
+    let shellOpenFlush = null;
+
+    function clearPendingOpen() {
+      if (pendingOpenTimer !== null) {
+        try {
+          clearTimeout(pendingOpenTimer);
+        } catch {
+          /* ignore */
+        }
+        pendingOpenTimer = null;
+      }
+      pendingOpenRequest = null;
+    }
+
+    function armPendingOpen(request) {
+      clearPendingOpen();
+      pendingOpenRequest = request;
+      pendingOpenTimer = setTimeout(() => {
+        if (pendingOpenRequest === request) {
+          pendingOpenRequest = null;
+          pendingOpenTimer = null;
+        }
+      }, PENDING_OPEN_TTL_MS);
+      if (pendingOpenTimer && typeof pendingOpenTimer.unref === "function") pendingOpenTimer.unref();
+    }
+
+    function takePendingOpen(workspaceId) {
+      const request = pendingOpenRequest;
+      if (!request || request.workspaceId !== workspaceId) return null;
+      clearPendingOpen();
+      return request;
+    }
+
+    function cancelPendingOpen(workspaceId) {
+      const request = pendingOpenRequest;
+      if (!request) return false;
+      if (typeof workspaceId === "string" && workspaceId !== "" && request.workspaceId !== workspaceId) return false;
+      clearPendingOpen();
+      return true;
+    }
+
+    function pendingOpenPayload(request) {
+      const payload = { path: request.path };
+      if (typeof request.relativePath === "string" && request.relativePath !== "") payload.relativePath = request.relativePath;
+      if (typeof request.line === "number" && request.line > 0) payload.line = request.line;
+      return payload;
+    }
+
+    /** Resolve a clicked file-menu target into an absolute path + optional workspace-relative path/line. */
+    function resolveWorkbenchTarget(ctx, target) {
+      if (!target || typeof target !== "object") return null;
+      const region = regionSource.getSnapshot();
+      if (typeof region.workspaceId !== "string" || region.workspaceId === "") return null;
+      const workspace = workspaceOf(ctx, target.sessionId);
+      if (!workspace || workspace.workspaceId !== region.workspaceId) return null;
+      const root = typeof workspace.path === "string" && workspace.path !== "" ? workspace.path : region.workspacePath;
+      const raw = typeof target.path === "string" ? target.path.trim() : "";
+      if (typeof root !== "string" || root === "" || raw === "") return null;
+      let abs = normalizeHostPath(raw);
+      if (abs === "") {
+        abs = joinWorkspaceRelativePath(root, raw);
+        if (abs === "") return null;
+      }
+      if (hostPathInsideWorkspace(root, abs) && hostPathRelativeToWorkspace(root, abs) === "") return null;
+      const relativePath = hostPathRelativeToWorkspace(root, abs);
+      const line =
+        typeof target.line === "number" && isFinite(target.line) && target.line > 0
+          ? Math.floor(target.line)
+          : undefined;
+      return { workspaceId: region.workspaceId, path: abs, relativePath, line };
+    }
+
+    function requestOpenInWorkbench(ctx, target) {
+      try {
+        if (!ctx) return false;
+        const layout = layoutOf(ctx);
+        const region = regionSource.getSnapshot();
+        if (layout === undefined || region.broken === true) return false;
+        const info = resolveWorkbenchTarget(ctx, target);
+        if (!info) return false;
+        armPendingOpen({
+          workspaceId: info.workspaceId,
+          path: info.path,
+          relativePath: info.relativePath,
+          line: info.line,
+        });
+        if (region.shown !== true) toggleRegion(ctx, true);
+        if (typeof shellOpenFlush === "function") {
+          try {
+            shellOpenFlush();
+          } catch (error) {
+            reportError("open-file-flush", error);
+          }
+        }
+        return true;
+      } catch (error) {
+        reportError("open-in-workbench", error);
+        return false;
+      }
+    }
+
+    function menuTranslate(ctx) {
+      const locale = service(ctx, "locale");
+      try {
+        return locale && typeof locale.bind === "function" ? locale.bind(NS) : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+
+    function registerFileContextMenu(ctx) {
+      if (!ctx || typeof ctx.inject !== "function") return;
+      try {
+        ctx.inject(["contextMenus"], (menuCtx) => {
+          try {
+            const menus = menuCtx?.contextMenus || service(menuCtx, "contextMenus");
+            if (!menus || typeof menus.register !== "function") return;
+            const t = menuTranslate(ctx);
+            menuCtx.effect(
+              () =>
+                menus.register({
+                  id: "workspace-extsidebar.openInWorkspace",
+                  target: "file",
+                  order: 90,
+                  resolve: (target) => {
+                    try {
+                      if (layoutOf(ctx) === undefined || resolveWorkbenchTarget(ctx, target) === null) return [];
+                      return [
+                        {
+                          id: "openInWorkspace",
+                          label: localized(t, "menu.openInWorkspace", zh["menu.openInWorkspace"], en["menu.openInWorkspace"]),
+                          failureLabel: localized(
+                            t,
+                            "menu.openInWorkspaceFailed",
+                            zh["menu.openInWorkspaceFailed"],
+                            en["menu.openInWorkspaceFailed"],
+                          ),
+                          run: () => {
+                            if (!requestOpenInWorkbench(ctx, target)) throw new Error("workspace workbench unavailable");
+                          },
+                        },
+                      ];
+                    } catch (error) {
+                      reportError("context-menu-resolve", error);
+                      return [];
+                    }
+                  },
+                }),
+              "dsh-workspace-extsidebar: file context menu",
+            );
+          } catch (error) {
+            reportError("context-menu", error);
+          }
+        });
+      } catch (error) {
+        reportError("context-menu-inject", error);
+      }
     }
 
     function openExternalFromUi(ctx, data, region, reply) {
@@ -563,7 +790,7 @@ window.__ModuleLoader__.load({
       workspaceTitle: undefined,
       workspacePath: undefined,
       activeSessionId: undefined,
-      shown: false,
+      shown: readGlobalShownState() === true,
       conceded: false,
       width: null,
       phase: "waiting",
@@ -607,16 +834,14 @@ window.__ModuleLoader__.load({
       return layout && typeof layout.openWorkspacebar === "function" ? layout : undefined;
     }
 
-    function reportToLayout(ctx, shown, width) {
+    function reportToLayout(ctx, shown, width, updateVisibility) {
       const layout = layoutOf(ctx);
       if (layout === undefined) return;
       try {
         if (shown) {
           if (typeof width === "number") layout.setWorkspacebar(width);
-          layout.openWorkspacebar(true);
-        } else {
-          layout.closeWorkspacebar();
-        }
+          if (updateVisibility !== false) layout.openWorkspacebar(true);
+        } else if (updateVisibility !== false) layout.closeWorkspacebar();
       } catch (error) {
         reportError("layout-report", error);
       }
@@ -1236,6 +1461,38 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** Send one queued menu/file open once the guest is ready on the current workspace. */
+      function flushPendingOpen() {
+        const request = pendingOpenRequest;
+        if (!request) return false;
+        const currentRegion = regionRef.current;
+        if (typeof currentRegion.workspaceId !== "string" || request.workspaceId !== currentRegion.workspaceId) return false;
+        if (snapshotRef.current.phase !== "ready" || !infoRef.current || !uiReadyRef.current) return false;
+        if (modeRef.current === "desktop-webview") {
+          const webview = webviewRef.current;
+          if (!webview || !webview.contentWindow || bridgeIdRef.current === "") return false;
+        } else {
+          const frame = iframeRef.current;
+          if (!frame || !frame.contentWindow || originOf(infoRef.current) === "") return false;
+        }
+        const consumed = takePendingOpen(currentRegion.workspaceId);
+        if (!consumed) return false;
+        postToUi("wsr:open-file", pendingOpenPayload(consumed));
+        return true;
+      }
+
+      useEffect(() => {
+        shellOpenFlush = flushPendingOpen;
+        try {
+          flushPendingOpen();
+        } catch (error) {
+          reportError("open-file-flush", error);
+        }
+        return () => {
+          if (shellOpenFlush === flushPendingOpen) shellOpenFlush = null;
+        };
+      }, []);
+
       function fallbackWebview(reason) {
         if (modeRef.current !== "desktop-webview") return;
         webviewFailedRef.current = true;
@@ -1611,6 +1868,7 @@ window.__ModuleLoader__.load({
           if (data.type === "wsr:ui-ready") {
             uiReadyRef.current = true;
             sendInit();
+            flushPendingOpen();
             return;
           }
           if (data.type === "wsr:open-session" && typeof data.sessionId === "string" && data.sessionId !== "") {
@@ -2001,6 +2259,7 @@ window.__ModuleLoader__.load({
             // frame with the error card. New bootstrap frames already reset
             // readiness when their frameKey changes.
             sendInit();
+            flushPendingOpen();
           },
           onError: () => {
             setSnapshot((prev) => ({ ...prev, phase: "error", error: localized(t, "shell.openUnavailable", zh["shell.openUnavailable"], en["shell.openUnavailable"]) }));
@@ -2040,11 +2299,30 @@ window.__ModuleLoader__.load({
         }
       }, [conceded]);
       useEffect(() => {
+        if (!shown || canShow) return;
+        if (!cancelPendingOpen(region.workspaceId)) return;
+        const menus = service(props.ctx || activeCtx, "contextMenus");
+        if (menus && typeof menus.notify === "function") {
+          try {
+            menus.notify(
+              localized(
+                t,
+                "menu.openInWorkspaceConceded",
+                zh["menu.openInWorkspaceConceded"],
+                en["menu.openInWorkspaceConceded"],
+              ),
+              false,
+            );
+          } catch {
+            /* notification is best effort */
+          }
+        }
+      }, [shown, canShow, region.workspaceId]);
+      useEffect(() => {
         if (region.shown !== true) return;
         if (typeof props.preference === "number" && typeof region.workspaceId === "string") {
-          // Include shown=true so an early toggle click that ran before the
-          // workspace binding resolved still persists once the binding lands.
-          writePersistedPatch(region.workspaceId, { shown: true, width: props.preference });
+          // The toggle itself is global; only the width stays per workspace.
+          writePersistedPatch(region.workspaceId, { width: props.preference });
         }
       }, [props.preference, region.shown, region.workspaceId]);
       if (!shown || !canShow) return null;
@@ -2076,15 +2354,18 @@ window.__ModuleLoader__.load({
       const workspace = workspaceOf(ctx, sessionId);
       const nextWorkspaceId = workspace ? workspace.workspaceId : undefined;
       const phase = nextWorkspaceId !== undefined ? "ready" : sessionId === undefined ? "waiting" : "none";
+      if (pendingOpenRequest && pendingOpenRequest.workspaceId !== nextWorkspaceId) clearPendingOpen();
       if (
         nextWorkspaceId !== region.workspaceId ||
         (workspace !== undefined &&
           (workspace.title !== region.workspaceTitle || workspace.path !== region.workspacePath))
       ) {
         const persisted = nextWorkspaceId === undefined ? null : readPersisted(nextWorkspaceId);
-        const shown = persisted ? persisted.shown : region.shown;
+        const shown = resolveGlobalShown(nextWorkspaceId);
         const width = persisted ? persisted.width : region.width;
-        reportToLayout(ctx, shown, width);
+        const visibilityChanged = shown !== (region.shown === true) || region.workspaceId === undefined;
+        if (visibilityChanged) reportToLayout(ctx, shown, width, true);
+        else if (shown && width !== region.width) reportToLayout(ctx, true, width, false);
         regionSource.set({
           ...region,
           workspaceId: nextWorkspaceId,
@@ -2118,9 +2399,7 @@ window.__ModuleLoader__.load({
       }
       const target = next === undefined ? region.shown !== true : next !== false;
       if (target === region.shown) return;
-      if (typeof region.workspaceId === "string") {
-        writePersistedPatch(region.workspaceId, { shown: target });
-      }
+      writeGlobalShown(target);
       try {
         if (target) layout.openWorkspacebar(true);
         else layout.closeWorkspacebar();
@@ -2312,6 +2591,7 @@ window.__ModuleLoader__.load({
           }, 100);
           ctx.effect(() => () => clearInterval(timer), "dsh-workspace-extsidebar: shell binding wait");
         }
+        registerFileContextMenu(ctx);
         if (!localeRegistered) {
           // Without the locale service the shell still works with its zh/en fallback strings.
           diagWrite({ locale: "fallback" });
@@ -2333,6 +2613,13 @@ window.__ModuleLoader__.load({
         toggleRegion,
         normalizeHostPath,
         hostPathInsideWorkspace,
+        hostPathRelativeToWorkspace,
+        joinWorkspaceRelativePath,
+        resolveWorkbenchTarget,
+        requestOpenInWorkbench,
+        registerFileContextMenu,
+        peekPendingOpen: () => pendingOpenRequest,
+        clearPendingOpen,
         openExternalFromUi,
         listApplicationsFromUi,
         buildContext: null,

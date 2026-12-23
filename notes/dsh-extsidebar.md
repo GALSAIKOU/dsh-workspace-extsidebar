@@ -2775,3 +2775,83 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 - resize 量化：拖拽时宽度变化每秒触发多次 sendContext，壁纸 data URL（MB 级）每次全量分配 + 结构化克隆 + 跨进程 IPC ≈ MB 级/次，弱机上有感。优化：shell 缓存解析结果（`wallpaperImageRef`，`dsh-wallpaper-change` 失效），context 对当前帧已持有的图以 `image:""`+`imageLen` 代替（`wallpaperSentImageRef` 按帧跟踪，`wsr:init`/sendInit 恒发全量并重置），guest `wallpaperImageCache` 按长度命中补全 → resize 期降为常数级。
 - 验证：五 bundle 真机 7/7（设置组渲染/开关往返两侧联动/滑条 0.4/elided 更新后 guest 保留已画图片），`run-all.ps1` 9 步全过；证据 `tmp/evidence/wallpaper-4col/switch-{on,off}.png` + `switch-result.json`。
 - 提交注意：工作区有并行会话的「搜索停止 + 持久化上限」改动（api/state/i18n/app 同文件混改无法拆分），一并入库并在提交信息注明（门禁含其改动全绿）。
+
+## 2026-12-23 内容搜索流式隔离与中断（停止保留结果）
+
+- 用户反馈两点：①超大型目录内容搜索期间整个侧栏工作区无法交互（编辑、点击按钮都卡）；②搜索要支持「中断」，与「清除」不同——看到目标后可主动中止并保留已找到的结果。
+- 根因定位（代码走查 + 真机/冒烟复现）：
+  1. `SearchResults` 每次 render 把**全部**命中展开成 `rowList`（大目录十万级），并对每行做 `selectablePaths.indexOf(...)`（按文件数 O(N²)），`visibleCount` 的渐进挂载 effect 又会把 totalRows 行全部挂进 DOM（无上限）。
+  2. 流式 `flush`（120ms）调用 Workbench 顶层 `setSearch`，触发整个 Workbench 及编辑器子树重渲染；编辑/点击被大量同步计算 + DOM 更新挤占。
+  3. `readNdjson` 单 chunk 内同步解析全部 NDJSON 行，结果洪峰时微任务连续执行会拖慢输入/停止按钮响应。
+  4. `persistWorkspaceSnapshot` 完成/停止时把完整大结果交给 `State.writePersisted` 做 `normalizeTabs` 深拷贝 + `JSON.stringify` 写 localStorage（配额溢出/同步阻塞）。
+- 实现：
+  - `standalone/app.js`：`TreePane` 增加局部 `viewSearch`/`viewSearchRef`，流式 flush（内容 120ms、命中 >4000 或分组 >400 放宽到 300ms；名称 120ms）只 `setViewSearch`；Workbench `search` 仅在开始/完成/停止/错误/清除/模式空切换时经 `commitSearch` 同步（持久化边界）；`SearchResults` 按 `visibleLimit` 只构建挂载行、单遍统计 `totalRows`，`SEARCH_AUTO_ROWS=600` 自动挂载上限后显示「再显示 N 行」，`selectablePaths` 改按文件 Set 去重线性；流式结果共享可变 group/items（停止/完成后不再写），最终提交一次。新增 `stopSearch`：摘要行「停止搜索」按钮（`Icon stop` 方形，与清除 X 并排但语义分离）；run 对象提供 `stop()`/`cancel()`，`stop()` 清 flush timer、abort controller（daemon `res` close 杀 rg）、`searchSeqRef`++ 丢弃迟到帧、提交 `state:"done", running:false, stopped:true` 的完整当前结果，查询词保留；`clearSearch` 仍清空查询并回 idle。`idleSearch`/loading/error/done 统一带 `stopped` 字段；`Icon` 增加 `stop`。
+  - `standalone/api.js`：`readNdjson` 增加 12ms 时间片 `yieldToMain()`（`setTimeout(0)`）与 abort 检查/AbortError。
+  - `standalone/state.js`：`emptySearchState`/`normalizeSearchState` 保留 `stopped`；新增 `persistableSearchState(raw)`：按 2000 匹配 / 500 分组 / 2000 命中 / 900k 估算字符预算裁剪，小/中结果完整保留（含 stopped），超限则输出保留 query+mode 的 idle 快照（重载后 `initialAutoKey` 自动重跑）；导出。
+  - `standalone/app.js` `persistWorkspaceSnapshot` 用 `State.persistableSearchState(searchRef.current)` 生成 slim snapshot 写 localStorage 与 `wsr:persist-workspace`。
+  - `standalone/i18n.js`：`search.stop/stoppedEmpty/stoppedHits/stoppedCount/loadMore` zh/en；`search.progress` 改「已显示 {shown}/{total}」。`standalone/style.css`：`.wsr-searchProgress` flex + `.wsr-searchProgressText/.wsr-searchStop/.wsr-searchLoadMore`。
+- 测试：
+  - `tests/standalone-ui-smoke.mjs` 夹具新增 200k 行 `interrupt-big.txt`（`STOPTOKEN ...`）；新增用例 `search: stop keeps partial results and keeps the UI responsive while streaming`（20ms 页面定时器测事件循环最大间隔 <500ms、等待结果期间停止按钮保持、点击停止进入已停止、查询保留、结果保留、600ms 后摘要/分组/进度不变、持久化超限裁剪为 idle 保查询、清除清空查询回树）；全量 34/34 PASS。
+  - `tests/daemon-smoke.mjs` 新增 abort 测试（http.request 收到首帧后 destroy，等待 150ms，health 200 + 后续内容搜索 done）；19/19 PASS。
+  - `tests/phase4-smoke.mjs` 新增 stopped 归一化、小 stopped 完整持久化、2500 命中超限裁剪断言；6/6 PASS。
+  - `tests/run-all.ps1` 9 步全过（静态 / PII / host / daemon 19 / standalone-ui 34 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）。
+- 真机复验（隔离 DSH Web：临时 home + verify profile + dev junction + 独立端口 + headless Edge/CDP，任务目录 `AItmp/2026-12-23-search-control`，收尾已删）：夹具 3600 文件 ×120 行 = 432k 命中 + `editor.txt`；第四栏 OOPIF 真实打开；流式期间对编辑器设置内容并派发 input（dispatch 1.1ms、内容保留），20ms 定时器实测最大间隔 74ms；停止点击到摘要「已停止 · 151445 处匹配」138ms，停止后 800ms 摘要/分组/进度完全不变，stop 按钮消失，查询词保留、`已显示 600/65630` + 再显示按钮；清除后树恢复、输入清空、编辑器仍保留修改；零运行时异常。证据 `tmp/evidence/search-control/{01-search-streaming-editor.png,02-search-stopped-partial.png,03-search-cleared.png,result.json}`。
+- 文档：CHANGELOG（Unreleased 新节）、DEVELOPMENT §3.6、USAGE、ACCEPTANCE §3.18、MEMORY、NOTES、本笔记。并发提示：壁纸续接提交 596d9b4 误含本任务早期的 app.js/style.css 改动，本任务后续的 api.js/state.js/i18n.js/tests 与 persist 改动仍在工作树未提交（用户未要求提交）。
+
+
+## 2026-12-23 第四栏开关全局化
+
+- 用户需求：工作区侧边栏已是独立进程，但开关仍按工作区持久化，从已打开工作区切到未打开工作区会被收起；改为全局开关，切换工作区保持展开，并评估性能风险。
+- 方案（讨论结论 → 实施）：显隐 `shown` 从 `dsh.workspace-region.v1.<workspaceId>` 迁到全局键 `dsh.workspace-region.v1.global`（`{shown}`）；宽度继续按工作区保存。首次启动若全局键缺失，按当前工作区旧 `shown` 一次性播种（`resolveGlobalShown`）；以后全局值优先。`writePersistedPatch` 新键不再写旧 `shown`（默认 `{width:null}`），旧键里的 legacy `shown` 保留只读；`WorkspaceShell` 宽度 effect 只回写 `width`。`rebind` 仅在 `shown` 变化或首次绑定时调用 `openWorkspacebar/closeWorkspacebar`，工作区切换只 `setWorkspacebar(width)`；`toggleRegion` 直接写全局键并 open/close，不再写工作区键。切换时 `WorkspaceShell` 不卸载，shell 发 `wsr:context`，guest `Workbench` 按新 `workspace.id` 重挂并加载新工作区树/git/watch。
+- 文档：AGENTS §2.1、MEMORY、CHANGELOG Unreleased、`packages/dsh-workspace-extsidebar/{README.md,docs/{DETAIL,DEVELOPMENT,USAGE,DESIGN-l2-standalone,DESIGN-files-interaction}}.md` 同步全局键与旧 `shown` 迁移口径；设置页说明同步为「开关全局生效，宽度按工作区记忆」。
+- 测试：`tests/phase3-smoke.mjs` 新增「shell toggle persists globally and survives workspace switches」VM 回归（legacy 播种、切到 legacy shown:false 工作区不 close、宽度下发 480、toggle off 全局键持久化且切回 legacy shown:true 仍保持 off、toggle on 恢复、已有全局 false 优先于 legacy）；薄壳体积守卫 100→112KB（本次功能 + 并行壁纸改动后 102.8KB，仍远小于旧版 790KB）。`run-all.ps1` 9 步全过：静态 97 / PII 12 项 0 命中 / host 全过 / daemon 19 / standalone-ui 35 / phase3 14 / shell-ui 9 / phase4 6 / 组合 6。
+- 真机复验（隔离 DSH Web：`test-home` verify profile + 临时两工作区 Alpha/Beta 与两会话 + 独立端口 + headless Edge/CDP，任务目录 `AItmp/2026-12-23-global-toggle`，收尾恢复 `test-home` 并清理新增 session/cache）：4/4 PASS —— Alpha 点击打开后 `dsh.workspace-region.v1.global={"shown":true}`、OOPIF 挂载、树 `alpha.txt`；切换到 Beta 后 iframe targetId 不变（未重建）、栏宽 531、footer pressed=true、guest `#workspace` 与树切到 Beta/`beta.txt`；全局关闭后切回 Alpha，shell 不挂载且 `shown:false`；再次打开重建 OOPIF。两工作区键分别存 `width:531` 且不含旧 `shown` 字段；guest diag 无错误、CDP 无运行时异常。证据 `tmp/evidence/global-toggle/{01-alpha-sidebar-open.png,02-beta-sidebar-stays-open.png,03-alpha-reopened.png,real-result.json}`。
+- 风险提示：Desktop `<webview>` 容器仍按既有租约设计在切换工作区时销毁并重租/重载（`region.workspaceId` 是 webview effect 依赖，本次未改），因此该容器下全局开关只省去收起/展开，切换仍有 guest 冷启动；iframe 容器（Web/本地 Web）已实测复用同一 OOPIF。窄窗让位逻辑不变（`!canShow` 仍卸载 iframe）。
+- 并发说明：工作区有并行会话的 search/host 改动与壁纸未提交改动，本次仅改 `shell-client.js`、`phase3-smoke.mjs`、`phase4-smoke.mjs`（体积守卫）及上述文档/笔记，未回滚或覆盖其他改动；未提交未发版。
+
+## 2026-12-23 文件树目录右键「在此目录下搜索」
+
+- 需求：文件树选中目录右键菜单增加「在此目录下搜索」。用户明确要求**复用现有搜索配置（书签预设）机制**：点击按钮只是新增一条搜索配置并切换到它（不是独立范围条/独立 scope 状态）。早期实现曾加 `.wsr-scopeBar` + `tabs.search.scope`，按要求整体改用配置预设方案并移除范围条/`scope` 状态。
+- 实现：
+  - `standalone/state.js`：搜索配置新增 `dir` 字段（`DEFAULT_SEARCH_PREFS` 14 字段；`normalizeSearchPrefs` 用 `normalizeSearchScope` 归一化正斜杠、去首尾斜杠、拒绝 `..`/绝对/盘符；`sameSearchPrefs`/`normalizeSearchPresets`/`normalizePrefs` 自动带上 `dir` 随 `prefs.searchPresets` 持久化）。`tabs.search` 不含 scope。
+  - `standalone/app.js`：目录右键 `search-in-dir`（`file.searchInDir`）→ `searchInDir` 取目录，展开工具栏/文件树并聚焦搜索框，按 `dir` 查找已有配置；无则用当前搜索选项 + `dir` 生成 `在 <dir> 下搜索` 配置（重名加序号）写入 `prefs.searchPresets`，再调用既有 `applySearchSetup` 切换并重跑当前查询（书签按钮高亮、配置菜单 ✓、状态提示「已切换搜索配置：…」）。`runSearch`/`runWorkspaceReplace` 读 `prefs.search.dir` 传给 Host；替换确认文案注明目录范围；`autoKeyFor` 包含 `dir` 使切换配置后同查询自动重跑。
+  - `standalone/i18n.js`：新增 `search.dirPresetName`（在 {dir} 下搜索 / Search in {dir}），保留 `search.replaceScope`；无新增 CSS。
+  - `host/workspace.js`：`resolveSearchDir` 归一化并校验目录（越界 403、缺失 404、非目录 400）。
+  - `host/routes/content-search.js` / `replace.js`：`dir` 作为 ripgrep 路径参数（在 `-- query` 之后，输出仍为工作区相对路径）。
+  - `host/routes/name-search.js`：`rg --files` 加范围路径参数，BFS 从范围目录起（保留空目录），范围目录自身/祖先不返回；`nameMatcher` 带路径查询时兼容范围相对与工作区相对两种写法。
+- 测试：`tests/host-smoke.mjs` 新增 9 项范围用例；`tests/daemon-smoke.mjs` 复用路由补 scoped names/content 断言；`tests/phase4-smoke.mjs` 补 `dir` 归一化与 `sameSearchPrefs` 断言；`tests/standalone-ui-smoke.mjs` 新增目录配置夹具（`scope-dir` + 唯一词 `scopetoken`，避开前序全局替换测试）与用例：右键菜单→创建并应用「在 scope-dir 下搜索」配置（`prefs.searchPresets` 1 条、`prefs.search.dir=scope-dir`、书签 `data-pressed=true`/标题含配置名、菜单 ✓、无 `.wsr-scopeBar`）→ 名称查询 `hello` 被目录限制为空 → 切「恢复默认搜索配置」全工作区命中 `hello.txt` → 清搜索再右键复用配置（不重复创建）→ 内容查询 `scopetoken` 仅 `scope-dir/alpha.txt`、`scope-dir/inner/beta.txt` → 再恢复默认配置 `dir=""`。
+- 验证：`node --check` 全部改动文件；`run-all.ps1` 9 步全过（静态 / PII / host / daemon 19 / standalone-ui 35 / phase3 / shell-ui / phase4 6 / 组合）；隔离 DSH Web 真机 4/4（`test-home` verify profile + 独立端口 + headless Edge/CDP，任务目录 `AItmp/2026-12-23-search-in-dir`，收尾恢复 `test-home` 并清理新增 session/cache 与任务目录）：目录右键含「在此目录下搜索」→ 点击后书签按钮高亮、标题 `搜索配置（当前：在 scope-a 下搜索）`、无范围条、guest prefs `search.dir=scope-a` 且 `searchPresets=[{name:"在 scope-a 下搜索",dir:"scope-a",mode:"name"}]`、DSH-origin prefs 同步同配置、配置菜单该项带 ✓ → 名称查询 `hello` 被目录限制为空 → 切「恢复默认搜索配置」命中根 `hello.txt`（dir 清空、按钮取消高亮、presets 仍 1 条）→ 清搜索再右键复用配置（presets 仍 1 条、dir=scope-a）→ 内容查询 `scopetoken` 仅 `scope-a/alpha.txt`、`scope-a/inner/beta.txt`（`dir=scope-a`）→ 清搜索恢复默认配置 `dir=""`；`diag.errors=0`、无 CDP 异常。证据 `tmp/evidence/search-in-dir-real/{01-dir-menu-search-in-folder.png,02-directory-config-menu-checked.png,03-default-config-workspace-wide.png,04-folder-config-content-search.png,05-default-config-restored.png,real-result.json}`。
+- 文档：`CHANGELOG.md`、`USAGE.md`、`DEVELOPMENT.md`、`DESIGN-files-interaction.md`（v22）、`MEMORY.md`、`NOTES.md`、本笔记。并发提示：工作区有并行会话的「第四栏开关全局化」与「SVN 输出解码」文档/测试改动，本次仅改搜索/配置相关代码与文档，未回滚或覆盖其改动；未提交未发版。
+
+
+## 2026-12-23 SVN 改动中文路径乱码修复
+
+- 现象：查看 SVN 改动时，改动目录/文件名含中文显示乱码。
+- 根因：Windows 上 `svn.exe` 的面向人文本输出按系统 ANSI 代码页（简体中文 CP936/GBK）编码，`svnRun` 直接 `Buffer.toString('utf8')`；且 `svn diff` 路径头是 ANSI、文件正文原样字节（UTF-8），整块按单一编码解码无法同时正确。
+- 修复：`packages/dsh-workspace-extsidebar/host/routes/git.js` 新增 `decodeSvnOutput`（导出供测试）：整块合法 UTF-8 原样返回；否则 Windows 按行处理——合法 UTF-8 行保持，其余用系统 ANSI 代码页解码（注册表 `HKLM\SYSTEM\CurrentControlSet\Control\Nls\CodePage` 的 `ACP` 缓存一次，失败按 `Intl` locale 兜底；映射 GB18030/Big5/Shift_JIS/EUC-KR/Windows-125x/UTF-8）。`svnRun` stdout/stderr 统一经此解码，覆盖 status、info wc-root/relative-url、diff、错误消息；非 Windows 保持原 UTF-8 宽松解码。
+- 测试：`tests/host-smoke.mjs` 新增 `SVN output decoding recovers GBK paths and keeps UTF-8 diff content`（GBK 状态行解析出 `中文目录/文件.txt`；混合 ANSI 路径头 + UTF-8 正文 diff 两侧均正确；合法 UTF-8 原样）；`run-all.ps1` 9 步全过。
+- 文档：`CHANGELOG.md` Unreleased 新节、本笔记。
+- 真机限制：本机未安装 SVN CLI（PATH/常见目录无 `svn.exe`，亦无可用 SVN 工作副本），无法在隔离 DSH Web 中实测真实 `svn status/diff`；修复点由 `host-smoke` 直接驱动 `decodeSvnOutput` + `parseSvnStatus` 覆盖，待有 `svn` 的环境按 `tests/ACCEPTANCE.md` S5 复验。
+
+## 2026-12-23 右键菜单复制路径 / 文件名失效修复（Desktop webview 权限回退）
+
+- 反馈：右键文件树、文件页签打开的菜单，选择复制路径、文件名等复制选项均没有生效。
+- 根因（代码走查 + 隔离 Desktop 真机取证）：DSH Desktop 的 `<webview>` 租约分区由 `dshDesktop.browser` 的 `DesktopBrowserGuests.configureSession` 设置 `setPermissionRequestHandler(callback(false))` 与 `setPermissionCheckHandler(() => false)`，guest 内 `navigator.clipboard.writeText` 即使聚焦且有用户激活也以 `NotAllowedError: Write permission denied` 拒绝（实测 `document.hasFocus()===true` + `userGesture:true`）。独立 UI `standalone/app.js` 的 `copiedText` 原本仅在 `navigator.clipboard` / `writeText` 不存在时才走 `document.execCommand("copy")`；对异步拒绝 `.catch(function () { return false; })` 直接判定失败，因此所有复制调用点（文件树、页签、搜索结果、批量、文件页头部）在 webview 中全部失效。
+- 修复（`packages/dsh-workspace-extsidebar/standalone/app.js`）：抽出 `legacyCopiedText(text)`——临时只读 textarea（固定定位、1px、透明、pointer-events:none）写入文本，记录 `document.activeElement`，`focus()` + `select()` + `setSelectionRange(0, len)`，调用 `document.execCommand("copy")` 后 `finally` 移除 textarea 并恢复之前焦点；`copiedText(text)` 统一字符串化，`navigator.clipboard.writeText(value)` 成功返回 `true`，**被拒时走 `legacyCopiedText(value)`**，API 不可用/同步异常时同样走旧式路径并 Promise 包装。所有现有调用点无需改动即恢复；成功/失败提示与状态不变。
+- 测试：`tests/standalone-ui-smoke.mjs` 新增 `context menu copy falls back to execCommand when clipboard API is denied`——用 prototype 级 mock 让 `navigator.clipboard.writeText` 拒绝并记录 `document.execCommand("copy")` 的选中值，真实右键文件树菜单复制相对/绝对路径/文件名、页签菜单复制文件名/绝对路径，断言 5 次均走兜底、值正确、状态显示「已复制。」，finally 还原 mock；`standalone-ui-smoke.mjs` 36/36 PASS。
+- 真机复验（隔离 DSH Desktop：`AItmp/2026-12-23-copy-fallback` 临时 `DSH_HOME` + 临时 `--user-data-dir` + 独立 CDP 端口，`install.ps1 -Dev -ProfileName desktop` 链接本仓两 bundle，未触碰主实例与 `~/.dsh`）：10/10 PASS——确认容器为 `webview`（无 `webviewFallback`）、guest `writeText` 聚焦+用户激活仍 `NotAllowedError: Write permission denied`；文件树右键复制相对路径→`hello.txt`、绝对路径→`E:/work/.../workspace/hello.txt`、文件名→`hello.txt`；打开文件后页签右键复制文件名/绝对路径/相对路径/复制路径全部写入系统剪贴板（PowerShell `Get-Clipboard` 核对，每项先置哨兵值），状态提示「已复制。」；插桩记录 7 次 `writeText` 全部被拒、7 次 `execCommand("copy")` 全部返回 true；`diagErrors=[]`。证据 `tmp/evidence/copy-context-menu/result.json` 与 `03-desktop-window.png`（CDP 截图）。收尾已停隔离进程并恢复剪贴板原文，主 DSH 进程数不变。
+- 文档：`CHANGELOG.md` Unreleased 新节、`DESIGN-l2-standalone.md` 剪贴板验收段补充 webview 权限拒绝与回退口径、`MEMORY.md` 容器与远程 bullet、本笔记。并发提示：工作区有并行会话的搜索配置/SVN 解码/全局开关等未提交改动，本次仅改 `copiedText` 与其测试及上述文档，未回滚或覆盖其改动；未提交未发版。
+
+## 2026-12-23 会话文件右键「在工作区内打开」
+
+- 需求（用户先讨论后确认 5 点）：会话内带地址的文件字段（`@file`、Markdown 链接等共享 `file` 上下文菜单）右键菜单增加「在工作区内打开」；工作区=第四栏工作台页签，第四栏收起时自动展开，覆盖全部共享 `file` 目标，允许工作区外绝对路径（既有 `/res/open` token），支持 `line` 行号定位。
+- 调研：DSH 0.3.0-rc.4 `contextMenus` 公共扩展点 `ctx.contextMenus.register({ id, target: 'file', order, resolve(target) })`，target `{ sessionId, path, line?, paneId? }`；已有菜单 order 100（open-in-app：侧边栏/浮窗/文件夹/默认应用/复制路径）、200（file-actions 下载）、300（reference 添加到对话）；注册 order 90 放最上方，图标可选。聊天文件引用左键走 `ctx.sidebarRight.openResource`，与第四栏独立。
+- 实现（无 Host/daemon/fork 改动、无新路由）：
+  - `shell-client.js`：新增路径助手 `hostPathRelativeToWorkspace`/`joinWorkspaceRelativePath`；`resolveWorkbenchTarget` 校验当前绑定区域与目标会话工作区一致、工作区根目录拒绝、相对路径归一/越界拒绝、返回 `{workspaceId,path,relativePath,line}`；`requestOpenInWorkbench` 入 15 秒 TTL 待打开队列，`region.shown !== true` 时 `toggleRegion(ctx,true)` 自动展开，`flushPendingOpen` 在 `wsr:ui-ready`/`wsr:init`/iframe load 后发 `wsr:open-file {path,relativePath?,line?}`；`registerFileContextMenu` 动态 `ctx.inject(["contextMenus"])` 注册 `workspace-extsidebar.openInWorkspace`（target `file`、order 90）；`WorkspaceShell` 在 `!canShow` 让位时 `cancelPendingOpen` + `contextMenus.notify(menu.openInWorkspaceConceded)`；`rebind` 清跨工作区队列；zh/en 文案键；`__test` 导出新助手。`package.json` `dsh.client.inject` 增 `@deepseek-ai/dsh-client-ui-context-menu`（未改模块固定 inject 列表，保持旧环境容错）。
+  - `standalone/app.js`：`handleShellMessage` 校验并转发 `wsr:open-file` 的 `relativePath`/`line`；`safeWorkspaceRelativePath` 拒绝绝对/盘符/`..`/控制字符；`openShellFile` 相对路径走普通工作区页签并传行号，绝对路径走 `openPathAsTab`（既有 `/res/open` token 外部页签）；`openPathAsTab` 接受 `cursorLine`。
+  - `standalone/state.js`：`openFileInstance` 支持 `cursorLine`，`openExternalInstance(tabs,payload,{cursorLine})` 传递。
+  - 测试：`tests/phase3-smoke.mjs` 新增 VM 用例（路径矩阵/注册/目标解析/自动展开/全局键/外部绝对路径/根目录拒绝/队列消费）；`tests/phase4-smoke.mjs` 新增外部/普通实例 `cursorLine`；`tests/shell-ui-smoke.mjs` 新增 `wsr:open-file` 相对路径 + 第 118 行滚动断言。
+- 验证：`node --check`；`phase3` 15/15、`phase4` 6/6、`shell-ui` 10/10、`standalone-ui` 36/36、`check-static` 97/97；`run-all.ps1` 默认 9 步与 `-WithInstallTempProfile` 10 步全过（静态 97 / PII 12 项 0 命中 / host / daemon 19 / standalone-ui 36 / phase3 15 / shell-ui 10 / phase4 6 / 组合 6 / 隔离安装 20）；隔离 DSH Web 真机两轮共 18/18（`test-home` + verify profile + 独立端口 + headless Edge/CDP，任务目录 `AItmp/2026-12-23-session-file-menu/`，收尾恢复 `test-home` 会话/工作区/缓存并清理任务目录，主实例与 `~/.dsh` 未触碰）：
+  - 首轮 10/10（合成 v4 会话夹具 `@README.md`/`@src/app.ts`，`validateSessionLog`/relationships 通过）：初始第四栏收起（全局 `shown:false`，无 shell/iframe）→ 会话文件右键菜单出现「在工作区内打开」→ 点击自动展开第四栏并打开 README.md 普通工作区页签（`activeExternal=null`、预览 `# Fixture Workspace`）→ 第二个文件 `src/app.ts` 同一第四栏再开普通页签 → 薄壳/guest diag 无错误、CDP 无运行时异常。证据 `result.json` + `01-chat-file-chips.png`–`04-second-file-open.png`。
+  - 第二轮 8/8（合成助手消息 Markdown 链接 `[外部文件 第35行](E:/.../outside-lines.txt#L35)`，文件在任务 AItmp 目录即工作区外）：菜单出项 → 第四栏打开外部页签（`data-external="true"`、`↗` 标签）→ 预览渲染 `OUTSIDE LINE 35 MARKER`，`scrollTop=16` 且 `.wsr-codeRow[data-line="35"]` 在视口内（box 181–905 / row 785–803）→ guest/shell diag 无错误、无运行时异常。证据 `result-ext.json` + `05-chat-markdown-file-links.png`–`07-external-line-tab.png`。
+- 文档：`CHANGELOG.md`、`USAGE.md`、`DEVELOPMENT.md` §3.9、`DESIGN-l2-standalone.md`（wsr:open-file payload + 增量节）、`ACCEPTANCE.md` §3.19、`README.md`、本笔记、`NOTES.md`。并发提示：工作区仍有其他会话未提交改动（wallpaper/搜索/复制回退等），本次仅增量改动相关文件，未回滚或覆盖；未提交未发版。

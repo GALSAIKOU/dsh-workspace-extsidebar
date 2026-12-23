@@ -5,6 +5,47 @@
 
 ## [Unreleased] — 0.9.0
 
+### 会话文件右键新增「在工作区内打开」（2026-12-23）
+
+- **入口**：会话中带地址的文件引用（`@file`、Markdown 文件链接、文件预览/文件树等共享 `file` 上下文目标）右键菜单顶部新增「在工作区内打开」（`menu.openInWorkspace`），排在宿主侧边栏/浮窗/文件夹显示等条目之前；左键仍走 DSH 自带侧边栏，不改变原有行为。
+- **行为**：点击后经薄壳 `wsr:open-file` 桥在第四栏工作台打开文件；第四栏收起时自动展开（写入全局开关 `dsh.workspace-region.v1.global` 并调用 `layout.openWorkspacebar(true)`），第四栏已开时直接复用页签。目标文件属于当前绑定工作区时打开为普通工作区页签；工作区外绝对路径复用现有 `/workspace-region/res/open` token 机制打开为外部页签（`↗`），不新增路由。目标带行号时支持定位到该行（`line` 传入预览/编辑器 `cursorLine`）。
+- **边界与安全**：仅当目标会话所属工作区与当前第四栏绑定工作区一致时出项；拒绝工作区根目录本身与越界/非法相对路径；外部路径只能经既有 token 路由读取。窄窗第四栏已让位（`shown` 但 `!canShow`）时不静默失败，经宿主 `contextMenus.notify` 提示「第四栏因窗口过窄暂时让位；请拉宽窗口后重试」并清理待打开队列（15 秒 TTL，切工作区/关闭清理）。
+- **实现**：`shell-client.js` 动态 `ctx.inject(["contextMenus"])` 注册 `workspace-extsidebar.openInWorkspace`（target `file`、order `90`）并新增目标解析/相对路径守卫/待打开队列与 flush；`standalone/app.js` 扩展 `wsr:open-file` payload `{path, relativePath?, line?}` 并支持相对工作区页签按行定位；`standalone/state.js` 的 `openFileInstance` / `openExternalInstance` 增加 `cursorLine` 选项；`package.json` `dsh.client.inject` 增补 `@deepseek-ai/dsh-client-ui-context-menu`。
+- **验证**：`phase3-smoke` 15/15、`phase4-smoke` 6/6、`shell-ui-smoke` 10/10、`standalone-ui-smoke` 36/36、`check-static` 97/97；隔离 DSH Web 真机两轮共 18/18 PASS（`test-home` + verify profile + 独立端口 + headless Edge/CDP）：首轮 10/10 验证会话文件右键出项、第四栏收起自动展开、工作区内普通页签、第二个文件复用页签；第二轮 8/8 用合成助手消息 Markdown 链接验证工作区外绝对路径打开为外部页签（`↗` / `data-external=true`）并按 `#L35` 滚动定位到第 35 行，两轮均零 diag/运行时异常。证据 `tmp/evidence/session-open-in-workspace/{result.json,result-ext.json}` 与 `01-chat-file-chips.png`–`07-external-line-tab.png`。
+
+### 右键菜单复制路径 / 文件名在 Desktop webview 中失效修复（2026-12-23）
+
+- **问题**：在 DSH Desktop 的第四栏（`<webview>` 容器）里，文件树与文件页签右键菜单的「复制相对路径 / 复制绝对路径 / 复制文件名 / 复制路径」均无法写入剪贴板（状态提示复制失败或剪贴板内容不变）。
+- **根因**：DSH Desktop 的 `dshDesktop.browser` guest 会话拒绝全部权限（含 `clipboard-write`），`navigator.clipboard.writeText` 在聚焦且有用户激活时仍以 `NotAllowedError: Write permission denied` 拒绝；独立 UI 的 `copiedText` 只在 API 不存在时走 `execCommand`，对异步拒绝直接返回 `false`，没有兜底。
+- **修复**：`standalone/app.js` 将 `copiedText` 的旧式复制抽成 `legacyCopiedText`（临时只读 textarea 选中文本 + `document.execCommand("copy")`，用后移除并恢复焦点）；`navigator.clipboard.writeText` 被拒绝或不可用时均回退到该路径。文件树、页签、搜索结果、批量复制与文件页头部复制共用 `copiedText`，一并生效。
+- **验证**：`tests/standalone-ui-smoke.mjs` 新增「剪贴板 API 被拒绝 → `execCommand` 兜底」用例（文件树复制相对/绝对路径与文件名、页签复制文件名与绝对路径，36/36 PASS）；隔离 DSH Desktop 真机 10/10 PASS（webview 分区中 `writeText` 聚焦+用户激活仍被拒、7 个复制项全部经 `execCommand` 成功写入系统剪贴板且提示「已复制。」），证据 `tmp/evidence/copy-context-menu/result.json`。
+
+### SVN 中文路径显示修复（2026-12-23）
+
+- **问题**：查看 SVN 改动时，改动目录或文件名含中文会显示为乱码。
+- **根因**：Windows 上 `svn.exe` 的面向人文本输出（`status` 路径、`diff` 路径头、`info` / 错误信息）按系统 ANSI 代码页写出（简体中文为 CP936/GBK），`svnRun` 却一律按 UTF-8 解码；且 `svn diff` 的路径头是 ANSI 编码而文件正文保持 UTF-8，整块转码会互相破坏。
+- **修复**：`host/routes/git.js` 新增 `decodeSvnOutput` 并让 `svnRun` 的 stdout/stderr 统一走它：整块是合法 UTF-8 时原样解码；否则在 Windows 按行解码（合法 UTF-8 行保持 UTF-8，其余按系统 ANSI 代码页——注册表 `ACP` 优先、locale 兜底，覆盖 gb18030/big5/shift_jis/euc-kr/windows-125x 等），中文状态路径、`svn info` 根路径、diff 路径头与错误信息不再乱码，同时不破坏 diff 中的 UTF-8 文件内容。
+- **验证**：`host-smoke` 新增 GBK 状态路径与「ANSI 路径头 + UTF-8 正文」混合 diff 解码用例；门禁与真机复验见任务笔记。
+
+### 文件树目录右键「在此目录下搜索」（2026-12-23）
+
+- **目录右键菜单新增「在此目录下搜索」**：文件树目录行的右键菜单在「打开」后新增该项（英文 `Search in this folder`）。点击后会复用现有搜索配置机制：新增（或复用已有）一条「在 <目录> 下搜索」的搜索配置到 `prefs.searchPresets` 并立即切换应用——书签按钮高亮、配置菜单中该项带 ✓，状态提示「已切换搜索配置：在 <目录> 下搜索」，随后聚焦搜索框。
+- **搜索配置新增目录字段 `dir`**：搜索配置（`prefs.search` 与 `prefs.searchPresets` 条目）增加工作区相对目录 `dir`（默认空=整个工作区，`State.normalizeSearchScope` 归一化并拒绝 `..`/绝对/盘符）；右键生成的配置继承当前搜索选项并设置该目录，按目录复用不重复创建。切换配置（含「恢复默认搜索配置」）即切换/清空目录范围，清除搜索词不改变当前配置。名称搜索、内容搜索与工作区替换都按当前配置的 `dir` 限定目录；替换确认文案注明目录范围。
+- **Host 端目录范围校验**：`host/workspace.js` 新增 `resolveSearchDir`（拒绝越界 403、目录缺失 404、非目录 400），`res/content` / `res/names` / `fs/replace` 接受 `dir`；内容/替换把相对目录作为 ripgrep 路径参数（结果仍为工作区相对路径），名称搜索把 `rg --files` 与 BFS 遍历限定在该子树（保留空目录、不返回范围目录自身与祖先、路径查询兼容范围相对与工作区相对写法）。
+- **验证**：`host-smoke` 新增 9 项范围用例；`daemon-smoke` 复用路由增范围断言（19/19）；`standalone-ui-smoke` 新增目录右键搜索配置用例（创建、当前配置 ✓/书签高亮、切换默认配置重跑、复用配置、内容范围、恢复默认配置；35/35）；`phase4-smoke` 增 `dir` 归一化/比较断言；`run-all.ps1` 9 步全过；隔离 DSH Web 真机验证见任务笔记，证据 `tmp/evidence/search-in-dir-real/`。
+
+### 第四栏开关全局化（2026-12-23）
+
+- **开关改为全局持久化**：侧边栏显隐 `shown` 从工作区级键 `dsh.workspace-region.v1.<workspaceId>` 迁到全局键 `dsh.workspace-region.v1.global`（`{shown}`）；切换工作区不再自动收起，宽度仍按工作区记忆。旧数据首启时以当前工作区旧 `shown` 一次性播种，之后全局值优先；新写入的工作区键不再带旧 `shown` 字段，仅保留 `width` 与 `tabs`（standalone 同步回写的 `tabs` 不丢）。
+- **切换不再重建 iframe**：`rebind` 在工作区切换时，若全局 `shown` 未变则不再调用 `openWorkspacebar/closeWorkspacebar`，`WorkspaceShell` 保持挂载，仅通过 `wsr:context` 更新工作区，guest 内 `Workbench` 按 `workspace.id` 重挂并按需加载新工作区树/git/watch；`WorkspaceShell` 宽度 effect 只回写 `width`。Desktop webview 容器仍按既有租约设计在切换工作区时重建 guest（本次未改）。
+- **验证**：`phase3-smoke` 14/14（新增 VM 回归：旧每工作区 `shown` 播种全局、切到 legacy `shown:false` 工作区不收起、全局 off 覆盖 legacy、切换不触发 close、宽度按工作区下发、全局 on/off 持久化；薄壳体积上限 100→112KB，当前 102.8KB 仍远低于旧版 790KB）；`run-all.ps1` 9 步全过（静态 97 / PII 12 项 0 命中 / host / daemon 19 / standalone-ui 35 / phase3 14 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机 4/4 PASS（`test-home` verify profile + 两工作区/两会话 + headless Edge/CDP：Alpha 打开后全局写入 `{"shown":true}` 且 OOPIF 挂载 → 切 Beta 后 iframe targetId 未变、栏宽 531 保持、guest 树切到 `beta.txt` → 全局关闭后切回 Alpha 保持收起且无 `data-wsr-shell` → 再打开重建 OOPIF 并恢复 Alpha 树；两工作区键各自保存 `width:531` 且无旧 `shown` 字段，guest diag 零错误/无 CDP 异常），证据 `tmp/evidence/global-toggle/{01-alpha-sidebar-open.png,02-beta-sidebar-stays-open.png,03-alpha-reopened.png,real-result.json}`。
+
+### 内容搜索流式隔离与中断（2026-12-23）
+
+- **超大目录内容搜索期间不再卡住整个工作区**：流式命中增量只更新文件树面板的局部状态（内容区/编辑器元素引用稳定，不再每 120ms 触发 Workbench 全量重渲染）；结果列表改为有界渲染（自动渐进挂载上限 600 行，超出显示「再显示 N 行」；全量结果仍保留在内存），`selectablePaths` 由逐行 `indexOf` 的 O(N²) 改为按文件去重的线性扫描，超大结果时把流式快照间隔从 120ms 放宽到 300ms；`readNdjson` 每约 12ms 让出主线程并检查 abort，使 UI 在结果洪峰中仍可点击、编辑和随即停止。
+- **新增「停止搜索」（与「清除搜索」分离）**：运行中摘要行显示方形图标「停止搜索」按钮；点击后立即中止请求（daemon 随即结束 ripgrep 子进程），保留当前查询词与已找到的全部结果，摘要显示「已停止 · N 处/个匹配」，不再继续增长；「清除搜索」仍清空查询词与结果。`search.stopped` 随搜索状态持久化；完成/停止时持久化的结果有大小预算（2000 命中 / 500 文件 / 900k 字符），超限时裁剪为仅保留查询词与模式的 idle 快照并在重载后自动重跑，避免大结果同步序列化卡顿与 localStorage 配额溢出。
+- **验证**：`standalone-ui-smoke` 34/34（新增 200k 行内容搜索夹具：停止按钮/主线程间隔上限/保留部分结果与查询/停止后 600ms 不再增长/持久化裁剪/清除；结果渐进批次与持久化重放回归保持通过）；`daemon-smoke` 19/19（新增内容搜索客户端 abort 关闭流、daemon 健康且后续搜索正常）；`phase4-smoke` 6/6（新增 `stopped` 归一化、大结果裁剪与中等结果完整持久化断言）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机 5/5（432k 命中、OOPIF 真实第四栏：流式期间事件循环最大间隔 74ms、编辑器输入分发 1.1ms 且内容保留、停止点击 138ms 进入已停止并保留 151445 处命中且 800ms 保持不变、清除恢复文件树、零运行时异常），证据 `tmp/evidence/search-control/`。
+
 ### 壁纸设置开关与 resize 开销优化（2026-12-23）
 
 - **第四栏设置页新增「壁纸」组**：透出开关（同时控制主界面与第四栏，经 `wsr:wallpaper` 桥转发到 dsh-wallpaper bundle）与暗纱浓度滑条（0–100%）；未装 dsh-wallpaper（纯皮肤插件 CSS 路线）时显示安装提示。shell 的 `wallpaper` context 补 `bridge/enabled/veil` 字段——**关态也上报桥状态**，开关关掉后仍可再开（此前关态早退会丢字段导致开关行消失）。独立直开（无 shell）不显示该组。

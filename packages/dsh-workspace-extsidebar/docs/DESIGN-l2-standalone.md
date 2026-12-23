@@ -143,7 +143,10 @@
 - [x] 主题/文案/快捷键/焦点：跨源 iframe 不继承父文档与 CSS 变量；实测 iframe→parent 的
   `postMessage` 可跨 `dsh-app://app` 与 loopback 送达，父→子用 iframe `contentWindow.postMessage`；
   上下文（主题/语言/列宽/显隐/工作区）走显式 bridge。剪贴板、快捷键与焦点在 Phase 3 嵌入实现时
-  逐项真机验收（当前已确认无容器层面阻断）。
+  逐项真机验收。Desktop webview guest 会话拒绝全部权限（`setPermissionCheckHandler(() => false)`），
+  `navigator.clipboard.writeText` 即使聚焦且有用户激活也会报 `NotAllowedError: Write permission denied`；
+  独立 UI 复制统一走 `copiedText`，异步 API 被拒/不可用时回退临时只读 textarea +
+  `document.execCommand("copy")`（iframe / 顶层直开 / 远程代理仍优先异步 API）。
 
 ### Phase 1：独立 daemon 进程（已完成）
 
@@ -236,7 +239,7 @@
   跨 site；Desktop 在检测到 `window.dshDesktop.browser` 租约 API 时自动启用可选 `<webview>`（Phase 5
   落地）并保留自动回退 iframe。远程 Web 在 Phase 5 通过同源代理 + 独立窗口降级解决。
 - [x] 上下文桥：postMessage 协议 `wsr:ui-ready`（UI→壳，匿名就绪）→ `wsr:init`（壳→UI，token + context）
-  → `wsr:context`（工作区/标题/路径/会话/主题/语言/宽度/显隐更新）与 `wsr:open-file`（壳→UI 打开文件）
+  → `wsr:context`（工作区/标题/路径/会话/主题/语言/宽度/显隐更新）与 `wsr:open-file`（壳→UI 打开文件，`{path, relativePath?, line?}`）
   / `wsr:open-session`（UI→壳，仅允许当前工作区会话）；壳侧校验 `event.source === iframe.contentWindow`
   与 daemon origin，UI 校验 `event.source === window.parent` 并固定父 origin。token 只经
   postMessage 交付，iframe URL/`location` 不含 token；直接打开独立页仍保留 fragment token 兼容。
@@ -247,8 +250,9 @@
   stdin 关闭触发 daemon 退出（实测回收子进程）。
 - [x] 移除/禁用 DSH 页面重 UI 入口：`package.json exports["./client"]` 指向 `shell-client.js`，
   默认 DSH 页面只加载小壳，不再加载旧 790 KB `client.js` 与重型 chunk；壳保留底部开关行、设置开关
-  （状态含 conceded/no-workspace）、`sidebar.workspace.toggle` 快捷键与既有
-  `dsh.workspace-region.v1.<id>` 的 `shown/width` 持久化（保留旧 `tabs` 字段不覆盖），并保证当前会话
+  （状态含 conceded/no-workspace）、`sidebar.workspace.toggle` 快捷键与
+  `dsh.workspace-region.v1.<id>` 的 `width` 持久化 + `dsh.workspace-region.v1.global` 的全局 `shown`
+  （旧每工作区 `shown` 仅作一次性迁移；保留旧 `tabs` 字段不覆盖），并保证当前会话
   无工作区时显示旧版语义的无工作区提示；旧 `client.js`/`verify/render-smoke.mjs` 已在 Phase 5 删除。
 - [x] 验证：`tests/phase3-smoke.mjs`（现 12 项：入口/注册表转换/围栏与方法/bootstrap 起独立进程/
   工作区变化重启/restart+shutdown/销毁清理/token 不进 argv 与 `--rg` 转发/CLI `--rg` 搜索与缺失拒绝/
@@ -276,7 +280,7 @@
   `State.importLegacy` 仅在独立 origin 对应键不存在时导入（幂等、不覆盖用户后续修改），映射旧
   `active`/`tabs` 形状（文件/终端实例、tree.expanded）与核心偏好；独立 UI 再经
   `wsr:persist-workspace`（校验当前工作区、tabs 实例数组上限）与 `wsr:persist-prefs`（字段白名单合并）
-  同步回 DSH-origin 键域，薄壳 `shown/width` 合并写入不丢 `tabs`。daemon 重启更换 origin 端口后
+  同步回 DSH-origin 键域，薄壳 `width` 合并写入不丢 `tabs`（全局 `shown` 存独立键）。daemon 重启更换 origin 端口后
   新 origin 重新导入即可恢复页签/偏好（隔离 DSH 真机验证）。路由前缀、键名、快捷键契约未改。
 - [x] 清理旧 DSH host 业务路由与包分发：`index.js` 只注册 `/workspace-region/daemon` 生命周期薄路由
   （围栏/方法/404 保留），旧 `/workspace-region/{bundle,fs,git,vcs,raw,res,clientlog}` 不再挂到 DSH Host；
@@ -364,6 +368,13 @@
 - [x] 自动保存头栏：编辑态 `prefs.autoSave !== false` 时不渲染 `#saveFile`（手动保存设置关闭后才显示）；保存状态前缀进入 `#fileMeta`（`正在保存…` / `已保存` + 行数·大小，编辑态行数跟随草稿），移除动作区临时 `wsr-viewerNote`；`.wsr-viewerHead` / `.wsr-viewerActions` 固定 `flex-wrap: nowrap`，`#fileMeta` `flex:1 1 40px` 防止文本变化引起布局跳动，≤420px 收紧头栏 gap/padding/按钮 padding 并限制标题宽度 32%，300px 栏宽保存中头栏高度保持 34px 单行。
 - [x] 查看/编辑排版对齐：`.wsr-codeNo` 与 `.wsr-editorGutter` 统一 `width: calc(var(--wsr-line-digits, 2) * 1ch + 19px)`、12px 字号、18px 行高、`padding: 0 8px 0 10px`、`1px` 右边框、同一等宽字体；`.wsr-codeRow` 改 `grid-template-columns: calc(... + 19px) minmax(0,1fr)`（no-wrap 时 flex `max-content`），`.wsr-codeText` 统一 `padding:0 12px; line-height:18px; white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal`；`.wsr-code` 统一 `line-height:18px; tab-size:4; padding:8px 0 12px`；`.wsr-editorArea` 统一 `padding:8px 12px 12px`，`.wsr-editorMirror` 补 `tab-size:4`；预览虚拟滚动常量移除（保留 JSONL 虚拟窗口）。
 - [x] 验证：`standalone-ui-smoke` 31/31 PASS（新增「viewer header…」：300px 栏宽下拉慢 `/fs/save` 测保存中/后头栏高度/几何/无保存按钮/状态前缀，手动保存模式显示 Save；新增「viewer parity…」：1600 行 `large-wrap-lines.txt` 预览折行+分块 Go-to-line、预览/编辑行号槽宽/文字起点/首行顶部/字体/行高/边框/padding 全等、换行开关双边生效）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 31 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机 4/4 PASS（真实第四栏 OOPIF：分块折行预览、Go-to-line 1400、编辑/预览几何一致且无 Save、自动保存头栏单行状态；零 diag 错误），证据 `tmp/evidence/viewer-parity/` 与 `tmp/evidence/l2-phase2/standalone-ui-smoke-{viewer-header-narrow,preview-wrap,editor-parity}.png`。
+
+### 增量：会话文件右键「在工作区内打开」（2026-12-23，已完成）
+
+- [x] 入口：薄壳动态 `ctx.inject(["contextMenus"])` 注册 `workspace-extsidebar.openInWorkspace`（target `file`、order `90`），复用宿主共享文件上下文菜单（会话 `@file`/Markdown 链接、文件预览/文件树等）；`package.json` `dsh.client.inject` 增补 `@deepseek-ai/dsh-client-ui-context-menu`。
+- [x] 目标解析与安全：仅当当前第四栏绑定工作区与目标 `sessionId` 所属工作区一致时出项；`path` 支持工作区内相对路径（转工作区相对 key）与绝对路径（工作区内为普通页签、工作区外走既有 `/workspace-region/res/open` token 外部页签）；拒绝工作区根目录本身、`..` 逃逸/盘符/控制字符等非法相对路径；不新增 Host/daemon/fork 路由。
+- [x] 打开链路：`shell-client.js` 维护 15 秒 TTL 待打开队列（切工作区/关闭清理），第四栏收起时写全局 `dsh.workspace-region.v1.global` + `layout.openWorkspacebar(true)` 自动展开，在 `wsr:ui-ready`/`wsr:init`/iframe load 或 webview ready 后 flush `wsr:open-file {path, relativePath?, line?}`；`standalone/app.js` 校验 payload 后按 `relativePath` 打开普通工作区页签（`line` 定位）或按绝对路径打开外部页签；`standalone/state.js` `openFileInstance`/`openExternalInstance` 支持 `cursorLine`。窄窗让位（`shown && !canShow`）时经 `contextMenus.notify` 提示并清队列，不静默失败。
+- [x] 验证：`phase3-smoke` 15/15（菜单贡献/目标解析/待打开队列/toggle 展开）、`phase4-smoke` 6/6（`cursorLine`）、`shell-ui-smoke` 10/10（相对路径 + 行号滚动）、隔离 DSH Web 真机两轮 18/18（首轮 10/10 菜单/自动展开/工作区页签；第二轮 8/8 Markdown 外部绝对路径 + `#L35` 外部页签滚动定位；证据 `tmp/evidence/session-open-in-workspace/{result.json,result-ext.json}`）。
 
 ## 4. 验证门禁
 

@@ -40,6 +40,9 @@ Standalone UI（standalone/：vendor React 18、自有 CSS/词典/状态/视图�
   虚拟化大文件预览、图片、Markdown（TOC/Mermaid/文档内查找）、HTML 沙箱、JSONL、文件内查找/行跳转/
   替换、改动与 Git 历史/图、设置、终端页（xterm 在独立 UI，经薄壳可选桥接 DSH `webTerminals`；
   独立直开模式明确不支持；关闭页签确认后终止宿主进程）。任务页数据源当前无可用接口，保持诚实占位。
+- 会话文件右键「在工作区内打开」：会话 `@file`/Markdown 链接等共享 `file` 上下文目标提供该菜单项；
+  第四栏收起时自动展开，工作区内文件开普通工作区页签、工作区外绝对路径经既有 token 路由开外部页签，
+  支持 `line` 行号定位；仅绑定工作区匹配时出项，窄窗让位时经宿主菜单提示。
 
 ## 与现有右侧会话侧边栏的关系
 
@@ -62,8 +65,9 @@ fork 缺席时本插件**零渲染**：底部开关行不出现、设置页显�
 
 ## 持久化
 
-- DSH 页面 `localStorage["dsh.workspace-region.v1.<workspaceId>"]` 保存 `shown` / `width`，并保留 `tabs`
-  字段（薄壳开关/宽度写入只合并字段不覆盖）；偏好 `dsh.workspace-region.v1.prefs.v2` 与诊断
+- DSH 页面 `localStorage["dsh.workspace-region.v1.global"]` 保存全局开关 `shown`（切换工作区不收起）；
+  `localStorage["dsh.workspace-region.v1.<workspaceId>"]` 保存 `width` 并保留 `tabs`
+  字段（薄壳宽度写入只合并字段不覆盖；旧每工作区 `shown` 仅作一次性迁移）；偏好 `dsh.workspace-region.v1.prefs.v2` 与诊断
   `dsh.workspace-region.diag.v1` 键域不变。
 - 独立 UI 在 daemon origin 的 localStorage 使用同一键域保存页签与偏好；薄壳通过 `wsr:init`/`wsr:context`
   的 `legacy` 字段把旧 DSH-origin 偏好/页签一次性、幂等地导入独立 origin，UI 变更经

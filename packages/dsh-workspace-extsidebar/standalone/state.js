@@ -19,6 +19,7 @@
 
   var DEFAULT_SEARCH_PREFS = {
     mode: "name",
+    dir: "",
     include: "",
     exclude: "",
     caseSensitive: false,
@@ -182,6 +183,7 @@
     var value = raw !== null && typeof raw === "object" ? raw : {};
     return {
       mode: value.mode === "content" ? "content" : "name",
+      dir: normalizeSearchScope(value.dir),
       include: textOf(value.include),
       exclude: textOf(value.exclude),
       caseSensitive: value.caseSensitive === true,
@@ -243,6 +245,25 @@
       matchCase: false,
       useRegex: false,
     };
+  }
+
+  /**
+   * Normalize a workspace-relative search scope directory. Empty means the
+   * whole workspace; forward slashes only, no leading/trailing slash, no `..`
+   * segments, no drive letters or leading slash (the host re-validates too).
+   */
+  function normalizeSearchScope(raw) {
+    if (typeof raw !== "string") return "";
+    var value = raw.trim().replace(/\\/g, "/");
+    while (value.indexOf("./") === 0) value = value.slice(2);
+    value = value.replace(/\/+$/, "");
+    if (value === "" || value === ".") return "";
+    var parts = value.split("/");
+    for (var index = 0; index < parts.length; index += 1) {
+      var part = parts[index];
+      if (part === "" || part === "." || part === ".." || part.indexOf(":") !== -1) return "";
+    }
+    return parts.join("/");
   }
 
   function normalizeSearchState(raw) {
@@ -1098,13 +1119,18 @@
     return activateInstance(updated, key);
   }
 
-  function openExternalInstance(tabs, payload) {
+  function openExternalInstance(tabs, payload, options) {
     if (!payload || typeof payload.absolutePath !== "string" || payload.absolutePath === "") return tabs;
+    var opts = options || {};
+    var cursorLine = typeof opts.cursorLine === "number" && isFinite(opts.cursorLine) && opts.cursorLine > 0
+      ? Math.floor(opts.cursorLine)
+      : 1;
     return openFileInstance(tabs, payload.absolutePath, {
       key: fileInstanceKey(payload.absolutePath),
       external: true,
       token: typeof payload.token === "string" ? payload.token : undefined,
       name: typeof payload.name === "string" && payload.name !== "" ? payload.name : baseName(payload.absolutePath),
+      cursorLine: cursorLine,
     });
   }
 
@@ -1308,6 +1334,7 @@
     normalizeSearchPrefs: normalizeSearchPrefs,
     normalizeSearchPresets: normalizeSearchPresets,
     emptySearchState: emptySearchState,
+    normalizeSearchScope: normalizeSearchScope,
     normalizeSearchState: normalizeSearchState,
     persistableSearchState: persistableSearchState,
     sameSearchPrefs: sameSearchPrefs,

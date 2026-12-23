@@ -16,7 +16,8 @@
 - **DSH 薄壳**（`./client` 导出 `shell-client.js`）：只占用 `workspacebar` 座位渲染工作台容器（跨源
   iframe OOPIF；Desktop 检测到 `dshDesktop.browser` 租约 API 时可选 `<webview>`，失败/崩溃/超时
   自动回退 iframe）；提供底部开关行、设置开关、`sidebar.workspace.toggle` 快捷键与终端/持久化桥；
-  按既有 `dsh.workspace-region.v1.<workspaceId>` 键域持久化 `shown` / `width` 与 `tabs`（合并写入不丢字段）。
+  按既有 `dsh.workspace-region.v1.<workspaceId>` 键域持久化 `width` 与 `tabs`（合并写入不丢字段），
+  开关 `shown` 存全局键 `dsh.workspace-region.v1.global`（切换工作区不收起；旧每工作区 `shown` 仅作迁移）。
   默认不再在 DSH 页面加载旧版完整工作台 UI 与重型 chunk；旧 `client.js` 已从仓库删除。
 - **Workbench Daemon**（`daemon/` + `host/daemon-manager.js` + `host/routes/daemon-shell.js`）：
   由 DSH Host 按需拉起的独立 Node 进程（loopback HTTP + 每次启动随机 token，token 经 stdin 传入，
@@ -67,5 +68,5 @@
 ## 依赖与持久化
 
 需要四栏布局 fork **`dsh-client-ui-layout-4col`**；fork 缺席时插件零渲染（底部开关不出现，
-设置页提示需要 fork）。持久化键域：`dsh.workspace-region.v1.<workspaceId>`（页签/宽度/显示）、
-`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`，不读写会话侧边栏键域。
+设置页提示需要 fork）。持久化键域：`dsh.workspace-region.v1.<workspaceId>`（页签/宽度；旧 `shown` 仅迁移）、
+`dsh.workspace-region.v1.global`（全局开关 `shown`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`，不读写会话侧边栏键域。
