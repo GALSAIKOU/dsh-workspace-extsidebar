@@ -5,6 +5,14 @@
 
 ## [Unreleased] — 0.9.0
 
+### 新增 dsh-wallpaper 壁纸透出 bundle（2026-12-23）
+
+- **第三个 bundle** `packages/dsh-wallpaper`（独立小插件，与主插件/fork 完全解耦）：把加在 `body` 层的壁纸从主题不透明表面下透出来。实测遮挡层共三个——应用框架层、左侧栏列（含内根）、聊天主面板根——全部引用主题 token 上色，故只需两行声明式 CSS（`--dsw-alias-bg-base` / `--dsw-specific-sidebar-fill` 置 transparent + `!important` 压过主题内联副本）即可一次透出；弹窗/输入卡/菜单等内容表面用独立 token，保持原色。
+- **可选配置**（Console API `__dshWallpaper.set/get/refresh`，持久化在 `dsh.wallpaper.v1`）：`image`（URL/data: 壁纸图，`file://` 在桌面端可能被跨源拦截）、`veil`（0–1 暗纱浓度，`z-index:-1` 静态固定层只压暗壁纸不压暗文字）、`enabled`（一键恢复官方外观）。深/浅主题切换自动跟随兜底底色。
+- **性能立场**：纯 CSS 声明、零脚本零监听器、刻意不用 `backdrop-filter`（滚动逐帧模糊是卡顿大户）；不透明改透明只减 overdraw，body 自身不滚动故画布壁纸只画一次。
+- **兼容性**：只依赖主题 token 公共面，不碰构建哈希类名；裸布局与四栏 fork 布局均验证。`tools/install.ps1` 暂不覆盖此 bundle（手动安装步骤见其 README）。
+- **验证**：`check-static` 扩展纳入第三 bundle（97 项）、`check-pii` 0 命中、`run-all.ps1` 9 步全过；隔离 DSH Web（临时 verify home + junction）真机 CDP 断言 10/10——bundle 挂载（style 元素 + Console API）、token 透明、壁纸图采样点 4/5 可见（唯一遮挡为欢迎弹窗，符合预期）、暗纱 0.45 生效、`enabled:false` 完整恢复官方外观、刷新后配置持久化重放、零 console 异常，`--dump-config` 确认 `# == dsh-wallpaper` 挂载；证据 `tmp/evidence/wallpaper-bundle/`（3 截图 + verify-result.json）。
+
 ### 分屏拖拽三区落点与三屏插入（2026-12-22）
 
 - **拖拽落点三区化**：页签拖入内容区时按目标区域横向宽度分区——左/右边缘各 30% 为拆分区，中间 40% 为替换/切换区。悬停时边缘显示竖直插入线（`.wsr-dropLine`，目标 `data-drop="left|right"`），中间显示整区虚线高亮（`data-drop="true"`），拖拽经过时实时切换。

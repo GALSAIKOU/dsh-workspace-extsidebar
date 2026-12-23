@@ -2751,3 +2751,11 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   `sample.mjs`）、`diag.errors=[]`、零浏览器异常；证据 `tmp/evidence/live-update/{live-update-4col.png,live-update-report.json}`。
 - 收尾：隔离实例端口 52040 已释放、主 DSH 未动、临时探针/门禁副本已清理、git status 干净（证据在 gitignore 的
   `tmp/evidence/`），未提交未发版。
+
+## 2026-12-23 壁纸透出 bundle（dsh-wallpaper）
+
+- 起因：用户在另一台（agent 不可达的）设备把壁纸加在 DSH body 层，被主题不透明表面挡住；期望透出且不卡 DSH。远程机 SSH 侦察与本地 `~/.dsh` 检索确认壁纸不在已登记设备上，改为本机同版本（0.3.0-rc.4）实测层结构后设计通用方案。
+- 实测（headless Edge/CDP，`AItmp/2026-12-23-dsh-wallpaper/`）：遮挡层=应用框架层 `mP3x-q_frame`（裸）/`dsh4col-frame`（fork）+ 左侧栏列与内根 + 聊天主面板根 `an3WzG_root` + 底部行，全部引用 `--dsw-alias-bg-base`（#151517）/`--dsw-specific-sidebar-fill`（#1b1b1c）；弹窗/输入卡（rgb(44,44,46)）等独立色不受影响；基础 UI backdrop-filter 数量=0（不加为性能立场）。裸布局与 fork 布局均验证两行 token 透明化即透出。
+- 落地：`packages/dsh-wallpaper` 独立第三 bundle（package/index/client/cordis.patch/locale zh+en/README）；client.js 经 `__ModuleLoader__.load` 装 cordis 插件，注入 `<style id="dsh-wallpaper-style">`（token 透明 + 主题跟随兜底底色 + 可选壁纸图）与 `#dsh-wallpaper-veil`（z-index:-1 静态暗纱层，只压暗壁纸）；配置存 `dsh.wallpaper.v1`，Console API `__dshWallpaper.{set,get,refresh}`；MutationObserver 跟随主题翻转；卸载 `ctx.effect` 全量清理。
+- 验证：`check-static` 纳入第三 bundle（97 项 0 失败）、`check-pii` 0 命中、`run-all.ps1` 9 步全过（daemon 18 / standalone-ui 33 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 verify home（AItmp junction 装 bundle）真机 CDP 10/10——挂载、token 透明、壁纸图采样点 4/5 可见（唯一遮挡=欢迎弹窗，符合预期）、暗纱 0.45 生效、enabled:false 完整恢复、刷新持久化重放、零 console 异常；`--dump-config` 见 `# == dsh-wallpaper`。证据 `tmp/evidence/wallpaper-bundle/`（3 截图 + verify-result.json）。
+- 文档：AGENTS（引言/目录地图/路由表/2.5/2.6）、README、MEMORY、CHANGELOG Unreleased、本笔记。遗留：`tools/install.ps1`/离线打包未覆盖该 bundle（有意，试用后再定）；目标设备装机由用户按 README 手动执行。

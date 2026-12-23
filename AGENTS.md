@@ -4,9 +4,9 @@
 本文件只写**规则、路由与门禁**；宿主版本、本机路径等易漂移事实以 `MEMORY.md` 为准。
 
 > 一句话：维护 DSH（DeepSeek Harness）Web 客户端的「工作区扩展侧边栏」——在会话右侧新增
-> **绑定工作区**的第四栏（文件 / 改动 / Git / 任务 / 终端）。仓内两个 bundle：主插件
-> `packages/dsh-workspace-extsidebar` + 四栏布局 fork `forks/dsh-client-ui-layout-4col`。
-> 无构建、无 npm 依赖，源码即产物。
+> **绑定工作区**的第四栏（文件 / 改动 / Git / 任务 / 终端）。仓内三个 bundle：主插件
+> `packages/dsh-workspace-extsidebar` + 四栏布局 fork `forks/dsh-client-ui-layout-4col`
+> + 可选「壁纸透出」小插件 `packages/dsh-wallpaper`。无构建、无 npm 依赖，源码即产物。
 
 ## 0. 启动时必做
 
@@ -32,6 +32,7 @@
 | `插件根/docs/*.md` | L2 设计 / DEVELOPMENT / DETAIL / USAGE / ROADMAP / 文件页交互设计 | 改行为前先读对应章节；L2 正本 `插件根/docs/DESIGN-l2-standalone.md`；历史设计稿 `插件根/DESIGN.md` |
 | `forks/dsh-client-ui-layout-4col/lib/client.js` | 四栏布局：第四轨道 + `workspacebar` 座位 + 第三个拖柄 | 与上游差异保持**只增不改**；宿主升级需重基线 |
 | `forks/dsh-client-ui-layout-4col/lib/index.js` | fork 的 Host 半（空 `apply`） | 与上游一致，通常不动 |
+| `packages/dsh-wallpaper/` | 独立「壁纸透出」小插件：`client.js` 纯 CSS 注入（两个主题 token 透明化 + 可选壁纸图/暗纱，`dsh.wallpaper.v1` 持久化，Console API `__dshWallpaper`） | 与主插件/fork 无耦合，不碰 `/workspace-region/*`；`tools/install.ps1` 暂不覆盖，手动安装见其 README |
 | `vendor/ripgrep/@vscode/` | 内容搜索 ripgrep 兜底（win32-x64） | 第三方二进制，不修改、不擅自升级 |
 | `tools/install.ps1` | 安装 / 卸载：仓库形态 + 离线包形态；copy / `-Dev` junction | 改行为先看 `tests/install-temp-profile.ps1` 的断言 |
 | `tools/build-offline.ps1` | 生成离线包 + SHA256 回验 + `-Zip` | bundle 内容按 `package.json` 的 `files` 白名单复制；产物在 `dist/`，不入库 |
@@ -100,7 +101,7 @@
 - JSON 请求正文上限 8 MB。
 - 不引入网络访问、遥测、外部 CDN；离线包必须自足。
 - 不在仓库写个人路径 / 邮箱 / 机器名 / 凭证；提交前跑 `.\tests\check-pii.ps1`。
-- 不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记；本仓只负责两个 bundle 的增删。
+- 不手工改 `%USERPROFILE%\.dsh\profiles\*` 的其它插件登记；本仓只负责三个 bundle 的增删。
 - 安装 / 卸载前先完全退出 DSH；`-Force` 仅限明确知情时使用。
 - **DSH 插件测试一律走仓内测试环境 `<repo>\test-home\`**（`DSH_HOME` 指向它、profile
   用 `verify`）：组合校验、隔离 Web 实例、CDP 真机复验都在这里跑。C 盘真实数据环境
@@ -110,7 +111,7 @@
 
 ### 2.6 工程约束
 
-- 两个 bundle **无 npm 运行时依赖**，不做构建、不加 TS / 打包器；新增依赖必须先问。
+- 三个 bundle **无 npm 运行时依赖**，不做构建、不加 TS / 打包器；新增依赖必须先问。
 - `shell-client.js`、fork 的 `lib/client.js` 是浏览器 classic script；`standalone/*` 为浏览器脚本；
   `index.js` / `daemon/*` / `host/*` 是 Node ESM。保持文件既有风格，不做全文件格式化。
 - 所有 `.ps1` 必须 UTF-8 BOM（Windows PowerShell 5.1 按 ANSI 解码会报假语法错误；
@@ -137,6 +138,7 @@
 | Host 生命周期/代理/安全围栏 | `index.js` + `host/daemon-manager.js` + `host/daemon-proxy.js` + `host/routes/daemon-shell.js` | `phase3-smoke.mjs` + `run-all.ps1`；真机验证远程代理/重启/退出清理 |
 | 四栏布局 / 座位 / 拖拽 | `forks/dsh-client-ui-layout-4col/lib/client.js` | `.\tests\run-all.ps1 -WithInstallTempProfile` + 真机 R1–R3；页面重启 |
 | 文案 / 本地化 | `standalone/i18n.js`（zh/en）与 `shell-client.js` 词典（必要时 `locale/*.json` meta） | `.\tests\check-static.ps1` + `standalone-ui-smoke.mjs` |
+| 壁纸透出 bundle | `packages/dsh-wallpaper/{client.js,index.js,package.json}` | `node --check` + `check-static.ps1`；行为改动在隔离实例 junction 装载后 CDP 断言 + 截图 |
 | 安装 / 打包 | `tools/*.ps1` | `.\tests\run-all.ps1 -WithInstallTempProfile` + `.\tools\build-offline.ps1 -Zip` + SHA256 回验 |
 | 文档 / 记忆 | `*.md`、`notes/` | `.\tests\check-pii.ps1`；结构调整后同步 `README.md` 与本文件 |
 | 发版 | 版本 + `CHANGELOG.md` + tag + 离线包；流程见 `docs/RELEASE.md` | 全部门禁 + 真机三层（`tests/ACCEPTANCE.md`）+ 产物 SHA256 回验 |

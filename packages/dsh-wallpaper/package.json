@@ -1,0 +1,36 @@
+{
+  "name": "dsh-wallpaper",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Reveals a body-layer wallpaper behind the DSH theme by making the opaque base/sidebar surface tokens transparent, with optional wallpaper image and dim veil; pure CSS injection, zero runtime dependencies.",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ],
+      "immediately": true,
+      "platform": "web"
+    }
+  },
+  "license": "MIT",
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/zh.json",
+    "locale/en.json",
+    "README.md"
+  ]
+}

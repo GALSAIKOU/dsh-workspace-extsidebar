@@ -6,6 +6,7 @@ Git / 任务 / 终端工作台与只读查看器。
 
 - 主插件：`packages/dsh-workspace-extsidebar`（显示名「工作区扩展侧边栏」）
 - 必需依赖：`forks/dsh-client-ui-layout-4col`（四栏布局 fork，替换宿主 `@deepseek-ai/dsh-client-ui-layout`）
+- 独立小插件：`packages/dsh-wallpaper`（可选「壁纸透出」，与上面两者无耦合，安装见其 README）
 - 已验证宿主：DSH Desktop `0.3.0-rc.4`（win32-x64）
 
 > 本仓自离线安装包 `dsh-workspace-sidebar-region-complete-offline` 建仓，
@@ -17,6 +18,7 @@ Git / 任务 / 终端工作台与只读查看器。
 ```text
 ├── CHANGELOG.md                         # 版本变更摘要（发版时更新）
 ├── packages/dsh-workspace-extsidebar/   # 主插件（shell-client.js / standalone/ / daemon/ / host/ / index.js / chunks / locale / docs）
+├── packages/dsh-wallpaper/              # 壁纸透出小插件（client.js 纯 CSS 注入，可选安装）
 ├── forks/dsh-client-ui-layout-4col/     # 四栏布局 fork（lib/client.js 无构建）
 ├── vendor/ripgrep/@vscode/              # 内容搜索兜底（win32-x64）
 ├── tools/

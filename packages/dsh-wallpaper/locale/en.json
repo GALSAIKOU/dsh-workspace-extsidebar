@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wallpaper Reveal",
+    "description": "Reveals a body-layer wallpaper behind the DSH theme by turning the base/sidebar surface tokens transparent (pure CSS declaration, zero scripts and zero scroll cost), with an optional wallpaper image and dim veil; content cards, dialogs and menus keep their original colors."
+  }
+}

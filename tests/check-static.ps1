@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repo = $script:RepoRoot
 $pluginDir = Join-Path $repo 'packages\dsh-workspace-extsidebar'
 $forkDir = Join-Path $repo 'forks\dsh-client-ui-layout-4col'
+$wallpaperDir = Join-Path $repo 'packages\dsh-wallpaper'
 $node = Get-NodeExe
 
 Write-Host '== 静态检查'
@@ -19,6 +20,8 @@ if (-not $node) {
     Where-Object { ($_.Extension -in @('.js', '.mjs')) -and ($_.FullName -notmatch '\\chunks\\') }
   $jsFiles += Get-ChildItem -LiteralPath $forkDir -Recurse -File |
     Where-Object { $_.Extension -eq '.js' }
+  $jsFiles += Get-ChildItem -LiteralPath $wallpaperDir -Recurse -File |
+    Where-Object { $_.Extension -in @('.js', '.mjs') }
   foreach ($file in $jsFiles) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -45,6 +48,7 @@ if (-not $node) {
 $jsonFiles = @()
 $jsonFiles += Get-ChildItem -LiteralPath $pluginDir -Recurse -File -Filter '*.json'
 $jsonFiles += Get-ChildItem -LiteralPath $forkDir -Recurse -File -Filter '*.json'
+$jsonFiles += Get-ChildItem -LiteralPath $wallpaperDir -Recurse -File -Filter '*.json'
 foreach ($file in $jsonFiles) {
   try {
     $null = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -57,6 +61,7 @@ foreach ($file in $jsonFiles) {
 # ---------------------------------------------------------------- 包元数据
 $pluginPkg = Get-Content -LiteralPath (Join-Path $pluginDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $forkPkg = Get-Content -LiteralPath (Join-Path $forkDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$wallpaperPkg = Get-Content -LiteralPath (Join-Path $wallpaperDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 
 if ($pluginPkg.name -eq 'dsh-workspace-extsidebar') { Add-Pass '主插件包名 = dsh-workspace-extsidebar' }
 else { Add-Fail "主插件包名异常：$($pluginPkg.name)" }
@@ -77,15 +82,35 @@ foreach ($entry in $pluginPkg.files) {
   else { Add-Fail "package.json files 条目缺失：$entry" }
 }
 
-# locale 元数据
-foreach ($lang in @('zh', 'en')) {
-  $localePath = Join-Path $pluginDir "locale\$lang.json"
-  try {
-    $locale = Get-Content -LiteralPath $localePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($locale.meta.title -and $locale.meta.description) { Add-Pass "locale/$lang.json 含 title/description" }
-    else { Add-Fail "locale/$lang.json 缺少 meta.title 或 meta.description" }
-  } catch {
-    Add-Fail "locale/$lang.json 读取失败：$($_.Exception.Message)"
+# 壁纸 bundle 元数据
+if ($wallpaperPkg.name -eq 'dsh-wallpaper') { Add-Pass '壁纸包名 = dsh-wallpaper' }
+else { Add-Fail "壁纸包名异常：$($wallpaperPkg.name)" }
+
+if ($wallpaperPkg.dsh.client.inject -contains '@deepseek-ai/dsh-client-runtime') { Add-Pass '壁纸 bundle inject 声明 client-runtime' }
+else { Add-Fail '壁纸 bundle dsh.client.inject 未声明 @deepseek-ai/dsh-client-runtime' }
+
+$wallpaperPatch = Get-Content -LiteralPath (Join-Path $wallpaperDir 'cordis.patch.yml') -Raw -Encoding UTF8
+if ($wallpaperPatch -match '(?m)^\s*name:\s*dsh-wallpaper\s*$') { Add-Pass '壁纸 cordis patch 的 name 与包名一致' }
+else { Add-Fail '壁纸 cordis.patch.yml 的 name 不是 dsh-wallpaper' }
+
+foreach ($entry in $wallpaperPkg.files) {
+  if ($entry -match '[*?]') { continue }
+  if (Test-Path -LiteralPath (Join-Path $wallpaperDir $entry)) { Add-Pass "壁纸 files 条目存在：$entry" }
+  else { Add-Fail "壁纸 package.json files 条目缺失：$entry" }
+}
+
+# locale 元数据（主插件 + 壁纸 bundle）
+foreach ($dir in @($pluginDir, $wallpaperDir)) {
+  foreach ($lang in @('zh', 'en')) {
+    $localePath = Join-Path $dir "locale\$lang.json"
+    $label = $dir.Substring($repo.Length + 1)
+    try {
+      $locale = Get-Content -LiteralPath $localePath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($locale.meta.title -and $locale.meta.description) { Add-Pass "$label locale/$lang.json 含 title/description" }
+      else { Add-Fail "$label locale/$lang.json 缺少 meta.title 或 meta.description" }
+    } catch {
+      Add-Fail "$label locale/$lang.json 读取失败：$($_.Exception.Message)"
+    }
   }
 }
 
