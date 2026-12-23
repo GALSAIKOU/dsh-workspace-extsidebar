@@ -22,3 +22,4 @@ desktop.ini
 
 # WorkBuddy 本地状态与记忆（不入库）
 .workbuddy/
+*.miora

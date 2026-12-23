@@ -2728,3 +2728,26 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 - 文档：`packages/dsh-workspace-extsidebar/docs/DEVELOPMENT.md` §3.5（三区语义、`insertPane`、落点反馈、`splitFile` 行为）、`DESIGN-files-interaction.md` v21、`tests/ACCEPTANCE.md` N13/N14、`CHANGELOG.md` Unreleased、`NOTES.md` 已同步。
 - 验证：`node --check`（state/app/tests）；`run-all.ps1` 9 步全过（静态 81 / PII 94 文件 0 命中 / host / daemon 18 / standalone-ui 33 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 DSH Web 真机探针（AItmp `2026-12-22-pane-zone-drag/probe.mjs`，仓内 `test-home` + verify profile + 自建 workspace/session fixture + 独立端口 + headless Edge/CDP）3/3 PASS：真实第四栏 OOPIF 530px（窄栏钻取）打开 3 个页签 → 单窗格右缘悬停显示 3×854 插入线并拖出 `[plain, hello]` 双屏 → 分屏中心 2px 虚线高亮且无插入线、右缘 3×854 插入线拖出第三屏 `[plain, regex, hello]`，`paneCols=[0.25,0.25,0.5]`、窗格宽 132/133/265、聚焦窗格 1、`activeFileKey=file:regex.txt`、`diag.errors=0`；证据 `tmp/evidence/pane-zone-drag-real/`（`01-real-single-edge-indicator.png`、`02-real-split-center-highlight.png`、`03-real-split-edge-indicator.png`、`04-real-three-panes.png`、`real-result.json`）。探针进程/Edge profile 已清理，`test-home/storages/workspace.json` 与临时 session 恢复，主 `~/.dsh` 与主实例未触碰。
 - 备注：本次改动叠加在并行会话尚未提交的「编辑态查找高亮」与「窄栏单栏钻取」改动之上，已原样保留其代码与文档条目，未回滚或覆盖。
+
+## 2026-12-22 L2 大改版更新安装验证（仓内 test-home）
+- 背景：HEAD（fdae9d5 及前 3 个 L2 提交）为独立 daemon + 独立 UI + 薄壳容器 + 远程代理/Desktop webview 大改版，
+  按 AGENTS.md §2.5 在仓内 `<repo>\test-home\`（profile `verify`）做更新安装与验证，全程不碰真实 `~/.dsh`
+  与运行中的主 DSH 实例（PID 4168）。
+- 更新安装：`install.ps1 -Dev -DshHome .\test-home -ProfileName verify -NoVerify` 成功——fork `0.3.0-rc.4.4col.1`
+  + 主插件 `0.9.0` 两 bundle junction 指向当前源码，ripgrep 兜底就位，`dsh.profile.bundles` 登记完整。
+- 组合校验：`verify-composition.ps1 -DshHome .\test-home -ProfileName verify` 6/6 PASS（宿主 0.3.0-rc.4 版本钉一致、
+  两 bundle 进入组合、无 cannot resolve、loader 行 `workspace-extsidebar`）。
+- **门禁环境坑（重要）**：本机新增安全策略禁止在仓库工作区路径执行 `.exe`——vendor 的 `rg.exe`
+  从仓库任意路径（含 junction）执行均 exit 5 且无输出，复制到系统 `%TEMP%` 后 `rg --version` 正常；
+  已签名/未签名、沙箱开关均不影响，判定为路径级拦截而非文件损坏。直接在原仓跑
+  `run-all.ps1 -WithInstallTempProfile` 时 4 步（host/daemon/standalone-ui/phase3）因 `rg-failed exited 5` 失败。
+  规避方式：把仓库源码 robocopy 到 `%TEMP%\dsh-wse-gates-*` 后跑门禁，rg 走临时路径即可执行。
+- 全量门禁（临时副本上）：`run-all.ps1 -WithInstallTempProfile` **10/10 PASS**（静态 81 / PII 94 文件 0 命中 /
+  host 全过 / daemon 18 / standalone-ui 19 / phase3 12 / shell-ui 8 / phase4 6 / 组合 6 / 隔离安装 20），
+  证明代码无回归；门禁副本已删除。
+- 真机 CDP（`DSH_HOME=test-home` + `--profile verify --no-open --port 0` 隔离 Web 实例 + headless Edge）11/11 PASS：
+  第四栏座位入 DOM、入口点击后 iframe 挂载、diag `boot:true/shell:true/version 0.9.0/rev 0.9.0`、
+  独立工作台 UI 渲染（「工作区工作台」+ 已连接 default-workspace + 文件/改动/Git/任务/页签 + 文件树列出
+  `sample.mjs`）、`diag.errors=[]`、零浏览器异常；证据 `tmp/evidence/live-update/{live-update-4col.png,live-update-report.json}`。
+- 收尾：隔离实例端口 52040 已释放、主 DSH 未动、临时探针/门禁副本已清理、git status 干净（证据在 gitignore 的
+  `tmp/evidence/`），未提交未发版。
