@@ -143,26 +143,11 @@ window.__ModuleLoader__.load({
       if (!prefs.enabled) {
         style.textContent = '';
         veil.style.display = 'none';
-        notifyChange();
         return;
       }
       style.textContent = buildCss(prefs);
       veil.style.display = '';
       veil.style.background = prefs.veil > 0 ? 'rgba(0,0,0,' + prefs.veil + ')' : 'transparent';
-      notifyChange();
-    }
-
-    /**
-     * Tell interested listeners (e.g. the workspace sidebar shell, which
-     * forwards wallpaper state to the fourth column) that reveal state
-     * changed. Best effort only.
-     */
-    function notifyChange() {
-      try {
-        window.dispatchEvent(new CustomEvent('dsh-wallpaper-change'));
-      } catch (_eventUnavailable) {
-        /* older hosts without CustomEvent: listeners re-read on next context */
-      }
     }
 
     function cleanup() {

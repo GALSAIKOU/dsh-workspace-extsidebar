@@ -19,7 +19,6 @@
 
   var DEFAULT_SEARCH_PREFS = {
     mode: "name",
-    dir: "",
     include: "",
     exclude: "",
     caseSensitive: false,
@@ -39,6 +38,17 @@
     searchFiles: "Ctrl+Shift+F",
     goToLine: "Ctrl+G",
   };
+  // Fourth-column background appearance, owned entirely by this plugin: the
+  // column's own surface opacity and its own wallpaper source. Nothing here
+  // depends on another plugin, on the embedding page's theme tokens, or on
+  // whether the page itself reveals a wallpaper.
+  var DEFAULT_APPEARANCE = {
+    opacity: "opaque", // "opaque" | "semi" | "transparent"
+    wallpaper: "page", // "page" | "custom" | "none"
+    image: "",
+    veil: 0,
+  };
+  var APPEARANCE_IMAGE_MAX = 3 * 1024 * 1024;
   var MODIFIER_KEYS = { Control: true, Shift: true, Alt: true, Meta: true };
   var CODE_KEY_NAMES = {
     Slash: "/",
@@ -85,6 +95,7 @@
     tortoise: { enabled: true, hidden: { svn: [], git: [] } },
     search: DEFAULT_SEARCH_PREFS,
     searchPresets: [],
+    appearance: DEFAULT_APPEARANCE,
   };
 
   var SEARCH_PREF_KEYS = Object.keys(DEFAULT_SEARCH_PREFS);
@@ -183,7 +194,6 @@
     var value = raw !== null && typeof raw === "object" ? raw : {};
     return {
       mode: value.mode === "content" ? "content" : "name",
-      dir: normalizeSearchScope(value.dir),
       include: textOf(value.include),
       exclude: textOf(value.exclude),
       caseSensitive: value.caseSensitive === true,
@@ -264,6 +274,23 @@
       if (part === "" || part === "." || part === ".." || part.indexOf(":") !== -1) return "";
     }
     return parts.join("/");
+  }
+
+  /**
+   * Build the include-filter glob that scopes an existing workspace search
+   * config to one directory (`scope-dir/**`). Glob metacharacters in path
+   * segments are escaped so literal folder names keep working; returns ""
+   * for empty or unsafe paths.
+   */
+  function searchDirGlob(raw) {
+    var dir = normalizeSearchScope(raw);
+    if (dir === "") return "";
+    var escaped = dir.split("/").map(function (segment) {
+      var text = segment.replace(/([\\*?\[\]{}])/g, "\\$1");
+      if (text.charAt(0) === "!") text = "\\" + text;
+      return text;
+    }).join("/");
+    return escaped + "/**";
   }
 
   function normalizeSearchState(raw) {
@@ -511,6 +538,19 @@
     };
   }
 
+  function normalizeAppearance(raw) {
+    var value = raw !== null && typeof raw === "object" ? raw : {};
+    var veil = typeof value.veil === "number" && isFinite(value.veil) ? Math.min(1, Math.max(0, value.veil)) : 0;
+    var image = typeof value.image === "string" ? value.image.trim() : "";
+    if (image.length > APPEARANCE_IMAGE_MAX) image = "";
+    return {
+      opacity: value.opacity === "semi" || value.opacity === "transparent" ? value.opacity : "opaque",
+      wallpaper: value.wallpaper === "custom" || value.wallpaper === "none" ? value.wallpaper : "page",
+      image: image,
+      veil: veil,
+    };
+  }
+
   function normalizePrefs(raw) {
     var value = raw !== null && typeof raw === "object" ? raw : {};
     var sortRaw = value.treeSort !== null && typeof value.treeSort === "object" ? value.treeSort : {};
@@ -546,6 +586,7 @@
       tortoise: normalizeTortoisePrefs(value.tortoise),
       search: normalizeSearchPrefs(value.search),
       searchPresets: normalizeSearchPresets(value.searchPresets),
+      appearance: normalizeAppearance(value.appearance),
     };
   }
 
@@ -1049,6 +1090,45 @@
     return next;
   }
 
+  /**
+   * Open a workspace file path dragged from the file tree or search results
+   * into a pane target. The instance is created (or reused) without activating
+   * it first, so an existing split is not disturbed before the drop is
+   * resolved; the result then follows the same three-zone `dropIntoPane`
+   * semantics as tab drags.
+   */
+  function dropFilePathIntoPane(tabs, index, path, options) {
+    if (typeof path !== "string" || path === "") return tabs;
+    var opts = options || {};
+    var key = fileInstanceKey(path);
+    var cursorLine = typeof opts.cursorLine === "number" && isFinite(opts.cursorLine) && opts.cursorLine > 0
+      ? Math.floor(opts.cursorLine)
+      : 1;
+    var visible = Object.prototype.hasOwnProperty.call(opts, "visible") ? opts.visible : displayedFileKey(tabs);
+    var existing = tabs.instances.find(function (row) { return row.key === key && row.type === "file"; });
+    var base = tabs;
+    if (existing === undefined) {
+      base = Object.assign({}, tabs, {
+        instances: tabs.instances.concat([{
+          key: key,
+          type: "file",
+          kind: "file",
+          path: path,
+          external: false,
+          name: baseName(path),
+          cursorLine: cursorLine,
+        }]),
+      });
+    } else if (existing.cursorLine !== cursorLine) {
+      base = Object.assign({}, tabs, {
+        instances: tabs.instances.map(function (row) {
+          return row.key === key ? Object.assign({}, row, { cursorLine: cursorLine }) : row;
+        }),
+      });
+    }
+    return dropIntoPane(base, index, key, { visible: visible, side: opts.side });
+  }
+
   function splitFile(tabs, key) {
     if (fileRowOf(tabs, key) === null) return tabs;
     if (tabs.panes.length >= 2) {
@@ -1319,7 +1399,9 @@
     TAB_TYPES: TAB_TYPES,
     DEFAULT_SEARCH_PREFS: DEFAULT_SEARCH_PREFS,
     DEFAULT_PREFS: DEFAULT_PREFS,
+    DEFAULT_APPEARANCE: DEFAULT_APPEARANCE,
     DEFAULT_SHORTCUTS: DEFAULT_SHORTCUTS,
+    normalizeAppearance: normalizeAppearance,
     shortcutFromEvent: shortcutFromEvent,
     normalizeShortcut: normalizeShortcut,
     shortcutMatches: shortcutMatches,
@@ -1335,6 +1417,7 @@
     normalizeSearchPresets: normalizeSearchPresets,
     emptySearchState: emptySearchState,
     normalizeSearchScope: normalizeSearchScope,
+    searchDirGlob: searchDirGlob,
     normalizeSearchState: normalizeSearchState,
     persistableSearchState: persistableSearchState,
     sameSearchPrefs: sameSearchPrefs,
@@ -1368,6 +1451,7 @@
     assignPane: assignPane,
     insertPane: insertPane,
     dropIntoPane: dropIntoPane,
+    dropFilePathIntoPane: dropFilePathIntoPane,
     splitFile: splitFile,
     focusPane: focusPane,
     removePane: removePane,

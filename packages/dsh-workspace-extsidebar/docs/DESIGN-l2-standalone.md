@@ -391,6 +391,12 @@
 | 组合/安装 | `.\tests\run-all.ps1 [-WithInstallTempProfile]` | 全量门禁（默认 9 步，含隔离安装 10 步） |
 | 真机 | `tests/ACCEPTANCE.md` + 隔离实例 | 隔离 DSH Web/Desktop：薄壳/终端桥/迁移/路由回收/远程代理/独立窗口/Desktop webview + 崩溃回退；证据 `tmp/evidence/l2-phase{2,3,4,5}/` |
 
+### 增量：第四栏背景与壁纸自持（2026-12-24，已完成）
+
+- [x] 设置页新增「背景与壁纸」自持组：`prefs.appearance {opacity: opaque|semi|transparent, wallpaper: page|custom|none, image, veil}`（薄壳 `writePrefsMerge` 白名单/校验，同步回 DSH-origin）；透明度通过 `data-wsr-opacity` 直接作用于独立 UI 面板（semi 62% / transparent 全透明），与页面 token/壁纸无关；自定义图片支持 URL/data URL 或本地选图（FileReader + canvas 压缩），无页面壁纸时也绘制；暗纱浓度 0–100%（guest 内 body 固定层）。
+- [x] 与 `dsh-wallpaper` 完全解耦：该 bundle 移除 `dsh-wallpaper-change` 事件与 README 第四栏段；薄壳删除 `wsr:wallpaper`/`__dshWallpaper` 桥，`readWallpaperContext` 改为直接读 body/html/`.dsw-skil-bg` 计算 `background-image`（不看 token，不做透明检测），观察 DOM/style 变更 + resize 防抖刷新；context `wallpaper{active,image,imageLen,x,y,width,height}` 保留按帧 elision；legacy 仅在 init/工作区切换时附带，避免大壁纸随 resize 重复传输。
+- [x] 验证：`phase4-smoke` 7/7、`standalone-ui-smoke` 41/41、`shell-ui-smoke` 11/11、`run-all.ps1` 9 步全过；隔离 DSH Web 真机（`test-home` verify profile，无 wallpaper 插件）11/11，证据 `tmp/evidence/appearance-real/`。
+
 ## 5. 风险与边界
 
 - **容器路线（已实测并落地）**：跨源 iframe 在 Desktop（`dsh-app://app` → loopback）天然 OOPIF；本地 Web 必须

@@ -12,7 +12,7 @@
  * running after the tab/window that asked for it is gone.
  */
 import { spawn } from 'node:child_process'
-import { resolveSearchDir, workspaceRootOf } from '../workspace.js'
+import { workspaceRootOf } from '../workspace.js'
 import { resolveRipgrep } from '../ripgrep.js'
 import { searchGlobArgs } from '../search-globs.js'
 import { createNdjsonWriter, FsError, writeJson } from '../wire.js'
@@ -34,17 +34,6 @@ export async function handleContentSearch(req, res, ctx, url) {
   } catch (error) {
     const status = error instanceof FsError ? error.status : 500
     writeJson(res, status, { ok: false, error: { code: 'bad-request', message: error instanceof Error ? error.message : String(error) } })
-    return
-  }
-  let scope
-  try {
-    scope = await resolveSearchDir(root, url.searchParams.get('dir') ?? '')
-  } catch (error) {
-    const status = error instanceof FsError ? error.status : 500
-    writeJson(res, status, {
-      ok: false,
-      error: { code: error instanceof FsError ? error.code : 'bad-request', message: error instanceof Error ? error.message : String(error) },
-    })
     return
   }
   const executable = await resolveRipgrep()
@@ -94,9 +83,6 @@ export async function handleContentSearch(req, res, ctx, url) {
   // which is the only ordering where a query starting with `-` stays a pattern.
   if (url.searchParams.get('regex') !== '1') rgArgs.push('--fixed-strings')
   rgArgs.push('--', query)
-  // Scoped search: a workspace-relative directory after the pattern keeps
-  // ripgrep's output paths workspace-relative (same shape as an unscoped run).
-  if (scope.rel !== '') rgArgs.push(scope.rel)
   // ripgrep reads stdin when it is given no path and stdin is not a terminal;
   // `stdio: ['ignore', 'pipe', 'pipe']` both prevents that read (which would
   // hang the search forever) and keeps the output channels pipeable.

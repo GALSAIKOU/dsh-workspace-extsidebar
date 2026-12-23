@@ -479,6 +479,73 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   if (centerSingle.panes.length !== 0 || centerSingle.activeFileKey !== "file:b.txt") {
     throw new Error(`single-pane center drop did not activate: ${JSON.stringify(centerSingle)}`);
   }
+  const splitForFilePath = State.normalizeTabs({
+    activeType: "file",
+    active: { file: "file:a.txt" },
+    panes: ["file:a.txt", "file:b.txt"],
+    paneCols: [1, 1],
+    activePane: 0,
+    instances: [
+      { key: "file:a.txt", type: "file", kind: "file", path: "a.txt" },
+      { key: "file:b.txt", type: "file", kind: "file", path: "b.txt" },
+    ],
+  });
+  const pathDropCenter = State.dropFilePathIntoPane(splitForFilePath, 1, "new.txt", { visible: "file:a.txt", side: null, cursorLine: 7 });
+  const addedRow = pathDropCenter.instances.find((row) => row.key === "file:new.txt");
+  if (
+    !addedRow ||
+    addedRow.path !== "new.txt" ||
+    addedRow.name !== "new.txt" ||
+    addedRow.cursorLine !== 7 ||
+    pathDropCenter.instances.length !== 3 ||
+    pathDropCenter.panes.join(",") !== "file:a.txt,file:new.txt" ||
+    pathDropCenter.activePane !== 1 ||
+    pathDropCenter.activeFileKey !== "file:new.txt" ||
+    Math.abs(pathDropCenter.paneCols[0] - 0.5) > 0.0001 ||
+    Math.abs(pathDropCenter.paneCols[1] - 0.5) > 0.0001
+  ) {
+    throw new Error(`path drop into split center failed: ${JSON.stringify(pathDropCenter)}`);
+  }
+  const pathDropEdge = State.dropFilePathIntoPane(splitForFilePath, 0, "c.txt", { side: "right" });
+  if (
+    pathDropEdge.panes.join(",") !== "file:a.txt,file:c.txt,file:b.txt" ||
+    pathDropEdge.activePane !== 1 ||
+    pathDropEdge.activeFileKey !== "file:c.txt" ||
+    pathDropEdge.instances.length !== 3 ||
+    Math.abs(pathDropEdge.paneCols[0] - 0.25) > 0.0001 ||
+    Math.abs(pathDropEdge.paneCols[1] - 0.25) > 0.0001 ||
+    Math.abs(pathDropEdge.paneCols[2] - 0.5) > 0.0001
+  ) {
+    throw new Error(`path drop edge insert failed: ${JSON.stringify(pathDropEdge)}`);
+  }
+  const pathDropUnsplitEdge = State.dropFilePathIntoPane(unsplit, 0, "new.txt", { visible: "file:a.txt", side: "left" });
+  if (
+    pathDropUnsplitEdge.panes.join(",") !== "file:new.txt,file:a.txt" ||
+    pathDropUnsplitEdge.activePane !== 0 ||
+    pathDropUnsplitEdge.activeFileKey !== "file:new.txt" ||
+    pathDropUnsplitEdge.instances.length !== 4
+  ) {
+    throw new Error(`path drop single-pane edge split failed: ${JSON.stringify(pathDropUnsplitEdge)}`);
+  }
+  const pathDropUnsplitCenter = State.dropFilePathIntoPane(unsplit, 0, "new.txt", { visible: "file:a.txt", side: null });
+  if (
+    pathDropUnsplitCenter.panes.length !== 0 ||
+    pathDropUnsplitCenter.activeFileKey !== "file:new.txt" ||
+    pathDropUnsplitCenter.instances.length !== 4
+  ) {
+    throw new Error(`path drop single-pane center failed: ${JSON.stringify(pathDropUnsplitCenter)}`);
+  }
+  const pathDropReuse = State.dropFilePathIntoPane(unsplit, 0, "a.txt", { visible: "file:a.txt", side: null, cursorLine: 12 });
+  const reusedRow = pathDropReuse.instances.find((row) => row.key === "file:a.txt");
+  if (
+    pathDropReuse.instances.length !== 3 ||
+    pathDropReuse.instances.filter((row) => row.path === "a.txt").length !== 1 ||
+    pathDropReuse.activeFileKey !== "file:a.txt" ||
+    !reusedRow ||
+    reusedRow.cursorLine !== 12
+  ) {
+    throw new Error(`path drop reuse existing tab failed: ${JSON.stringify(pathDropReuse)}`);
+  }
   const removedPane = State.removePane(splitRight, 1);
   if (removedPane.panes.length !== 0 || removedPane.activeFileKey !== "file:a.txt" || removedPane.paneCols.length !== 0) {
     throw new Error(`removePane did not collapse split: ${JSON.stringify(removedPane)}`);
@@ -494,12 +561,13 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   if (
     !State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { ...State.DEFAULT_SEARCH_PREFS, mode: "content", include: "*.ts" }) ||
     State.sameSearchPrefs({ mode: "content", include: "*.ts" }, { mode: "name", include: "*.ts" }) ||
-    State.normalizeSearchPrefs({ mode: "content", dir: "src\\nested/" }).dir !== "src/nested" ||
-    State.normalizeSearchPrefs({ dir: "../escape" }).dir !== "" ||
-    State.normalizeSearchPrefs({ dir: "/abs" }).dir !== "" ||
-    State.normalizeSearchPrefs({ dir: "C:/drive" }).dir !== "" ||
-    !State.sameSearchPrefs({ mode: "name", dir: "src" }, { ...State.DEFAULT_SEARCH_PREFS, dir: "src" }) ||
-    State.sameSearchPrefs({ mode: "name", dir: "src" }, { ...State.DEFAULT_SEARCH_PREFS, dir: "" })
+    State.searchDirGlob("scope-dir") !== "scope-dir/**" ||
+    State.searchDirGlob("scope\\nested/") !== "scope/nested/**" ||
+    State.searchDirGlob("odd[1]/a*b") !== "odd\\[1\\]/a\\*b/**" ||
+    State.searchDirGlob("!dir") !== "\\!dir/**" ||
+    State.searchDirGlob("../escape") !== "" ||
+    State.searchDirGlob("/abs") !== "" ||
+    State.searchDirGlob("C:/drive") !== ""
   ) {
     throw new Error("sameSearchPrefs comparison mismatch");
   }
@@ -624,6 +692,51 @@ check("host composition root exposes only the daemon lifecycle route and keeps s
   const daemon = readFileSync(path.join(pluginDir, "daemon", "server.js"), "utf8");
   for (const used of ["handleFs", "handleGit", "handleVcs", "handleRaw", "handleResource", "handleClientLog", "handleChunk"]) {
     if (!daemon.includes(used)) throw new Error(`daemon server does not reuse ${used}`);
+  }
+});
+
+check("standalone appearance prefs are self-owned and decoupled from any wallpaper plugin", () => {
+  const storage = makeStorage();
+  const State = loadState(storage);
+  const defaults = State.normalizeAppearance(null);
+  if (defaults.opacity !== "opaque" || defaults.wallpaper !== "page" || defaults.image !== "" || defaults.veil !== 0) {
+    throw new Error(`appearance defaults mismatch: ${JSON.stringify(defaults)}`);
+  }
+  const normalized = State.normalizeAppearance({
+    opacity: "transparent",
+    wallpaper: "custom",
+    image: "  data:image/png;base64,AAAA  ",
+    veil: 2,
+  });
+  if (
+    normalized.opacity !== "transparent" ||
+    normalized.wallpaper !== "custom" ||
+    normalized.image !== "data:image/png;base64,AAAA" ||
+    normalized.veil !== 1
+  ) {
+    throw new Error(`appearance normalization mismatch: ${JSON.stringify(normalized)}`);
+  }
+  const invalid = State.normalizeAppearance({ opacity: "weird", wallpaper: "remote", image: 12, veil: -1 });
+  if (invalid.opacity !== "opaque" || invalid.wallpaper !== "page" || invalid.image !== "" || invalid.veil !== 0) {
+    throw new Error(`appearance invalid fallback mismatch: ${JSON.stringify(invalid)}`);
+  }
+  const oversized = State.normalizeAppearance({ wallpaper: "custom", image: "x".repeat(3 * 1024 * 1024 + 1) });
+  if (oversized.image !== "") throw new Error("oversized custom wallpaper image must be dropped");
+  const prefs = State.normalizePrefs({ appearance: { opacity: "semi", wallpaper: "none" } });
+  if (prefs.appearance.opacity !== "semi" || prefs.appearance.wallpaper !== "none") {
+    throw new Error(`normalizePrefs dropped appearance: ${JSON.stringify(prefs.appearance)}`);
+  }
+  const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+  for (const forbidden of ["__dshWallpaper", "dsh-wallpaper-change", "wsr:wallpaper"]) {
+    if (shell.includes(forbidden)) throw new Error(`thin shell still couples to wallpaper plugin: ${forbidden}`);
+  }
+  const wallpaperClient = readFileSync(path.join(pluginDir, "..", "dsh-wallpaper", "client.js"), "utf8");
+  if (wallpaperClient.includes("dsh-wallpaper-change")) {
+    throw new Error("dsh-wallpaper plugin must remain independent (no dsh-wallpaper-change)");
+  }
+  const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
+  for (const marker of ["data-wsr-opacity", "data-wsr-wallpaper", "settings.opacity", "settings.wallpaperSource"]) {
+    if (!app.includes(marker)) throw new Error(`standalone app missing self-owned appearance marker: ${marker}`);
   }
 });
 

@@ -7,7 +7,7 @@
  * rename) so a crash can never leave a half-written file.
  */
 import { randomUUID } from 'node:crypto'
-import { access, lstat, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { FsError } from './wire.js'
 
@@ -49,38 +49,6 @@ export function containedPath(root, target) {
     throw new FsError('outside-workspace', `"${target}" escapes the workspace`, 403)
   }
   return { abs, rel, rootAbs }
-}
-
-/**
- * Normalize and validate a workspace-relative search scope directory. Empty
- * (or ".") means the whole workspace; backslashes are accepted; absolute paths
- * and `..` escapes are refused. The returned `rel` is `/`-joined and safe to
- * pass to ripgrep as a relative path argument (so its output stays
- * workspace-relative).
- */
-export async function resolveSearchDir(root, raw) {
-  const input = typeof raw === 'string' ? raw.trim().replace(/\\/g, '/') : ''
-  let cleaned = input.replace(/^\.\/+/, '').replace(/\/+$/, '')
-  if (cleaned === '' || cleaned === '.') return { rel: '', abs: resolve(root) }
-  if (cleaned.startsWith('/') || /^[A-Za-z]:/.test(cleaned)) {
-    throw new FsError('outside-workspace', `"${raw}" escapes the workspace`, 403)
-  }
-  const target = containedPath(root, cleaned)
-  const rel = target.rel.split(sep).join('/')
-  if (rel === '') return { rel: '', abs: target.abs }
-  let info
-  try {
-    info = await stat(target.abs)
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      throw new FsError('not-found', `search directory "${rel}" does not exist`, 404)
-    }
-    throw new FsError('fs-error', `cannot stat search directory "${rel}": ${error instanceof Error ? error.message : String(error)}`)
-  }
-  if (!info.isDirectory()) {
-    throw new FsError('not-a-directory', `"${rel}" is not a directory`, 400)
-  }
-  return { rel, abs: target.abs }
 }
 
 /** Character-level name rules shared by both name validators (verbatim). */

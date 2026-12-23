@@ -764,6 +764,76 @@ async function run() {
       if (parentState.errors.length > 0) throw new Error(`parent shell errors: ${JSON.stringify(parentState.errors)}`);
     });
 
+    await check("fourth-column appearance is self-owned: page wallpaper slice, opacity and cache elision", async () => {
+      const pageImage = 'url("data:image/gif;base64,R0lGODlhAQABAAAAACw=")';
+      await evalIn(
+        parentSession,
+        `window.__shell.setContext({ wallpaper: { active: true, image: ${JSON.stringify(pageImage)}, imageLen: ${pageImage.length}, x: 220, y: 12, width: 1480, height: 960 } })`,
+      );
+      await evalIn(childSession, `(function(){ document.querySelector("#openSettings").click(); return true; })()`);
+      await waitForIn(childSession, `document.querySelector(".wsr-settings") !== null`, "settings open for appearance");
+      await evalIn(childSession, `(function(){ document.querySelector('[data-opacity-choice="semi"]').click(); return true; })()`);
+      await waitForIn(childSession, `document.documentElement.getAttribute("data-wsr-opacity") === "semi"`, "semi opacity in guest");
+      await evalIn(childSession, `(function(){ document.querySelector('button[aria-label="关闭设置"]').click(); return true; })()`);
+      await waitForIn(childSession, `document.querySelector(".wsr-settings") === null`, "settings closed after appearance");
+      await waitForIn(
+        childSession,
+        `document.body.style.backgroundImage.indexOf("data:image/gif") >= 0 && document.documentElement.getAttribute("data-wsr-wallpaper") === "on"`,
+        "page wallpaper painted in guest",
+      );
+      const first = await evalIn(
+        childSession,
+        `({ size: document.body.style.backgroundSize, position: document.body.style.backgroundPosition, attr: document.documentElement.getAttribute("data-wsr-opacity") })`,
+      );
+      if (first.size !== "1480px 960px" || first.position !== "-220px -12px" || first.attr !== "semi") {
+        throw new Error(`page wallpaper slice geometry mismatch: ${JSON.stringify(first)}`);
+      }
+      // Elided update: same length, empty image string — guest must keep its
+      // cached image while adopting the new frame offset.
+      await evalIn(
+        parentSession,
+        `window.__shell.setContext({ wallpaper: { active: true, image: "", imageLen: ${pageImage.length}, x: 240, y: 0, width: 1480, height: 960 } })`,
+      );
+      await waitForIn(childSession, `document.body.style.backgroundPosition.indexOf("-240px") === 0`, "elided wallpaper geometry update");
+      const second = await evalIn(
+        childSession,
+        `({ image: document.body.style.backgroundImage, size: document.body.style.backgroundSize })`,
+      );
+      if (!second.image.includes("data:image/gif") || second.size !== "1480px 960px") {
+        throw new Error(`elided update dropped cached image: ${JSON.stringify(second)}`);
+      }
+      // Custom source works without any shell wallpaper context, and opacity is
+      // independent of whether a wallpaper is present.
+      await evalIn(childSession, `(function(){ document.querySelector("#openSettings").click(); return true; })()`);
+      await waitForIn(childSession, `document.querySelector(".wsr-settings") !== null`, "settings reopen for source");
+      await evalIn(
+        childSession,
+        `(function(){
+          var select = document.querySelector("[data-wallpaper-source]");
+          var setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+          setter.call(select, "none");
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          return true;
+        })()`,
+      );
+      await waitForIn(childSession, `document.documentElement.getAttribute("data-wsr-wallpaper") === null`, "wallpaper cleared when source none");
+      const cleared = await evalIn(
+        childSession,
+        `({ image: document.body.style.backgroundImage, opacity: document.documentElement.getAttribute("data-wsr-opacity") })`,
+      );
+      if (cleared.image !== "" || cleared.opacity !== "semi") {
+        throw new Error(`source none should only clear the image: ${JSON.stringify(cleared)}`);
+      }
+      await evalIn(childSession, `window.WsrState.commitPrefs({ appearance: Object.assign({}, window.WsrState.DEFAULT_APPEARANCE) }); true`);
+      await waitForIn(childSession, `document.documentElement.getAttribute("data-wsr-opacity") === null`, "appearance restored to defaults");
+      await evalIn(childSession, `(function(){ document.querySelector('button[aria-label="关闭设置"]').click(); return true; })()`);
+      await waitForIn(childSession, `document.querySelector(".wsr-settings") === null`, "settings closed after restore");
+      await evalIn(
+        parentSession,
+        `window.__shell.setContext({ wallpaper: { active: false, image: "", imageLen: 0, x: 0, y: 0, width: 0, height: 0 } })`,
+      );
+    });
+
     await check("external open bridge posts requestId, lists applications and reports shell result", async () => {
       const openTreeMenuOnSecond = async () => {
         await evalIn(

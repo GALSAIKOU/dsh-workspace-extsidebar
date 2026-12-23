@@ -5,6 +5,38 @@
 
 ## [Unreleased] — 0.9.0
 
+### 第四栏背景与壁纸自持（与壁纸插件解耦，2026-12-24）
+
+- **问题**：此前第四栏的半透明与壁纸续接依赖 `dsh-wallpaper` 插件配合（派发 `dsh-wallpaper-change`、暴露 `__dshWallpaper.set`），且只在主页面 token 已被改成 `transparent` 时才生效；不修改/不启用该插件的环境（隔离设备、皮肤插件、纯 CSS 背景）下第四栏无法半透明或显示壁纸，不符合「第四栏自身状态与主页面解耦」的要求。
+- **背景与壁纸自持**：设置页「背景与壁纸」组重写——`第四栏透明度` 直接控制独立 UI 自身面板（不透明 / 半透明 62% / 透明），与页面是否存在壁纸、token 是否变化无关；`壁纸来源` 支持「跟随页面」（shell 直接读取主文档 body / html / `.dsw-skil-bg` 的计算 `background-image`，不检查 `--dsw-alias-bg-base`、不调用任何插件 API/事件，DOM/style 变更观察 + 窗口 resize 防抖刷新）、「自定义图片」（填写图片 URL/data URL 或从本地选图，经 canvas 压缩后存入 `prefs.appearance.image`，页面无壁纸或未开透出也可显示）与「无」；`暗纱浓度` 仍为 0–100%（guest 内 body 固定暗纱层）。壁纸与透明度互相独立，`prefs.appearance {opacity,wallpaper,image,veil}` 经薄壳 `writePrefsMerge` 同步回 DSH-origin。
+- **壁纸插件恢复独立**：`dsh-wallpaper` 撤掉为第四栏新增的 `dsh-wallpaper-change` 事件与相关 README 段落，仅保留自身的 CSS 透出 / Console API；薄壳删除 `wsr:wallpaper` 桥与 `__dshWallpaper` 读取，`wallpaper` context 仅保留通用读取的 `{active,image,imageLen,x,y,width,height}`（legacy 数据只在 init/工作区切换时附带，避免大壁纸随 resize 重复传输）。
+- **验证**：`phase4-smoke` 7/7（appearance 归一化/上限/解耦标记断言）、`standalone-ui-smoke` 41/41（本地选图/URL/透明度/暗纱/恢复默认自持设置）、`shell-ui-smoke` 11/11（页面壁纸切片几何、缓存 elision 与透明度独立）、`run-all.ps1` 9 步全过；隔离 DSH Web（`test-home` verify profile，无 wallpaper 插件）+ headless Edge/CDP 真机 11/11：无插件时设置组自持、半透明/透明即时生效且页面无壁纸也生效、自定义图片在无页面壁纸时绘制、向主页面注入 `body` 背景图（不改 token/不改插件）第四栏按父视口切片跟随、移除后仅清壁纸保留透明度、刷新后外观持久化、恢复不透明、diag/运行时零错误；证据 `tmp/evidence/appearance-real/{shots/*.png,real-result.json}`。
+
+### 文件树与搜索结果文件可拖入分屏窗格（2026-12-23）
+
+- **功能**：文件树中的文件行，以及文件名搜索/内容搜索结果（分组头与命中行）现在和已打开的页签一样可拖拽，拖入右侧内容区或任意分屏窗格即可在该窗格打开。落在窗格中间：单窗格时直接打开，已分屏时替换该窗格内容；落在左/右边缘：单窗格拆成两窗格、已分屏时在目标窗格旁插入新窗格，其余窗格与比例保持不变。尚未打开的文件自动创建页签，已打开的文件复用现有页签（不重复建实例）；内容搜索命中行拖入时沿用该命中的行号定位（`cursorLine`）。悬停时显示与页签拖拽相同的中心高亮/边缘插入线，松开或拖离后清除。目录行（含名称搜索的目录命中）不可拖拽。
+- **实现**：`standalone/state.js` 新增 `dropFilePathIntoPane(tabs, index, path, { visible, side, cursorLine })`——按需创建或复用 `file:<path>` 实例（不预先激活，避免扰动既有分屏），再委托既有 `dropIntoPane` 三区落点；`standalone/app.js` 的树文件行、名称搜索结果文件行、内容分组头与内容命中行增加 `draggable` 与 `onDragStart/onDragEnd`，拖拽载荷为 `application/x-wsr-file`（规范化工作区相对路径）+ `application/x-wsr-line`；`handlePaneDrop` 先按既有 `application/x-wsr-tab` 处理已开页签，再解析文件路径载荷并调用 `dropFilePathIntoPane`。
+- **验证**：`phase4-smoke.mjs` 6/6（新增 `dropFilePathIntoPane` 分屏中心替换/边缘插入/单窗格边缘拆分/单窗格中心打开/已开页签复用与 `cursorLine` 断言）；`standalone-ui-smoke.mjs` 40/40（新增树文件拖到单窗格右缘拆屏、树文件拖入指定分屏窗格、已开文件复用页签、名称搜索结果行拖入窗格、内容命中行拖入带行号）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机 6/6（真实第四栏 OOPIF 宽栏 920px：树文件行可拖/目录行不可拖、右缘插入线拆分两窗格、树文件拖入窗格 0 中心仅替换该格、名称搜索 `deep.txt` 拖入窗格 1、内容命中 `item 34` 拖入带 `cursorLine=2`，`diag.errors=[]`、零 CDP 运行时异常），证据 `tmp/evidence/file-drag-split-real/`。
+
+### 文件内查找优先定位当前可见内容的第一个匹配（2026-12-23）
+
+- **问题**：在文件内查找（`Ctrl+F`）输入查询词时，查看器固定把命中索引重置为 0，代码/文本预览、Markdown 预览与 JSONL 预览都会跳到文件开头的第一个匹配；用户滚动到文件中部或底部后查找，视口被拉回顶部。
+- **改法**：`standalone/app.js` 在查询词变化（以及 `Aa` / `.*` 切换、选区预填）时先记录当前视口锚点——代码预览取 `.wsr-codeRow` 可见行（分块大文件按 `.wsr-codeChunk` 二分），编辑态用 `useEditorLineLayout.visibleLineRange()`，JSONL 用虚拟行高/行矩形，Markdown 用文本 Range 与 `.wsr-mdScroll` 视口；匹配到达后取「锚点之后（含）的第一个匹配」，没有则回绕到首个匹配；异步增量扫描期间等待扫描越过锚点，不提前滚动。锚定命中若已在视口内则保持原滚动位置（不再居中跳动），否则照常滚动到命中；后续「上一个 / 下一个」导航保持原有居中/选中行为。编辑态在锚定命中不可见时滚动到该命中（不抢查找框焦点）。
+- **验证**：`tests/standalone-ui-smoke.mjs` 39/39（新增 `in-file find anchors to the visible content`：2600 行分块代码预览滚到第 2000 行查 `content` 命中 `1977/2600` 且行在视口内、滚动不动；编辑态滚到第 80 行查 `FIND_HIGHLIGHT` 直接 `2/2`、Enter 回绕 `1/2`；Markdown 底部查 `FIND_ANCHOR_TOKEN` 直接 `2/2` 且不回顶；虚拟化 JSONL 第 1000 行附近查 `item` 命中 `999/1200` 且滚动不动）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机 4/4（真实第四栏 OOPIF 同上四条路径，`diag.errors=[]`、零 CDP 运行时异常），证据 `tmp/evidence/find-anchor-real/`。
+
+### 搜索过滤面板改为浮层弹窗（2026-12-23）
+
+- **问题**：搜索过滤配置此前是工具栏下方内联展开的面板，在窄栏打开文件内容后被 `.wsr-main` 的 flex 布局挤压缩短，且窄栏 10 个复选框单列排布自然高度约 360px 超过 `max-height:270px`，底部按钮滚出视野，基本无法操作。
+- **改法**：`standalone/app.js` 新增 `FilterDialog` 浮层弹窗（`.wsr-overlay.wsr-filterOverlay` + `.wsr-dialog.wsr-filters`）：标题「搜索过滤」+ 关闭按钮，正文 `.wsr-filterBody` 独立滚动，底部 `.wsr-filterFoot` 固定「保存为配置… / 重置过滤 / 完成」；支持背景点击、Esc（仅最顶层弹窗响应，避免叠层时误关下层）、关闭按钮与完成关闭。过滤面板不再作为 `.wsr-body` 的 flex 子项，因此打开文件内容时不再被压缩，也不重排内容区；过滤变更仍即时重跑搜索。
+- **样式/文案**：`standalone/style.css` 复用 `.wsr-overlay`/`.wsr-dialog` 基础样式并覆盖 `.wsr-dialog.wsr-filters`（`width:min(520px,100%)`、正文弹性滚动）；`.wsr-filterChecks` 改为 `repeat(auto-fit, minmax(136px, 1fr))`，300–340px 宽自动单/双列；`standalone/i18n.js` 新增 `search.filterTitle` / `search.filterClose` zh/en。
+- **验证**：`tests/standalone-ui-smoke.mjs` 38/38（新增浮层回归：340×720 打开文件内容时 overlay fixed 覆盖、弹窗高度≥260、10 开关与底部 3 按钮可见不裁切、无横向溢出、内容区矩形不变、Esc/背景点击关闭；既有过滤相关用例改为弹窗关闭后再操作工具栏）；隔离 DSH Web 真机 4/4（真实第四栏 OOPIF：搜索结果上/打开 hello.txt 内容上弹窗完整高度与固定 footer、内容区不重排、include 值关闭重开保留、Esc/关闭按钮关闭、guest `diag.errors=[]` 与零 CDP 异常），证据 `tmp/evidence/filter-dialog-real/`。
+
+### 搜索结果行文件名优先完整展示、路径缩略（2026-12-23）
+
+- **问题**：名称搜索 / 内容搜索的结果行里，文件名与父目录都参与弹性压缩，窄栏或长路径下文件名和路径同时被截断，难以辨认结果。
+- **修复**：`standalone/style.css` 搜索结果行 `.wsr-searchName` 保持内容宽度不被路径挤压（仅当文件名本身超出整行时才省略），父目录 `.wsr-searchPath` 改为 `flex: 1 1 0` 占剩余宽度并在宽度不足时尾部省略（`text-overflow: ellipsis`）；内容搜索分组头同样处理（`.wsr-hitGroupPath` 取消 50% 上限并优先完整显示，`.wsr-hitGroupDir` 占剩余宽度省略）。
+- **验证**：`tests/standalone-ui-smoke.mjs` 新增窄栏回归（完整文件名 + 路径溢出省略，名称/内容两种搜索结果；37/37 PASS）；隔离 DSH Web 真机 3/3 PASS（真实第四栏 OOPIF 名称/内容搜索布局断言 + 零运行时 / `diag` 异常），证据 `tmp/evidence/search-result-layout/`。
+
 ### 会话文件右键新增「在工作区内打开」（2026-12-23）
 
 - **入口**：会话中带地址的文件引用（`@file`、Markdown 文件链接、文件预览/文件树等共享 `file` 上下文目标）右键菜单顶部新增「在工作区内打开」（`menu.openInWorkspace`），排在宿主侧边栏/浮窗/文件夹显示等条目之前；左键仍走 DSH 自带侧边栏，不改变原有行为。
@@ -30,9 +62,8 @@
 ### 文件树目录右键「在此目录下搜索」（2026-12-23）
 
 - **目录右键菜单新增「在此目录下搜索」**：文件树目录行的右键菜单在「打开」后新增该项（英文 `Search in this folder`）。点击后会复用现有搜索配置机制：新增（或复用已有）一条「在 <目录> 下搜索」的搜索配置到 `prefs.searchPresets` 并立即切换应用——书签按钮高亮、配置菜单中该项带 ✓，状态提示「已切换搜索配置：在 <目录> 下搜索」，随后聚焦搜索框。
-- **搜索配置新增目录字段 `dir`**：搜索配置（`prefs.search` 与 `prefs.searchPresets` 条目）增加工作区相对目录 `dir`（默认空=整个工作区，`State.normalizeSearchScope` 归一化并拒绝 `..`/绝对/盘符）；右键生成的配置继承当前搜索选项并设置该目录，按目录复用不重复创建。切换配置（含「恢复默认搜索配置」）即切换/清空目录范围，清除搜索词不改变当前配置。名称搜索、内容搜索与工作区替换都按当前配置的 `dir` 限定目录；替换确认文案注明目录范围。
-- **Host 端目录范围校验**：`host/workspace.js` 新增 `resolveSearchDir`（拒绝越界 403、目录缺失 404、非目录 400），`res/content` / `res/names` / `fs/replace` 接受 `dir`；内容/替换把相对目录作为 ripgrep 路径参数（结果仍为工作区相对路径），名称搜索把 `rg --files` 与 BFS 遍历限定在该子树（保留空目录、不返回范围目录自身与祖先、路径查询兼容范围相对与工作区相对写法）。
-- **验证**：`host-smoke` 新增 9 项范围用例；`daemon-smoke` 复用路由增范围断言（19/19）；`standalone-ui-smoke` 新增目录右键搜索配置用例（创建、当前配置 ✓/书签高亮、切换默认配置重跑、复用配置、内容范围、恢复默认配置；35/35）；`phase4-smoke` 增 `dir` 归一化/比较断言；`run-all.ps1` 9 步全过；隔离 DSH Web 真机验证见任务笔记，证据 `tmp/evidence/search-in-dir-real/`。
+- **实际的过滤配置（可见的 include glob）**：新目录配置继承当前搜索选项，并把搜索配置里既有的「包含」过滤字段写成目录范围 glob `<目录>/**`（目录名中的 glob 元字符 `\ * ? [ ] { }` 与前导 `!` 会转义），因此打开「搜索过滤」面板即可看到/编辑该目录过滤行；名称搜索、内容搜索与工作区替换全部直接复用既有 `include` 过滤（ripgrep `--glob` 与名称搜索 `searchPathFilter`）生效，不新增搜索配置字段或 Host 路由参数（仍为 13 个配置字段）。按 `prefs.searchPresets` 条目的 `include` 是否包含该目录 glob 复用配置，不重复创建；切回其他配置或「恢复默认搜索配置」即清除目录范围；清除搜索词不改变当前配置。
+- **验证**：`phase4-smoke` 新增 `State.searchDirGlob` 归一化/元字符转义断言（6/6）；`standalone-ui-smoke` 新增目录配置用例（创建、配置菜单 ✓/书签高亮、过滤面板「包含」显示 `scope-dir/**`、无范围条/无隐藏 `dir` 字段、按目录复用不重复、名称/内容仅目录内命中、切默认配置全工作区重跑并清空 include、恢复默认；36/36）；`run-all.ps1` 9 步全过（host / daemon 19 等既有门禁保持通过）；隔离 DSH Web 真机 6/6（过滤面板显示 `scope-a/**`、名称只返回目录内 2 文件、切默认配置全工作区 4 文件、复用配置后内容搜索仅目录内 2 组、恢复默认清空 include、`diag.errors=[]`）。证据 `tmp/evidence/search-in-dir-real/`。
 
 ### 第四栏开关全局化（2026-12-23）
 
@@ -48,11 +79,15 @@
 
 ### 壁纸设置开关与 resize 开销优化（2026-12-23）
 
+> 已被上方「第四栏背景与壁纸自持（2026-12-24）」取代：第四栏不再桥接/依赖 dsh-wallpaper，透明度与壁纸均由插件自身设置控制；以下保留实现演进记录。
+
 - **第四栏设置页新增「壁纸」组**：透出开关（同时控制主界面与第四栏，经 `wsr:wallpaper` 桥转发到 dsh-wallpaper bundle）与暗纱浓度滑条（0–100%）；未装 dsh-wallpaper（纯皮肤插件 CSS 路线）时显示安装提示。shell 的 `wallpaper` context 补 `bridge/enabled/veil` 字段——**关态也上报桥状态**，开关关掉后仍可再开（此前关态早退会丢字段导致开关行消失）。独立直开（无 shell）不显示该组。
 - **resize 开销优化**：壁纸图字符串（data URL 可达 MB 级）此前随每次 context 重发（resize 拖拽时每秒多次）——现 shell 缓存解析结果（`dsh-wallpaper-change` 事件失效重建）、context 中对该帧已持有的图以「空串 + 真实长度（`imageLen`）」代替，guest 按长度命中本地缓存补全；`wsr:init`（新帧挂载）始终发全量。resize 期间的字符串分配与跨进程拷贝从 MB 级/次降为常数级。
 - **验证**：五 bundle 隔离实例真机 7/7（设置组渲染、开关往返主/客两侧联动、滑条 0.4 生效、elided 更新后 guest 保留已画图片）；`run-all.ps1` 9 步全过。证据 `tmp/evidence/wallpaper-4col/switch-{on,off}.png` + `switch-result.json`。
 
 ### 第四栏壁纸续接（2026-12-23）
+
+> 已被上方「第四栏背景与壁纸自持（2026-12-24）」取代：token 透明检测与 dsh-wallpaper-change 通知已移除，改为通用背景读取 + 第四栏自持透明度/壁纸设置；以下保留实现演进记录。
 
 - **问题**：第四栏是跨源 iframe（OOPIF）/ Desktop webview——独立合成表面**带不透明底**，主文档的 token 透明化穿不进去，壁纸在第四栏区域依旧被盖。抽层实验（iframe 隐藏后壁纸就在主文档侧）+ 像素采样证实这是渲染器层面的合成行为，不是 CSS 可解。
 - **方案（guest 自绘切片）**：shell 在 `wsr:init`/`wsr:context` 新增 `wallpaper` 字段——检测主文档 `--dsw-alias-bg-base` 是否已被置 transparent（dsh-wallpaper bundle 或皮肤插件 CSS 均可触发），并把解析后的壁纸 `background-image`（读主 body 计算，回退 `.dsw-skil-bg` 层）与几何参数一起传给独立 UI；guest 在自己 body 上按「`background-size` = 父视口、`background-position` = 负栏偏移」绘制同一张图的对应切片，跨源边界下实现**无缝续接**，同时 `data-wsr-wallpaper` 让独立 UI 的 `--bg`/`--panel`/`--panel-subtle` 转为 62% 半透明（`--bg-solid`/`--panel-solid`/`--panel-subtle-solid` 实色 + 派生重构），`.wsr-app` 不再叠加额外色层。

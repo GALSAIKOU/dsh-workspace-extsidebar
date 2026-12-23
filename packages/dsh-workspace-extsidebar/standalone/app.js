@@ -46,10 +46,66 @@
   var shellEventSource = State.createSource({ seq: 0, type: "", payload: null });
   var shellEventSeq = 0;
   var WEBVIEW_BRIDGE_PREFIX = "__WSR_WEBVIEW__:";
-  // Wallpaper reveal: the shell elides the (megabyte-scale) image string from
-  // context updates whenever this document already holds it — keep the last
-  // received image here, matched against the declared `imageLen`.
+  // Page-background wallpaper: the shell elides the (megabyte-scale) image
+  // string from context updates whenever this document already holds it — keep
+  // the last received image here, matched against the declared `imageLen`.
   var wallpaperImageCache = "";
+
+  /** Turn a raw URL/data URL into a CSS background-image value (pass through existing CSS functions). */
+  function wallpaperCssValue(raw) {
+    var value = typeof raw === "string" ? raw.trim() : "";
+    if (value === "") return "";
+    if (/^(url|image|image-set|linear-gradient|radial-gradient|conic-gradient)\(/i.test(value)) return value;
+    return 'url("' + value.replace(/\\/g, "%5C").replace(/"/g, "%22").replace(/[\r\n]/g, "") + '")';
+  }
+
+  /**
+   * Read a local image file into a data URL, downscaling/encoding oversized
+   * files with a canvas so the result stays comfortably inside plugin prefs.
+   */
+  function readWallpaperImageFile(file, callback) {
+    var reader = new FileReader();
+    reader.onerror = function () { callback("read"); };
+    reader.onload = function () {
+      var result = typeof reader.result === "string" ? reader.result : "";
+      if (result === "") {
+        callback("read");
+        return;
+      }
+      var image = new Image();
+      image.onerror = function () { callback("decode"); };
+      image.onload = function () {
+        var width = image.naturalWidth || 0;
+        var height = image.naturalHeight || 0;
+        var longest = Math.max(width, height);
+        if (longest <= 2048 && result.length <= 1200 * 1024) {
+          callback("", result);
+          return;
+        }
+        function encode(maxSide) {
+          var scale = Math.min(1, maxSide / Math.max(1, longest));
+          var canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(width * scale));
+          canvas.height = Math.max(1, Math.round(height * scale));
+          var context = canvas.getContext ? canvas.getContext("2d") : null;
+          if (!context) return "";
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          var output = "";
+          try { output = canvas.toDataURL("image/webp", 0.85); } catch (_noWebp) { output = ""; }
+          if (output.indexOf("data:image/") !== 0) {
+            try { output = canvas.toDataURL("image/jpeg", 0.85); } catch (_noJpeg) { output = ""; }
+          }
+          return output;
+        }
+        var encoded = encode(2048);
+        if (encoded.length > 2200 * 1024) encoded = encode(1600);
+        if (encoded.length > 2200 * 1024) encoded = encode(1280);
+        callback("", encoded || result);
+      };
+      image.src = result;
+    };
+    reader.readAsDataURL(file);
+  }
   var webviewEmbedded = (function () {
     try {
       return new URLSearchParams(location.search).get("wsr_embed") === "desktop";
@@ -840,6 +896,12 @@
     return Math.max(0, high);
   }
 
+  function lineStartOffsetForLine(starts, line) {
+    if (!Array.isArray(starts) || starts.length === 0) return 0;
+    var index = Math.max(0, Math.min(starts.length - 1, Math.floor(Number(line) || 1) - 1));
+    return typeof starts[index] === "number" ? starts[index] : 0;
+  }
+
   function textareaDisplayText(text) {
     return typeof text === "string" ? text.replace(/\r\n?/g, "\n") : "";
   }
@@ -1264,6 +1326,137 @@
     return false;
   }
 
+  function jsonlFirstVisibleLine(root, totalLines) {
+    if (!root) return 1;
+    var virtual = typeof root.getAttribute === "function" && root.getAttribute("data-virtual") === "true";
+    if (virtual === true) {
+      var scrollTop = typeof root.scrollTop === "number" ? root.scrollTop : 0;
+      var line = Math.floor(Math.max(0, scrollTop - 4) / JSONL_ROW_HEIGHT) + 1;
+      var total = parseInt(root.getAttribute("data-line-count") || "", 10);
+      if (!Number.isFinite(total) || total <= 0) total = totalLines;
+      if (Number.isFinite(total) && total > 0) line = Math.min(line, total);
+      return Math.max(1, line);
+    }
+    if (typeof root.querySelectorAll !== "function") return 1;
+    var rows = root.querySelectorAll("[data-jsonl-line]");
+    if (!rows || rows.length === 0) return 1;
+    var boxRect;
+    try {
+      boxRect = root.getBoundingClientRect();
+    } catch (_unavailable) {
+      return 1;
+    }
+    var topEdge = boxRect.top + 0.5;
+    var low = 0;
+    var high = rows.length;
+    while (low < high) {
+      var mid = (low + high) >> 1;
+      var rect;
+      try {
+        rect = rows[mid].getBoundingClientRect();
+      } catch (_unavailable2) {
+        return 1;
+      }
+      if (rect.bottom > topEdge) high = mid;
+      else low = mid + 1;
+    }
+    if (low >= rows.length) return Math.max(1, totalLines || 1);
+    var value = parseInt(rows[low].getAttribute("data-jsonl-line") || "", 10);
+    return Number.isFinite(value) && value > 0 ? value : 1;
+  }
+
+  function jsonlLineVisible(root, line) {
+    if (!root) return false;
+    var virtual = typeof root.getAttribute === "function" && root.getAttribute("data-virtual") === "true";
+    if (virtual === true) {
+      var scrollTop = typeof root.scrollTop === "number" ? root.scrollTop : 0;
+      var viewport = typeof root.clientHeight === "number" ? root.clientHeight : 0;
+      var top = 4 + (Math.max(1, line) - 1) * JSONL_ROW_HEIGHT;
+      return top + JSONL_ROW_HEIGHT > scrollTop && top < scrollTop + viewport;
+    }
+    if (typeof root.querySelector !== "function") return false;
+    var row = root.querySelector('[data-jsonl-line="' + String(line) + '"]');
+    if (!row) return false;
+    try {
+      var boxRect = root.getBoundingClientRect();
+      var rect = row.getBoundingClientRect();
+      return rect.bottom > boxRect.top + 0.5 && rect.top < boxRect.bottom - 0.5;
+    } catch (_unavailable) {
+      return false;
+    }
+  }
+
+  function markdownMatchRect(match) {
+    if (!match) return null;
+    try {
+      if (match.mark && typeof match.mark.getBoundingClientRect === "function") {
+        return match.mark.getBoundingClientRect();
+      }
+      if (match.node && typeof document !== "undefined" && document && typeof document.createRange === "function") {
+        var value = match.node.nodeValue || "";
+        var start = Math.max(0, Math.min(value.length, match.at));
+        var end = Math.max(start, Math.min(value.length, match.at + match.len));
+        if (end <= start) return null;
+        var range = document.createRange();
+        range.setStart(match.node, start);
+        range.setEnd(match.node, end);
+        var rect = range.getBoundingClientRect();
+        if (rect && (rect.height > 0 || rect.width > 0)) return rect;
+        var rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
+        if (rects && rects.length > 0) return rects[0];
+      }
+    } catch (_unavailable) {
+      return null;
+    }
+    return null;
+  }
+
+  function markdownScrollerOf(root) {
+    if (!root || typeof root.closest !== "function") return null;
+    return root.closest(".wsr-mdScroll");
+  }
+
+  function firstVisibleMarkdownMatchIndex(matches, root) {
+    if (!Array.isArray(matches) || matches.length === 0) return 0;
+    var scroller = markdownScrollerOf(root);
+    if (!scroller || typeof scroller.getBoundingClientRect !== "function") return 0;
+    var boxRect;
+    try {
+      boxRect = scroller.getBoundingClientRect();
+    } catch (_unavailable) {
+      return 0;
+    }
+    var topEdge = boxRect.top + 0.5;
+    // Matches are collected in document order, so their vertical positions
+    // are monotonic; binary search the first one at or below the viewport top.
+    var low = 0;
+    var high = matches.length;
+    while (low < high) {
+      var mid = (low + high) >> 1;
+      var rect = markdownMatchRect(matches[mid]);
+      if (rect !== null && rect.bottom > topEdge) high = mid;
+      else low = mid + 1;
+    }
+    if (low < matches.length) {
+      var found = markdownMatchRect(matches[low]);
+      if (found !== null && found.bottom > topEdge) return low;
+    }
+    return 0;
+  }
+
+  function markdownMatchVisible(match, root) {
+    var scroller = markdownScrollerOf(root);
+    if (!scroller) return false;
+    var rect = markdownMatchRect(match);
+    if (!rect) return false;
+    try {
+      var boxRect = scroller.getBoundingClientRect();
+      return rect.bottom > boxRect.top + 0.5 && rect.top < boxRect.bottom - 0.5;
+    } catch (_unavailable) {
+      return false;
+    }
+  }
+
   function findInMarkdownDom(root, query, matchCase, useRegex, patternError) {
     clearMarkdownFind(root);
     if (!root || query === "" || patternError !== null) return { matches: [], api: false };
@@ -1319,7 +1512,7 @@
     return { matches: marks.map(function (mark) { return { mark: mark }; }), api: false };
   }
 
-  function activateMarkdownMatch(matches, index) {
+  function activateMarkdownMatch(matches, index, skipScroll) {
     if (!Array.isArray(matches) || matches.length === 0) {
       try {
         if (typeof CSS !== "undefined" && CSS && CSS.highlights) CSS.highlights.delete("wsr-md-find-active");
@@ -1337,7 +1530,7 @@
         if (indexMark === index) mark.classList.add("wsr-mdHitActive");
         else mark.classList.remove("wsr-mdHitActive");
       }
-      if (match.mark && typeof match.mark.scrollIntoView === "function") {
+      if (skipScroll !== true && match.mark && typeof match.mark.scrollIntoView === "function") {
         match.mark.scrollIntoView({ block: "center", inline: "nearest" });
       }
       return;
@@ -1350,7 +1543,7 @@
       var active = new Highlight();
       active.add(range);
       CSS.highlights.set("wsr-md-find-active", active);
-      if (match.node.parentElement && typeof match.node.parentElement.scrollIntoView === "function") {
+      if (skipScroll !== true && match.node.parentElement && typeof match.node.parentElement.scrollIntoView === "function") {
         match.node.parentElement.scrollIntoView({ block: "center", inline: "nearest" });
       }
     } catch (_unavailable) {
@@ -1589,6 +1782,86 @@
         place();
         window.requestAnimationFrame(place);
       });
+    }
+  }
+
+  function codeFirstVisibleLine(box) {
+    if (!box || typeof box.querySelector !== "function") return 1;
+    var boxRect;
+    try {
+      boxRect = box.getBoundingClientRect();
+    } catch (_unavailable) {
+      return 1;
+    }
+    var topEdge = boxRect.top + 0.5;
+    function firstRowIn(container) {
+      if (!container || typeof container.querySelectorAll !== "function") return null;
+      var rows = container.querySelectorAll(".wsr-codeRow");
+      if (!rows || rows.length === 0) return null;
+      var low = 0;
+      var high = rows.length;
+      while (low < high) {
+        var mid = (low + high) >> 1;
+        var rect;
+        try {
+          rect = rows[mid].getBoundingClientRect();
+        } catch (_unavailable2) {
+          return null;
+        }
+        if (rect.bottom > topEdge) high = mid;
+        else low = mid + 1;
+      }
+      return low < rows.length ? rows[low] : null;
+    }
+    function lineOf(row) {
+      if (!row || typeof row.getAttribute !== "function") return 0;
+      var value = parseInt(row.getAttribute("data-line") || "", 10);
+      return Number.isFinite(value) && value > 0 ? value : 0;
+    }
+    var chunks = box.querySelectorAll(".wsr-codeChunk");
+    if (chunks && chunks.length > 0) {
+      var lowChunk = 0;
+      var highChunk = chunks.length;
+      while (lowChunk < highChunk) {
+        var midChunk = (lowChunk + highChunk) >> 1;
+        var chunkRect;
+        try {
+          chunkRect = chunks[midChunk].getBoundingClientRect();
+        } catch (_unavailable3) {
+          chunkRect = null;
+        }
+        if (chunkRect !== null && chunkRect.bottom > topEdge) highChunk = midChunk;
+        else lowChunk = midChunk + 1;
+      }
+      for (var chunkIndex = lowChunk; chunkIndex < chunks.length; chunkIndex += 1) {
+        var row = firstRowIn(chunks[chunkIndex]);
+        var line = lineOf(row);
+        if (line > 0) return line;
+        var nextRect;
+        try {
+          nextRect = chunks[chunkIndex].getBoundingClientRect();
+        } catch (_unavailable4) {
+          nextRect = null;
+        }
+        if (nextRect !== null && nextRect.top >= boxRect.bottom) break;
+      }
+    }
+    var fallbackRow = firstRowIn(box);
+    var fallbackLine = lineOf(fallbackRow);
+    return fallbackLine > 0 ? fallbackLine : 1;
+  }
+
+  function codeLineVisible(box, line) {
+    if (!box || typeof box.querySelector !== "function") return false;
+    var row = box.querySelector('.wsr-codeRow[data-line="' + String(line) + '"]');
+    if (!row) return false;
+    try {
+      var boxRect = box.getBoundingClientRect();
+      var rect = row.getBoundingClientRect();
+      if (rect.height <= 0 && rect.width <= 0) return false;
+      return rect.bottom > boxRect.top + 0.5 && rect.top < boxRect.bottom - 0.5;
+    } catch (_unavailable) {
+      return false;
     }
   }
 
@@ -1957,6 +2230,64 @@
             );
           }),
         ),
+      ),
+    );
+  }
+
+  function FilterDialog(props) {
+    var t = props.t;
+    var overlayRef = useRef(null);
+    var onCloseRef = useRef(props.onClose);
+    onCloseRef.current = props.onClose;
+    useEffect(function () {
+      function onKey(event) {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        var node = overlayRef.current;
+        if (!node) return;
+        var overlays = document.querySelectorAll(".wsr-overlay");
+        if (overlays.length > 0 && overlays[overlays.length - 1] !== node) return;
+        event.preventDefault();
+        if (typeof onCloseRef.current === "function") onCloseRef.current();
+      }
+      window.addEventListener("keydown", onKey);
+      return function () { window.removeEventListener("keydown", onKey); };
+    }, []);
+    return h(
+      "div",
+      {
+        className: "wsr-overlay wsr-filterOverlay",
+        role: "presentation",
+        ref: overlayRef,
+        onMouseDown: function (event) {
+          if (event.target === event.currentTarget && typeof onCloseRef.current === "function") onCloseRef.current();
+        },
+      },
+      h(
+        "div",
+        {
+          className: "wsr-dialog wsr-filters",
+          role: "dialog",
+          "aria-modal": "true",
+          "aria-label": props.title || "filters",
+        },
+        h(
+          "div",
+          { className: "wsr-filterHead" },
+          h("div", { className: "wsr-dialogTitle" }, props.title || ""),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-iconBtn wsr-filterClose",
+              "aria-label": props.closeLabel || "close",
+              title: props.closeLabel || "close",
+              onClick: function () { if (typeof onCloseRef.current === "function") onCloseRef.current(); },
+            },
+            h(Icon, { name: "close", size: 12 }),
+          ),
+        ),
+        h("div", { className: "wsr-filterBody" }, props.children),
+        h("div", { className: "wsr-filterFoot" }, props.footer),
       ),
     );
   }
@@ -2577,14 +2908,213 @@
     );
   }
 
+  function AppearanceSettings(props) {
+    var t = props.t;
+    var prefs = props.prefs;
+    var commitPrefs = props.commitPrefs;
+    var appearance = prefs.appearance || State.DEFAULT_APPEARANCE;
+    var fileInputRef = useRef(null);
+    var urlPair = useState(appearance.image.indexOf("data:") === 0 ? "" : appearance.image);
+    var urlText = urlPair[0];
+    var setUrlText = urlPair[1];
+    var errorPair = useState("");
+    var errorText = errorPair[0];
+    var setErrorText = errorPair[1];
+    useEffect(function () {
+      setUrlText(appearance.image.indexOf("data:") === 0 ? "" : appearance.image);
+    }, [appearance.image]);
+    function commit(next) {
+      commitPrefs({ appearance: Object.assign({}, appearance, next) });
+    }
+    function opacityButton(value, label) {
+      return h(
+        Button,
+        {
+          variant: appearance.opacity === value ? "primary" : "subtle",
+          size: "sm",
+          "data-opacity-choice": value,
+          onClick: function () { commit({ opacity: value }); },
+        },
+        label,
+      );
+    }
+    function applyUrlInput() {
+      var next = urlText.trim();
+      if (next === appearance.image) return;
+      commit({ image: next });
+    }
+    function onFileChange(event) {
+      var input = event && event.currentTarget;
+      var file = input && input.files && input.files[0];
+      if (!file) return;
+      setErrorText("");
+      readWallpaperImageFile(file, function (error, dataUrl) {
+        if (input) {
+          try { input.value = ""; } catch (_clearFailed) { /* ignore */ }
+        }
+        if (error !== "" || typeof dataUrl !== "string" || dataUrl === "") {
+          setErrorText(t("settings.wallpaperReadFailed"));
+          return;
+        }
+        setUrlText("");
+        commit({ image: dataUrl, wallpaper: "custom" });
+      });
+    }
+    var custom = appearance.wallpaper === "custom";
+    var isDataUrl = appearance.image.indexOf("data:") === 0;
+    return h(
+      "div",
+      { className: "wsr-settingGroup", "data-appearance-group": "true" },
+      h("div", { className: "wsr-settingGroupTitle" }, t("settings.wallpaper")),
+      h(
+        "div",
+        { className: "wsr-settingRow" },
+        h(
+          "span",
+          { className: "wsr-settingText" },
+          h("span", { className: "wsr-settingLabel" }, t("settings.opacity")),
+          h("span", { className: "wsr-settingHint" }, t("settings.opacityHint")),
+        ),
+        h(
+          "div",
+          { className: "wsr-choiceRow" },
+          opacityButton("opaque", t("settings.opacityOpaque")),
+          opacityButton("semi", t("settings.opacitySemi")),
+          opacityButton("transparent", t("settings.opacityTransparent")),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-settingRow" },
+        h(
+          "span",
+          { className: "wsr-settingText" },
+          h("span", { className: "wsr-settingLabel" }, t("settings.wallpaperSource")),
+          h(
+            "span",
+            { className: "wsr-settingHint" },
+            appearance.wallpaper === "page"
+              ? t("settings.wallpaperFollowHint")
+              : custom
+                ? t("settings.wallpaperCustomHint")
+                : "",
+          ),
+        ),
+        h(
+          "select",
+          {
+            className: "wsr-setSelect",
+            value: appearance.wallpaper,
+            "aria-label": t("settings.wallpaperSource"),
+            "data-wallpaper-source": "true",
+            onChange: function (event) {
+              var value = event.target.value;
+              commit({ wallpaper: value === "custom" || value === "none" ? value : "page" });
+            },
+          },
+          h("option", { value: "page" }, t("settings.wallpaperSourcePage")),
+          h("option", { value: "custom" }, t("settings.wallpaperSourceCustom")),
+          h("option", { value: "none" }, t("settings.wallpaperSourceNone")),
+        ),
+      ),
+      custom
+        ? [
+            h(
+              "div",
+              { className: "wsr-settingRow wsr-wallpaperRow" },
+              h(
+                "span",
+                { className: "wsr-settingText" },
+                h("span", { className: "wsr-settingLabel" }, t("settings.wallpaperUrl")),
+                isDataUrl ? h("span", { className: "wsr-settingHint", "data-wallpaper-local": "true" }, t("settings.wallpaperLocalPicked")) : null,
+              ),
+              h(
+                "div",
+                { className: "wsr-wallpaperControls" },
+                h("input", {
+                  className: "wsr-input wsr-wallpaperUrl",
+                  type: "text",
+                  value: urlText,
+                  placeholder: t("settings.wallpaperUrlPlaceholder"),
+                  "aria-label": t("settings.wallpaperUrl"),
+                  onChange: function (event) { setUrlText(event.target.value); },
+                  onBlur: applyUrlInput,
+                  onKeyDown: function (event) {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      applyUrlInput();
+                    }
+                  },
+                }),
+                h(
+                  Button,
+                  {
+                    variant: "subtle",
+                    size: "sm",
+                    "data-wallpaper-choose": "true",
+                    onClick: function () {
+                      var input = fileInputRef.current;
+                      if (input && typeof input.click === "function") input.click();
+                    },
+                  },
+                  t("settings.wallpaperChoose"),
+                ),
+                h(
+                  Button,
+                  {
+                    variant: "ghost",
+                    size: "sm",
+                    "data-wallpaper-clear": "true",
+                    onClick: function () {
+                      setErrorText("");
+                      setUrlText("");
+                      commit({ image: "" });
+                    },
+                  },
+                  t("settings.wallpaperClear"),
+                ),
+              ),
+            ),
+            h("input", {
+              ref: fileInputRef,
+              type: "file",
+              accept: "image/*",
+              className: "wsr-wallpaperFile",
+              "data-wallpaper-file": "true",
+              onChange: onFileChange,
+            }),
+            errorText !== ""
+              ? h("div", { className: "wsr-settingHint", "data-wallpaper-error": "true" }, errorText)
+              : null,
+          ]
+        : null,
+      h(
+        "div",
+        { className: "wsr-settingRow" },
+        h("span", { className: "wsr-settingText" }, h("span", { className: "wsr-settingLabel" }, t("settings.wallpaperVeil"))),
+        h("input", {
+          className: "wsr-setRange",
+          type: "range",
+          min: "0",
+          max: "100",
+          step: "5",
+          value: String(Math.round((appearance.veil || 0) * 100)),
+          "aria-label": t("settings.wallpaperVeil"),
+          onChange: function (event) {
+            var percent = Number(event.target.value);
+            if (!isFinite(percent)) return;
+            commit({ veil: percent / 100 });
+          },
+        }),
+      ),
+    );
+  }
+
   function SettingsSheet(props) {
     var t = props.t;
     var prefs = props.prefs;
     var commitPrefs = props.commitPrefs;
     var vcsTools = State.useSource(vcsToolsSource, function (value) { return value; });
-    var wallpaper = State.useSource(shellContextSource, function (value) {
-      return value !== null && value !== undefined && value.wallpaper ? value.wallpaper : null;
-    });
     function themeButton(value, label) {
       return h(
         Button,
@@ -2668,50 +3198,7 @@
             themeButton("dark", t("settings.themeDark")),
           ),
         ),
-        h(
-          "div",
-          { className: "wsr-settingGroup" },
-          h("div", { className: "wsr-settingGroupTitle" }, t("settings.wallpaper")),
-          wallpaper !== null && wallpaper.bridge
-            ? [
-                h(SettingsToggleRow, {
-                  title: t("settings.wallpaperReveal"),
-                  hint: t("settings.wallpaperRevealHint"),
-                  checked: wallpaper.enabled,
-                  onChange: function (next) { postToShell("wsr:wallpaper", { patch: { enabled: next } }); },
-                }),
-                h(
-                  "div",
-                  { className: "wsr-settingRow" },
-                  h(
-                    "span",
-                    { className: "wsr-settingText" },
-                    h("span", { className: "wsr-settingLabel" }, t("settings.wallpaperVeil")),
-                  ),
-                  h("input", {
-                    className: "wsr-setRange",
-                    type: "range",
-                    min: "0",
-                    max: "100",
-                    step: "5",
-                    value: String(Math.round(wallpaper.veil * 100)),
-                    "aria-label": t("settings.wallpaperVeil"),
-                    onChange: function (event) {
-                      var percent = Number(event.target.value);
-                      if (!isFinite(percent)) return;
-                      postToShell("wsr:wallpaper", { patch: { veil: percent / 100 } });
-                    },
-                  }),
-                ),
-              ]
-            : [
-                h(
-                  "div",
-                  { className: "wsr-settingHint" },
-                  t("settings.wallpaperBridgeHint"),
-                ),
-              ],
-        ),
+        h(AppearanceSettings, { t: t, prefs: prefs, commitPrefs: commitPrefs }),
         h(
           "div",
           { className: "wsr-settingGroup" },
@@ -2946,6 +3433,7 @@
                   shortcuts: Object.assign({}, State.DEFAULT_SHORTCUTS),
                   tortoise: { enabled: true, hidden: { svn: [], git: [] } },
                   search: State.DEFAULT_SEARCH_PREFS,
+                  appearance: Object.assign({}, State.DEFAULT_APPEARANCE),
                 });
               },
             },
@@ -3489,6 +3977,38 @@
       return padding.top + (prefix[boundedIndex] || 0) * lineHeight;
     }
 
+    function visibleLineRange() {
+      var area = areaRef.current;
+      if (area === null || area === undefined) return { startLine: 1, endLine: 1 };
+      if (typeof syncLayoutRef.current === "function") syncLayoutRef.current();
+      var layout = wrapLayoutRef.current;
+      if (layout === null || layout === undefined) return { startLine: 1, endLine: 1 };
+      var count = numberCount;
+      if (count <= 0) return { startLine: 1, endLine: 1 };
+      var padding = readAreaPadding();
+      var lineHeight = layout.lineHeight > 0 ? layout.lineHeight : 18;
+      var scrollTop = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+      var viewport = typeof area.clientHeight === "number" ? area.clientHeight : 0;
+      ensureWrapViewport(layout, padding, scrollTop, viewport, 0);
+      var prefix = layout.prefix;
+      var maxPrefix = Math.min(layout.maxPrefix, layout.lines.length);
+      var searchHi = layout.measuredPrefix < maxPrefix ? Math.min(count, layout.measuredPrefix + 1) : count;
+      function upperBound(targetY) {
+        var low = 0;
+        var high = searchHi;
+        while (low < high) {
+          var mid = (low + high) >> 1;
+          var top = padding.top + (prefix[mid] || 0) * lineHeight;
+          if (top <= targetY) low = mid + 1;
+          else high = mid;
+        }
+        return low;
+      }
+      var startLine = Math.max(1, Math.min(count, upperBound(scrollTop)));
+      var endLine = Math.max(startLine, Math.min(count, upperBound(Math.max(0, scrollTop + viewport - 0.5))));
+      return { startLine: startLine, endLine: endLine };
+    }
+
     function paintEditorNumbers(force) {
       var area = areaRef.current;
       var gutter = gutterRef.current;
@@ -3616,6 +4136,7 @@
       numberCount: numberCount,
       draftLineCount: draftLineCount,
       editorLineTop: editorLineTop,
+      visibleLineRange: visibleLineRange,
       scrollToLine: scrollToLine,
       syncScroll: syncScroll,
       refresh: function () {
@@ -3748,6 +4269,9 @@
     var mdFindCountPair = useState(0);
     var mdFindCount = mdFindCountPair[0];
     var setMdFindCount = mdFindCountPair[1];
+    var findAnchorPendingPair = useState(false);
+    var findAnchorPending = findAnchorPendingPair[0];
+    var setFindAnchorPending = findAnchorPendingPair[1];
 
     var goToOpenPair = useState(false);
     var goToOpen = goToOpenPair[0];
@@ -3791,6 +4315,9 @@
     var mdFindRef = useRef({ matches: [], api: false });
     var scannerRef = useRef(null);
     var lastEditorRevealRef = useRef(-1);
+    var findAnchorRef = useRef(null);
+    var suppressFindRevealRef = useRef(false);
+    var findAnchorCaptureRef = useRef(null);
     var editorLayout = useEditorLineLayout({
       areaRef: editorRef,
       editing: editing === true,
@@ -4042,9 +4569,32 @@
     }, [showMarkdown, mdHtml, findQuery, findMatchCase, findUseRegex, findPatternError, editing]);
 
     useEffect(function () {
+      if (findAnchorPending !== true || showMarkdown !== true) return;
+      if (findOpen !== true || findQuery === "" || findPatternError !== null) {
+        findAnchorRef.current = null;
+        suppressFindRevealRef.current = false;
+        setFindAnchorPending(false);
+        return;
+      }
+      var matches = mdFindRef.current && Array.isArray(mdFindRef.current.matches) ? mdFindRef.current.matches : [];
+      var preferred = firstVisibleMarkdownMatchIndex(matches, mdBodyRef.current);
+      findAnchorRef.current = null;
+      suppressFindRevealRef.current = true;
+      setFindIndex(preferred);
+      setFindAnchorPending(false);
+    }, [findAnchorPending, showMarkdown, findOpen, findQuery, findPatternError, mdFindCount, mdHtml, editing]);
+
+    useEffect(function () {
       if (showMarkdown !== true) return;
-      activateMarkdownMatch(mdFindRef.current.matches, activeIndex);
-    }, [showMarkdown, activeIndex, mdFindCount, mdHtml, findQuery, editing]);
+      if (findAnchorPending === true) return;
+      var matches = mdFindRef.current.matches;
+      var skipScroll = false;
+      if (suppressFindRevealRef.current === true) {
+        suppressFindRevealRef.current = false;
+        skipScroll = markdownMatchVisible(matches[activeIndex], mdBodyRef.current);
+      }
+      activateMarkdownMatch(matches, activeIndex, skipScroll);
+    }, [showMarkdown, activeIndex, mdFindCount, mdHtml, findQuery, editing, findAnchorPending]);
 
     useEffect(function () {
       var job = scanner;
@@ -4065,17 +4615,63 @@
     }, [scanner, findQuery, findPatternError]);
 
     useEffect(function () {
+      if (findAnchorPending !== true) return;
+      if (findOpen !== true || findQuery === "" || findPatternError !== null) {
+        findAnchorRef.current = null;
+        suppressFindRevealRef.current = false;
+        setFindAnchorPending(false);
+        return;
+      }
+      if (showMarkdown === true) return;
+      var anchor = findAnchorRef.current;
+      if (anchor === null || anchor === undefined) {
+        setFindAnchorPending(false);
+        return;
+      }
+      var offset = typeof anchor.offset === "number" ? anchor.offset : 0;
+      var matches = rawMatches;
+      var preferred = -1;
+      for (var index = 0; index < matches.length; index += 1) {
+        if (matches[index].at >= offset) {
+          preferred = index;
+          break;
+        }
+      }
+      if (preferred < 0) {
+        if (scanner === null || scanner.complete !== true) return;
+        if (matches.length === 0) {
+          findAnchorRef.current = null;
+          setFindAnchorPending(false);
+          return;
+        }
+        preferred = 0;
+      }
+      findAnchorRef.current = null;
+      suppressFindRevealRef.current = true;
+      setFindIndex(preferred);
+      setFindAnchorPending(false);
+    }, [findAnchorPending, findOpen, findQuery, findPatternError, showMarkdown, rawMatches, scanner, scanVersion]);
+
+    useEffect(function () {
       if (findOpen !== true || findQuery === "" || findPatternError !== null) return;
       if (editing === true || showMarkdown === true || showHtml === true) return;
+      if (findAnchorPending === true) return;
       if (activeIndex < 0 || !currentMatch) return;
       var line = lineIndexForOffset(lineStarts, currentMatch.at) + 1;
+      if (suppressFindRevealRef.current === true) {
+        suppressFindRevealRef.current = false;
+        var visible = showJsonl === true
+          ? jsonlLineVisible(jsonlRef.current, line)
+          : showCode === true ? codeLineVisible(codeRef.current, line) : false;
+        if (visible === true) return;
+      }
       if (showJsonl === true) {
         scrollJsonlToPhysicalLine(jsonlRef.current, line);
         if (jsonlRef.current) setJsonlScrollTop(jsonlRef.current.scrollTop);
       } else if (showCode === true) {
         scrollToLine(line);
       }
-    }, [findOpen, findQuery, findPatternError, editing, showMarkdown, showHtml, showJsonl, showCode, activeIndex, currentMatch, lineStarts]);
+    }, [findOpen, findQuery, findPatternError, editing, showMarkdown, showHtml, showJsonl, showCode, activeIndex, currentMatch, lineStarts, findAnchorPending]);
 
     useEffect(function () {
       if (findNavTick <= 0 || lastEditorRevealRef.current === findNavTick) return;
@@ -4089,6 +4685,28 @@
       editorLayout.scrollToLine(area, line);
       syncEditorHighlightScroll();
     }, [findNavTick, findOpen, editing, findPatternError, activeIndex, currentMatch]);
+
+    useEffect(function () {
+      if (suppressFindRevealRef.current !== true) return;
+      if (findAnchorPending === true) return;
+      if (findOpen !== true || findQuery === "" || findPatternError !== null) {
+        suppressFindRevealRef.current = false;
+        return;
+      }
+      if (editing !== true || editorReady !== true) return;
+      if (activeIndex < 0 || !currentMatch) {
+        suppressFindRevealRef.current = false;
+        return;
+      }
+      suppressFindRevealRef.current = false;
+      var line = lineIndexForOffset(physicalLineStarts(draftRef.current), currentMatch.at) + 1;
+      var range = typeof editorLayout.visibleLineRange === "function" ? editorLayout.visibleLineRange() : null;
+      if (range !== null && line >= range.startLine && line <= range.endLine) return;
+      var area = editorRef.current;
+      if (!area) return;
+      editorLayout.scrollToLine(area, line);
+      syncEditorHighlightScroll();
+    }, [findAnchorPending, editing, editorReady, findOpen, findQuery, findPatternError, activeIndex, currentMatch]);
 
     useEffect(function () {
       recomputeEditorFindHighlight();
@@ -4141,6 +4759,7 @@
         var detail = event && event.detail;
         if (!detail || detail.paneIndex !== paneIndex) return;
         if (typeof detail.selection === "string" && detail.selection.trim() !== "") {
+          armFindAnchor();
           setFindQuery(detail.selection.replace(/\s+/g, " ").trim());
           setFindIndex(0);
         }
@@ -4332,8 +4951,42 @@
       });
     }
 
+    function captureFindAnchor() {
+      if (showMarkdown === true) return { kind: "markdown" };
+      if (editing === true) {
+        var editorRange = typeof editorLayout.visibleLineRange === "function"
+          ? editorLayout.visibleLineRange()
+          : { startLine: 1, endLine: 1 };
+        return { kind: "offset", offset: rawLineStartOffset(draftRef.current, editorRange.startLine) };
+      }
+      if (showJsonl === true) {
+        var jsonlLine = jsonlFirstVisibleLine(jsonlRef.current, lineCount);
+        return { kind: "offset", offset: lineStartOffsetForLine(lineStarts, jsonlLine) };
+      }
+      if (showCode === true) {
+        var codeLine = codeFirstVisibleLine(codeRef.current);
+        return { kind: "offset", offset: lineStartOffsetForLine(lineStarts, codeLine) };
+      }
+      return { kind: "offset", offset: 0 };
+    }
+    findAnchorCaptureRef.current = captureFindAnchor;
+
+    function armFindAnchor() {
+      var capture = findAnchorCaptureRef.current;
+      findAnchorRef.current = typeof capture === "function" ? capture() : { kind: "offset", offset: 0 };
+      suppressFindRevealRef.current = false;
+      setFindAnchorPending(true);
+    }
+
+    function resetFindAnchor() {
+      findAnchorRef.current = null;
+      suppressFindRevealRef.current = false;
+      setFindAnchorPending(false);
+    }
+
     function openFind(selection) {
       if (typeof selection === "string" && selection.trim() !== "") {
+        armFindAnchor();
         setFindQuery(selection.replace(/\s+/g, " ").trim());
         setFindIndex(0);
       }
@@ -4342,6 +4995,7 @@
     }
 
     function closeFind() {
+      resetFindAnchor();
       setFindOpen(false);
       setFindQuery("");
       setFindIndex(0);
@@ -4350,12 +5004,15 @@
 
     function changeFindQuery(value) {
       setFindQuery(value);
+      if (typeof value === "string" && value !== "") armFindAnchor();
+      else resetFindAnchor();
       setFindIndex(0);
     }
 
     function stepFind(delta) {
       if (findPatternError !== null) return;
       var count = totalMatches;
+      var baseIndex = activeIndex;
       if (showMarkdown !== true) {
         var job = scannerRef.current;
         if (job && findQuery !== "") {
@@ -4364,16 +5021,39 @@
             setScanVersion(function (value) { return value + 1; });
           }
           count = job.length;
+          if (findAnchorPending === true) {
+            var anchor = findAnchorRef.current;
+            var offset = anchor && typeof anchor.offset === "number" ? anchor.offset : 0;
+            var preferred = -1;
+            for (var index = 0; index < job.length; index += 1) {
+              var item = job.get(index);
+              if (item && item.at >= offset) {
+                preferred = index;
+                break;
+              }
+            }
+            if (preferred < 0) preferred = 0;
+            baseIndex = preferred;
+            findAnchorRef.current = null;
+            suppressFindRevealRef.current = false;
+            setFindAnchorPending(false);
+          }
         }
+      } else if (findAnchorPending === true) {
+        var mdMatches = mdFindRef.current && Array.isArray(mdFindRef.current.matches) ? mdFindRef.current.matches : [];
+        baseIndex = firstVisibleMarkdownMatchIndex(mdMatches, mdBodyRef.current);
+        findAnchorRef.current = null;
+        suppressFindRevealRef.current = false;
+        setFindAnchorPending(false);
       }
       if (count <= 0) return;
-      var base = activeIndex < 0 ? 0 : Math.min(activeIndex, count - 1);
+      var base = baseIndex < 0 ? 0 : Math.min(baseIndex, count - 1);
       var next = ((base + delta) % count + count) % count;
       setFindIndex(next);
       setFindNavTick(function (value) { return value + 1; });
     }
 
-    var canApplyReplace = editing === true && findQuery !== "" && findPatternError === null && activeIndex >= 0 && saving !== true;
+    var canApplyReplace = editing === true && findQuery !== "" && findPatternError === null && findAnchorPending !== true && activeIndex >= 0 && saving !== true;
 
     function replaceCurrent() {
       if (!canApplyReplace || !currentMatch) return;
@@ -4390,6 +5070,7 @@
       if (editing !== true || findQuery === "" || findPatternError !== null) return;
       var next = finderReplaceAll(draftRef.current, findQuery, replaceValue, findMatchCase, findUseRegex);
       setDraftValue(next);
+      resetFindAnchor();
       setFindIndex(0);
     }
 
@@ -4714,11 +5395,13 @@
           error: findPatternError,
           matchCase: findMatchCase,
           onToggleMatchCase: function () {
+            if (findQuery !== "") armFindAnchor();
             setFindMatchCase(function (value) { return !value; });
             setFindIndex(0);
           },
           useRegex: findUseRegex,
           onToggleRegex: function () {
+            if (findQuery !== "") armFindAnchor();
             setFindUseRegex(function (value) { return !value; });
             setFindIndex(0);
           },
@@ -5476,6 +6159,8 @@
   function SearchResults(props) {
     var search = props.search;
     var t = props.t;
+    var onFileDragStart = props.onFileDragStart;
+    var onFileDragEnd = props.onFileDragEnd;
     var expandedPair = useState({});
     var expanded = expandedPair[0];
     var setExpanded = expandedPair[1];
@@ -5780,6 +6465,13 @@
                 className: "wsr-searchRow",
                 title: match.path,
                 "data-selected": selectedSet[match.path] === true ? "true" : undefined,
+                draggable: isDir === true ? undefined : true,
+                onDragStart: isDir === true ? undefined : function (event) {
+                  if (typeof onFileDragStart === "function") onFileDragStart(match.path, 1, event);
+                },
+                onDragEnd: isDir === true ? undefined : function () {
+                  if (typeof onFileDragEnd === "function") onFileDragEnd();
+                },
                 onClick: function (event) {
                   if (event && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault();
@@ -5839,6 +6531,13 @@
                 title: group.path,
                 "aria-expanded": isCollapsed === true ? "false" : "true",
                 "data-selected": selectedSet[group.path] === true ? "true" : undefined,
+                draggable: true,
+                onDragStart: function (event) {
+                  if (typeof onFileDragStart === "function") onFileDragStart(group.path, firstLine, event);
+                },
+                onDragEnd: function () {
+                  if (typeof onFileDragEnd === "function") onFileDragEnd();
+                },
                 onClick: function (event) {
                   if (event && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault();
@@ -5900,6 +6599,13 @@
                   className: "wsr-hitRow",
                   title: tf(t, "search.hitAt", { line: String(item.line) }),
                   "data-selected": selectedSet[group.path] === true ? "true" : undefined,
+                  draggable: true,
+                  onDragStart: function (event) {
+                    if (typeof onFileDragStart === "function") onFileDragStart(group.path, row.line, event);
+                  },
+                  onDragEnd: function () {
+                    if (typeof onFileDragEnd === "function") onFileDragEnd();
+                  },
                   onClick: function (event) {
                     if (event && (event.ctrlKey || event.metaKey)) {
                       event.preventDefault();
@@ -6178,6 +6884,8 @@
     var refreshing = props.refreshing;
     var onOpenFile = props.onOpenFile;
     var onOpenPath = props.onOpenPath;
+    var onFileDragStart = props.onFileDragStart;
+    var onFileDragEnd = props.onFileDragEnd;
     var dirtyKeys = props.dirtyKeys;
     var setStatus = props.setStatus;
     var onFilesChanged = props.onFilesChanged;
@@ -6301,7 +7009,6 @@
       return [
         String(rawQuery === undefined || rawQuery === null ? "" : rawQuery),
         value.mode === "content" ? "content" : "name",
-        value.dir || "",
         value.include || "",
         value.exclude || "",
         value.caseSensitive === true ? "1" : "0",
@@ -6434,15 +7141,18 @@
 
     /**
      * Tree folder context menu action: reuse the existing saved search-config
-     * mechanism (`prefs.searchPresets`). Add (or reuse) a config scoped to the
-     * folder and switch to it through `applySearchSetup`, so it appears in the
-     * bookmark config menu, becomes the active ✓ config and reruns any query.
+     * mechanism (`prefs.searchPresets`). Add (or reuse) a config whose visible
+     * include filter is scoped to the folder (`dir/**`) and switch to it
+     * through `applySearchSetup`, so it appears in the bookmark config menu,
+     * becomes the active ✓ config, shows the folder glob in the filter panel
+     * and reruns any query.
      */
     function searchInDir(rawDir) {
       var dir = typeof State.normalizeSearchScope === "function"
         ? State.normalizeSearchScope(rawDir)
         : String(rawDir || "");
-      if (dir === "") return;
+      var dirGlob = typeof State.searchDirGlob === "function" ? State.searchDirGlob(dir) : "";
+      if (dir === "" || dirGlob === "") return;
       if (narrowFiles === true) {
         if (narrowTreeVisible !== true && typeof onNarrowShowTree === "function") onNarrowShowTree();
       } else if (tabsRef.current.treeCollapsed === true) {
@@ -6451,12 +7161,19 @@
       if (tabsRef.current.fileBarCollapsed === true) {
         setTabs(function (prev) { return State.setFileBarCollapsed(prev, false); });
       }
+      function presetHasDirGlob(preset) {
+        if (preset === null || preset === undefined || typeof preset.include !== "string") return false;
+        return preset.include.split(/\r?\n/).some(function (line) { return line.trim() === dirGlob; });
+      }
       var latest = prefsRef.current;
       var presets = Array.isArray(latest.searchPresets) ? latest.searchPresets.slice() : [];
-      var existing = presets.find(function (preset) { return preset.dir === dir; }) || null;
+      var existing = presets.find(function (preset) { return presetHasDirGlob(preset); }) || null;
       if (existing === null) {
         var config = State.normalizeSearchPrefs(latest.search);
-        config.dir = dir;
+        // A directory config is a real filter config: its visible include
+        // glob is the folder scope (existing include filters cannot be ANDed
+        // with an include glob, so they are replaced by the folder scope).
+        config.include = dirGlob;
         var baseName = tf(t, "search.dirPresetName", { dir: dir });
         var name = baseName;
         var serial = 2;
@@ -6503,7 +7220,6 @@
       var base = {
         sessionId: sessionId,
         q: trimmed,
-        dir: typeof prefsNow.dir === "string" ? prefsNow.dir : "",
         case: prefsNow.caseSensitive === true ? "1" : "0",
         caseSensitive: prefsNow.caseSensitive === true ? "1" : "0",
         wholeWord: prefsNow.wholeWord === true ? "1" : "0",
@@ -7016,7 +7732,6 @@
         files: current.groups.length,
         count: current.totalHits || 0,
         sample: sample,
-        scope: typeof prefsRef.current.search.dir === "string" ? prefsRef.current.search.dir : "",
       });
     }
 
@@ -7121,7 +7836,6 @@
           {
             sessionId: sessionId,
             q: trimmed,
-            dir: typeof prefsNow.dir === "string" ? prefsNow.dir : "",
             replacement: replaceValue,
             caseSensitive: prefsNow.caseSensitive === true,
             wholeWord: prefsNow.wholeWord === true,
@@ -7396,6 +8110,13 @@
           title: title,
           "data-entry-type": row.type,
           "aria-expanded": isDir ? (row.open ? "true" : "false") : undefined,
+          draggable: isDir ? undefined : true,
+          onDragStart: isDir ? undefined : function (event) {
+            if (typeof onFileDragStart === "function") onFileDragStart(row.path, 1, event);
+          },
+          onDragEnd: isDir ? undefined : function () {
+            if (typeof onFileDragEnd === "function") onFileDragEnd();
+          },
           onClick: function (event) { onTreeRowClick(row, targetPath, event); },
           onContextMenu: function (event) { openTreeMenu(row, targetPath, event); },
         },
@@ -7442,6 +8163,8 @@
         onDismissReport: function () { setReplaceReport(null); },
         onAskReplace: askReplace,
         onOpenFile: onOpenFile,
+        onFileDragStart: onFileDragStart,
+        onFileDragEnd: onFileDragEnd,
         onRevealDir: revealDirectory,
         onClear: clearSearch,
         onStop: stopSearch,
@@ -7453,8 +8176,70 @@
 
     var filterPanel = filtersOpen === true
       ? h(
-          "div",
-          { className: "wsr-filters" },
+          FilterDialog,
+          {
+            t: t,
+            title: t("search.filterTitle"),
+            closeLabel: t("search.filterClose"),
+            onClose: function () { setFiltersOpen(false); },
+            footer: [
+              h(
+                Button,
+                {
+                  key: "save",
+                  variant: "ghost",
+                  size: "sm",
+                  onClick: function () {
+                    var active = prefsRef.current.searchPresets.find(function (preset) {
+                      return State.sameSearchPrefs(preset, prefsRef.current.search);
+                    });
+                    setPresetPrompt({
+                      title: t("search.preset.name"),
+                      placeholder: t("search.preset.placeholder"),
+                      initialValue: active ? active.name : "",
+                    });
+                  },
+                },
+                t("search.preset.saveShort"),
+              ),
+              h(
+                Button,
+                {
+                  key: "reset",
+                  variant: "ghost",
+                  size: "sm",
+                  onClick: function () {
+                    var defaults = State.DEFAULT_SEARCH_PREFS;
+                    updateSearchPref({
+                      include: defaults.include,
+                      exclude: defaults.exclude,
+                      caseSensitive: defaults.caseSensitive,
+                      wholeWord: defaults.wholeWord,
+                      regex: defaults.regex,
+                      includeHidden: defaults.includeHidden,
+                      respectGitignore: defaults.respectGitignore,
+                      excludeVcsDirs: defaults.excludeVcsDirs,
+                      excludeNodeModules: defaults.excludeNodeModules,
+                      excludeBinary: defaults.excludeBinary,
+                      noFollowSymlinks: defaults.noFollowSymlinks,
+                      respectDotIgnore: defaults.respectDotIgnore,
+                    });
+                  },
+                },
+                t("search.filterReset"),
+              ),
+              h(
+                Button,
+                {
+                  key: "done",
+                  variant: "primary",
+                  size: "sm",
+                  onClick: function () { setFiltersOpen(false); },
+                },
+                t("search.filterDone"),
+              ),
+            ],
+          },
           h(
             "label",
             { className: "wsr-filterField" },
@@ -7506,62 +8291,6 @@
                 h("span", null, t(pair[1])),
               );
             }),
-          ),
-          h(
-            "div",
-            { className: "wsr-filterFoot" },
-            h(
-              "button",
-              {
-                type: "button",
-                className: "wsr-inlineBtnGhost",
-                onClick: function () {
-                  var active = prefsRef.current.searchPresets.find(function (preset) {
-                    return State.sameSearchPrefs(preset, prefsRef.current.search);
-                  });
-                  setPresetPrompt({
-                    title: t("search.preset.name"),
-                    placeholder: t("search.preset.placeholder"),
-                    initialValue: active ? active.name : "",
-                  });
-                },
-              },
-              t("search.preset.saveShort"),
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "wsr-inlineBtnGhost",
-                onClick: function () {
-                  var defaults = State.DEFAULT_SEARCH_PREFS;
-                  updateSearchPref({
-                    include: defaults.include,
-                    exclude: defaults.exclude,
-                    caseSensitive: defaults.caseSensitive,
-                    wholeWord: defaults.wholeWord,
-                    regex: defaults.regex,
-                    includeHidden: defaults.includeHidden,
-                    respectGitignore: defaults.respectGitignore,
-                    excludeVcsDirs: defaults.excludeVcsDirs,
-                    excludeNodeModules: defaults.excludeNodeModules,
-                    excludeBinary: defaults.excludeBinary,
-                    noFollowSymlinks: defaults.noFollowSymlinks,
-                    respectDotIgnore: defaults.respectDotIgnore,
-                  });
-                },
-              },
-              t("search.filterReset"),
-            ),
-            h(
-              "button",
-              {
-                type: "button",
-                className: "wsr-inlineBtnGhost",
-                onClick: function () { setFiltersOpen(false); },
-              },
-              t("search.filterDone"),
-            ),
           ),
         )
       : null;
@@ -8154,7 +8883,7 @@
       React.Fragment,
       null,
       tabs.fileBarCollapsed === true ? collapsedBar : fileToolbar,
-      tabs.fileBarCollapsed === true ? null : filterPanel,
+      filterPanel,
       h(
         "div",
         {
@@ -8181,9 +8910,7 @@
               files: String(replaceConfirm.files),
               count: String(replaceConfirm.count),
               sample: replaceConfirm.sample,
-            }) + (typeof replaceConfirm.scope === "string" && replaceConfirm.scope !== ""
-              ? " " + tf(t, "search.replaceScope", { dir: replaceConfirm.scope })
-              : ""),
+            }),
             busy: replaceBusy,
             onCancel: function () { if (replaceBusy !== true) setReplaceConfirm(null); },
             actions: [
@@ -9186,6 +9913,22 @@
       return parts.join("/");
     }
 
+    function safeDraggedFilePath(value) {
+      var text = typeof value === "string" ? value : "";
+      if (text === "" || text.length > 4096) return "";
+      text = text.replace(/\\/g, "/");
+      if (text.charAt(0) === "/" || /^[A-Za-z]:/.test(text)) return "";
+      var parts = [];
+      var segments = text.split("/");
+      for (var index = 0; index < segments.length; index += 1) {
+        var segment = segments[index];
+        if (segment === "" || segment === ".") continue;
+        if (segment === ".." || /[\u0000-\u001f\u007f]/.test(segment)) return "";
+        parts.push(segment);
+      }
+      return parts.join("/");
+    }
+
     function openShellFile(payload) {
       if (payload === null || payload === undefined || typeof payload !== "object") return false;
       var line = typeof payload.line === "number" && isFinite(payload.line) && payload.line > 0
@@ -9757,6 +10500,22 @@
       }
     }
 
+    function startFileDrag(path, line, event) {
+      var normalized = safeDraggedFilePath(path);
+      if (normalized === "") return;
+      var lineNumber = typeof line === "number" && isFinite(line) && line > 0 ? Math.floor(line) : 1;
+      try {
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "copyMove";
+          event.dataTransfer.setData("application/x-wsr-file", normalized);
+          event.dataTransfer.setData("application/x-wsr-line", String(lineNumber));
+          event.dataTransfer.setData("text/plain", normalized);
+        }
+      } catch (_unavailable) {
+        /* drag is an optional enhancement */
+      }
+    }
+
     function dropTabKey(dataTransfer) {
       var key = "";
       try {
@@ -9774,14 +10533,41 @@
       return key;
     }
 
-    function handlePaneDrop(dataTransfer, index, side) {
+    function dropDragPayload(dataTransfer) {
       var key = dropTabKey(dataTransfer);
+      if (key !== "") return { kind: "tab", key: key };
+      var rawPath = "";
+      var line = 1;
+      try {
+        rawPath = dataTransfer.getData("application/x-wsr-file") || "";
+        if (rawPath !== "") {
+          var lineText = dataTransfer.getData("application/x-wsr-line") || "";
+          var parsed = parseInt(lineText, 10);
+          if (isFinite(parsed) && parsed > 0) line = Math.floor(parsed);
+        }
+      } catch (_unavailable) {
+        rawPath = "";
+      }
+      var path = safeDraggedFilePath(rawPath);
+      if (path === "") return null;
+      return { kind: "path", path: path, line: line };
+    }
+
+    function handlePaneDrop(dataTransfer, index, side) {
+      var payload = dropDragPayload(dataTransfer);
       setDropTarget(null);
-      if (key === "") return;
-      var visible = State.displayedFileKey(tabsRef.current);
+      if (payload === null) return;
       setTabs(function (prev) {
-        if (!prev.instances.some(function (row) { return row.key === key && row.type === "file"; })) return prev;
-        return State.dropIntoPane(prev, index, key, { visible: visible, side: side });
+        var visible = State.displayedFileKey(prev);
+        if (payload.kind === "path") {
+          return State.dropFilePathIntoPane(prev, index, payload.path, {
+            visible: visible,
+            side: side,
+            cursorLine: payload.line,
+          });
+        }
+        if (!prev.instances.some(function (row) { return row.key === payload.key && row.type === "file"; })) return prev;
+        return State.dropIntoPane(prev, index, payload.key, { visible: visible, side: side });
       });
     }
 
@@ -10109,6 +10895,8 @@
           refreshing: refreshing,
           onOpenFile: openFile,
           onOpenPath: openPathAsTab,
+          onFileDragStart: startFileDrag,
+          onFileDragEnd: function () { setDropTarget(null); },
           dirtyKeys: dirtyKeys,
           setStatus: setStatus,
           onFilesChanged: handleFilesChanged,
@@ -10685,50 +11473,65 @@
       State.commitPrefs(patch);
     }, [shellContext && shellContext.theme, shellContext && shellContext.lang]);
 
-    // Wallpaper reveal follows the embedding page. Cross-origin frames and
-    // <webview> composite with an opaque backdrop, so the parent wallpaper can
-    // never show through this document directly: when the shell reports an
-    // active wallpaper we flip `data-wsr-wallpaper` (translucent base surfaces
-    // via `--bg`) AND paint the same wallpaper on this document's body using
-    // the geometry the shell measured — `background-size` equals the parent
-    // viewport and `background-position` negates the column offset, so the
-    // column shows the exact continuation of the page-level wallpaper.
-    // The shell elides the megabyte-scale image string from updates whenever
-    // this document already holds it (`image === ""` + matching `imageLen`);
-    // `wallpaperImageCache` keeps that last image across such updates.
+    // Fourth-column appearance is owned by this document, not by any external
+    // wallpaper plugin: opacity applies to the workbench's own surfaces
+    // unconditionally (no theme-token inspection), and the wallpaper source is
+    // either a custom image from prefs or the page background the shell read
+    // directly from body/html/.dsw-skil-bg. Cross-origin frames and <webview>
+    // composite with an opaque backdrop, so the parent image can never show
+    // through directly: the guest paints it itself — for the page image, sized
+    // to the parent viewport and offset by minus the column origin so the slice
+    // continues seamlessly; for a custom image, cover the column. The shell
+    // elides the image string from updates when this document already holds it
+    // (`image === ""` + matching `imageLen`); `wallpaperImageCache` keeps it.
     useEffect(function () {
-      if (!shellContext) return;
-      var wp = shellContext.wallpaper;
+      var appearance = prefs.appearance || State.DEFAULT_APPEARANCE;
+      var root = document.documentElement;
       var bodyStyle = document.body.style;
-      if (!wp || !wp.active) {
-        document.documentElement.removeAttribute("data-wsr-wallpaper");
-        bodyStyle.backgroundImage = "";
-        bodyStyle.backgroundAttachment = "";
-        bodyStyle.backgroundRepeat = "";
-        bodyStyle.backgroundSize = "";
-        bodyStyle.backgroundPosition = "";
-        return;
-      }
-      var image = wp.image;
-      if (image === "" && wp.imageLen > 0 && wallpaperImageCache.length === wp.imageLen) {
-        image = wallpaperImageCache;
-      } else if (image !== "") {
-        wallpaperImageCache = image;
-      }
-      document.documentElement.setAttribute("data-wsr-wallpaper", "on");
-      if (image !== "") {
-        bodyStyle.backgroundImage = image;
-        bodyStyle.backgroundAttachment = "fixed";
-        bodyStyle.backgroundRepeat = "no-repeat";
-        if (wp.width > 0 && wp.height > 0) {
-          bodyStyle.backgroundSize = wp.width + "px " + wp.height + "px";
-          bodyStyle.backgroundPosition = "-" + wp.x + "px -" + wp.y + "px";
-        } else {
-          bodyStyle.backgroundSize = "cover";
-          bodyStyle.backgroundPosition = "center";
+      var opacity = appearance.opacity === "semi" || appearance.opacity === "transparent" ? appearance.opacity : "opaque";
+      if (opacity === "opaque") root.removeAttribute("data-wsr-opacity");
+      else root.setAttribute("data-wsr-opacity", opacity);
+      var image = "";
+      var geometry = null;
+      if (appearance.wallpaper === "custom") {
+        image = wallpaperCssValue(appearance.image);
+      } else if (appearance.wallpaper === "page" && shellContext && shellContext.wallpaper) {
+        var wp = shellContext.wallpaper;
+        var raw = typeof wp.image === "string" ? wp.image : "";
+        if (raw === "" && wp.imageLen > 0 && wallpaperImageCache.length === wp.imageLen) {
+          raw = wallpaperImageCache;
+        } else if (raw !== "") {
+          wallpaperImageCache = raw;
+        }
+        if (raw !== "") {
+          image = raw;
+          geometry = wp;
         }
       }
-    }, [shellContext && shellContext.wallpaper]);
+      bodyStyle.backgroundImage = "";
+      bodyStyle.backgroundAttachment = "";
+      bodyStyle.backgroundRepeat = "";
+      bodyStyle.backgroundSize = "";
+      bodyStyle.backgroundPosition = "";
+      root.style.removeProperty("--wsr-wallpaper-veil");
+      if (image === "") {
+        root.removeAttribute("data-wsr-wallpaper");
+        return;
+      }
+      root.setAttribute("data-wsr-wallpaper", "on");
+      var veil = typeof appearance.veil === "number" && isFinite(appearance.veil) ? Math.min(1, Math.max(0, appearance.veil)) : 0;
+      root.style.setProperty("--wsr-wallpaper-veil", String(veil));
+      bodyStyle.backgroundImage = image;
+      bodyStyle.backgroundAttachment = "fixed";
+      bodyStyle.backgroundRepeat = "no-repeat";
+      if (geometry && geometry.width > 0 && geometry.height > 0) {
+        bodyStyle.backgroundSize = geometry.width + "px " + geometry.height + "px";
+        bodyStyle.backgroundPosition = "-" + geometry.x + "px -" + geometry.y + "px";
+      } else {
+        bodyStyle.backgroundSize = "cover";
+        bodyStyle.backgroundPosition = "center";
+      }
+    }, [prefs.appearance, shellContext && shellContext.wallpaper]);
 
     useEffect(function () {
       if (!shellContext || typeof shellContext.workspaceId !== "string" || shellContext.workspaceId === "") return;
@@ -10938,9 +11741,6 @@
     if (raw === null || raw === undefined || typeof raw !== "object") return null;
     return {
       active: raw.active === true,
-      bridge: raw.bridge === true,
-      enabled: raw.enabled === true,
-      veil: typeof raw.veil === "number" && isFinite(raw.veil) ? Math.min(1, Math.max(0, raw.veil)) : 0,
       image: typeof raw.image === "string" && raw.image !== "" ? raw.image : "",
       imageLen: typeof raw.imageLen === "number" && isFinite(raw.imageLen) ? raw.imageLen : 0,
       x: typeof raw.x === "number" && isFinite(raw.x) ? raw.x : 0,

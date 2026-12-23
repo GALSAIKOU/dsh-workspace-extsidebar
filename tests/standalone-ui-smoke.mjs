@@ -314,6 +314,12 @@ async function run() {
       "",
     ].join("\n"),
   );
+  const findScrollMarkdown = ["# Find Scroll", "", "FIND_ANCHOR_TOKEN top match", ""];
+  for (let index = 1; index <= 120; index += 1) {
+    findScrollMarkdown.push(`Paragraph ${String(index)} filler text for scrolling the markdown preview.`, "");
+  }
+  findScrollMarkdown.push("FIND_ANCHOR_TOKEN bottom match", "");
+  writeFileSync(path.join(workspace, "find-scroll.md"), findScrollMarkdown.join("\n"));
   writeFileSync(
     path.join(workspace, "demo.html"),
     "<!doctype html><html><body><h1>Sandbox Demo</h1><script>document.documentElement.dataset.scriptRan = 'yes';</script></body></html>\n",
@@ -338,6 +344,25 @@ async function run() {
   writeFileSync(path.join(workspace, "scope-dir", "alpha.txt"), "scopetoken alpha\n");
   writeFileSync(path.join(workspace, "scope-dir", "inner", "beta.txt"), "scopetoken beta\n");
   writeFileSync(path.join(workspace, "scope-outside.txt"), "scopetoken outside\n");
+  mkdirSync(
+    path.join(
+      workspace,
+      "search-layout-fixtures",
+      "directory-with-a-long-name",
+      "another-deep-folder-for-path-truncation",
+    ),
+    { recursive: true },
+  );
+  writeFileSync(
+    path.join(
+      workspace,
+      "search-layout-fixtures",
+      "directory-with-a-long-name",
+      "another-deep-folder-for-path-truncation",
+      "layout-specimen-name.txt",
+    ),
+    "layoutspecimencontent match\n",
+  );
   writeFileSync(
     path.join(workspace, "picture.png"),
     Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlqR1sAAAAASUVORK5CYII=", "base64"),
@@ -999,9 +1024,9 @@ async function run() {
       await waitFor(`document.querySelector(".wsr-filters") !== null`, "filters open");
       await setValue(".wsr-filters textarea", "*.txt");
       await clickText(".wsr-filterFoot button", "保存为配置…");
-      await waitFor(`document.querySelector(".wsr-dialog input") !== null`, "preset name prompt");
-      await setValue(".wsr-dialog input", "txt-only");
-      await click(".wsr-dialog button.wsr-btn-primary");
+      await waitFor(`document.querySelector(".wsr-dialog:not(.wsr-filters) input") !== null`, "preset name prompt");
+      await setValue(".wsr-dialog:not(.wsr-filters) input", "txt-only");
+      await click(".wsr-dialog:not(.wsr-filters) button.wsr-btn-primary");
       await waitFor(`document.getElementById("status")?.textContent.includes("已保存搜索配置：txt-only") === true`, "preset saved");
       const savedPreset = await evaluate(`(function(){
         var prefs = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}");
@@ -1011,6 +1036,8 @@ async function run() {
         throw new Error(`preset persistence mismatch: ${JSON.stringify(savedPreset)}`);
       }
       await setValue(".wsr-filters textarea", "");
+      await clickText(".wsr-filterFoot button", "完成");
+      await waitFor(`document.querySelector(".wsr-filters") === null`, "filters closed after saving preset");
       await click('button[aria-label="搜索配置"]');
       await waitFor(`document.querySelector(".wsr-menu") !== null`, "preset menu");
       await clickText(".wsr-menuRow", "txt-only");
@@ -1023,12 +1050,9 @@ async function run() {
       await click('button[aria-label="搜索配置"]');
       await waitFor(`document.querySelector(".wsr-menu") !== null`, "preset menu again");
       await clickText(".wsr-menuRow", "删除配置：txt-only");
-      await waitFor(`document.querySelector(".wsr-dialog") !== null`, "preset delete confirm");
-      await clickText(".wsr-dialog button", "删除");
+      await waitFor(`document.querySelector(".wsr-dialog:not(.wsr-filters)") !== null`, "preset delete confirm");
+      await clickText(".wsr-dialog:not(.wsr-filters) button", "删除");
       await waitFor(`document.getElementById("status")?.textContent.includes("已删除搜索配置：txt-only") === true`, "preset deleted");
-      await setValue(".wsr-filters textarea", "");
-      await clickText(".wsr-filterFoot button", "完成");
-      await waitFor(`document.querySelector(".wsr-filters") === null`, "filters closed");
 
       await clickText(".treeRow", "alpha");
       await waitFor(
@@ -1304,6 +1328,190 @@ async function run() {
       await waitFor(`document.querySelectorAll(".wsr-tab").length === 0`, "edge-drop tabs closed");
     });
 
+    await check("file tree and search result files drag into a specific split pane", async () => {
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "hello.txt"`, "hello open for tree drag");
+
+      const treeDraggable = await evaluate(`(function(){
+        var fileRow = Array.from(document.querySelectorAll(".treeRow")).find(function(row){ return row.textContent.includes("hello.txt"); });
+        var dirRow = Array.from(document.querySelectorAll(".treeRow")).find(function(row){ return row.textContent.includes("src"); });
+        return {
+          file: fileRow ? fileRow.getAttribute("draggable") : null,
+          dir: dirRow ? dirRow.getAttribute("draggable") : null
+        };
+      })()`);
+      if (treeDraggable.file !== "true" || treeDraggable.dir === "true") {
+        throw new Error(`tree draggable attributes mismatch: ${JSON.stringify(treeDraggable)}`);
+      }
+
+      await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("plain.txt"); });
+        if (!row) throw new Error("plain tree row missing");
+        var area = document.querySelector(".wsr-contentArea");
+        if (!area) throw new Error("content area missing");
+        var rect = area.getBoundingClientRect();
+        var dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        area.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.right - 4, clientY: rect.top + rect.height / 2 }));
+        window.__wsrTreeDrag = dt;
+        return true;
+      })()`);
+      await waitFor(
+        `document.querySelector(".wsr-contentArea")?.getAttribute("data-drop") === "right" && !!document.querySelector(".wsr-contentArea .wsr-dropLine[data-side='right']")`,
+        "tree file drag drop indicator",
+      );
+      await evaluate(`(function(){
+        var area = document.querySelector(".wsr-contentArea");
+        var rect = area.getBoundingClientRect();
+        area.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: window.__wsrTreeDrag, clientX: rect.right - 4, clientY: rect.top + rect.height / 2 }));
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("plain.txt"); });
+        if (row) row.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: window.__wsrTreeDrag }));
+        window.__wsrTreeDrag = null;
+        return true;
+      })()`);
+      await waitFor(`document.querySelectorAll(".wsr-pane").length === 2`, "tree file drag split panes");
+      const splitNames = await evaluate(`Array.from(document.querySelectorAll(".wsr-paneName")).map(function(node){ return node.textContent; })`);
+      if (!splitNames[0]?.includes("hello.txt") || !splitNames[1]?.includes("plain.txt")) {
+        throw new Error(`tree file drag split pane order mismatch: ${JSON.stringify(splitNames)}`);
+      }
+
+      await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("regex.txt"); });
+        if (!row) throw new Error("regex tree row missing");
+        var pane = document.querySelector('.wsr-pane[data-pane-index="0"]');
+        if (!pane) throw new Error("pane 0 missing");
+        var rect = pane.getBoundingClientRect();
+        var dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        pane.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        row.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      })()`);
+      await waitFor(`(function(){
+        var panes = Array.from(document.querySelectorAll(".wsr-pane"));
+        return panes.length === 2 && panes[0].querySelector(".wsr-paneName")?.textContent.includes("regex.txt") && panes[1].querySelector(".wsr-paneName")?.textContent.includes("plain.txt");
+      })()`, "tree file opened in target split pane");
+      const treeDropState = await evaluate(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        var tabs = data.tabs || {};
+        return {
+          panes: tabs.panes || [],
+          tabCount: document.querySelectorAll(".wsr-tab").length,
+          activePane: tabs.activePane
+        };
+      })()`);
+      if (
+        treeDropState.panes.length !== 2 ||
+        !treeDropState.panes[0].includes("regex.txt") ||
+        !treeDropState.panes[1].includes("plain.txt") ||
+        treeDropState.tabCount !== 3 ||
+        treeDropState.activePane !== 0
+      ) {
+        throw new Error(`tree file drop into pane state mismatch: ${JSON.stringify(treeDropState)}`);
+      }
+
+      await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("hello.txt"); });
+        if (!row) throw new Error("hello tree row missing for reuse drag");
+        var pane = document.querySelector('.wsr-pane[data-pane-index="1"]');
+        if (!pane) throw new Error("pane 1 missing for reuse drag");
+        var rect = pane.getBoundingClientRect();
+        var dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        pane.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        row.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      })()`);
+      await waitFor(`(function(){
+        var panes = Array.from(document.querySelectorAll(".wsr-pane"));
+        return panes.length === 2 && panes[0].querySelector(".wsr-paneName")?.textContent.includes("regex.txt") && panes[1].querySelector(".wsr-paneName")?.textContent.includes("hello.txt");
+      })()`, "open file dragged into another pane");
+      const reuseCount = await evaluate(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        var instances = (data.tabs && data.tabs.instances) || [];
+        return {
+          helloInstances: instances.filter(function(row){ return row.path === "hello.txt"; }).length,
+          tabCount: document.querySelectorAll(".wsr-tab").length
+        };
+      })()`);
+      if (reuseCount.helloInstances !== 1 || reuseCount.tabCount !== 3) {
+        throw new Error(`reopening dragged tree file duplicated instance: ${JSON.stringify(reuseCount)}`);
+      }
+
+      await setSearchMode("name");
+      await setValue("#searchInput", "deep");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.getAttribute("draggable") === "true"; })`,
+        "name search file row draggable",
+      );
+      await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".wsr-searchRow")).find(function(item){ return item.textContent.includes("deep.txt"); });
+        if (!row) throw new Error("deep search row missing");
+        var pane = document.querySelector('.wsr-pane[data-pane-index="1"]');
+        if (!pane) throw new Error("pane 1 missing for search drag");
+        var rect = pane.getBoundingClientRect();
+        var dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        window.__wsrSearchDragPath = dt.getData("application/x-wsr-file");
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        pane.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        row.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      })()`);
+      const searchDragPath = await evaluate(`window.__wsrSearchDragPath`);
+      if (searchDragPath !== "src/nested/deep.txt") {
+        throw new Error(`name search drag payload mismatch: ${JSON.stringify(searchDragPath)}`);
+      }
+      await waitFor(`(function(){
+        var panes = Array.from(document.querySelectorAll(".wsr-pane"));
+        return panes.length === 2 && panes[0].querySelector(".wsr-paneName")?.textContent.includes("regex.txt") && panes[1].querySelector(".wsr-paneName")?.textContent.includes("deep.txt");
+      })()`, "name search result opened in target split pane");
+      await waitFor(`document.querySelector('.wsr-pane[data-pane-index="1"] #preview')?.textContent.includes("deep hay") === true`, "search drag file content rendered in pane");
+
+      await setSearchMode("content");
+      await setValue("#searchInput", "item 34");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".wsr-hitRow")).some(function(row){ return row.textContent.includes("item 34") && row.getAttribute("draggable") === "true"; })`,
+        "content search hit row draggable",
+      );
+      await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".wsr-hitRow")).find(function(item){ return item.textContent.includes("item 34"); });
+        if (!row) throw new Error("content hit row missing");
+        var pane = document.querySelector('.wsr-pane[data-pane-index="0"]');
+        if (!pane) throw new Error("pane 0 missing for content hit drag");
+        var rect = pane.getBoundingClientRect();
+        var dt = new DataTransfer();
+        row.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        window.__wsrHitDragLine = dt.getData("application/x-wsr-line");
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        pane.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        row.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      })()`);
+      const hitDragLine = await evaluate(`window.__wsrHitDragLine`);
+      if (hitDragLine !== "2") throw new Error(`content hit drag line payload mismatch: ${JSON.stringify(hitDragLine)}`);
+      await waitFor(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        var tabs = data.tabs || {};
+        var row = (tabs.instances || []).find(function(item){ return item.path === "regex.txt"; });
+        return row && row.cursorLine === 2 && tabs.activePane === 0 && (tabs.panes || []).length === 2;
+      })()`, "content search hit opened at line in target pane");
+
+      await evaluate(`(function(){
+        var tab = document.querySelector(".wsr-tab");
+        if (!tab) return true;
+        tab.querySelector(".wsr-tabMenuBtn").click();
+        return true;
+      })()`);
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab menu for drag test cleanup");
+      await clickText(".wsr-menuRow", "关闭全部");
+      await waitFor(`document.querySelectorAll(".wsr-tab").length === 0`, "drag test tabs closed");
+      await click('button[aria-label="清除搜索"]');
+      await waitFor(`document.getElementById("tree") !== null`, "drag test search cleared");
+    });
+
     if (hasGit) {
       await check("changes: status/diff + stage/unstage round-trip", async () => {
         await click('[data-type="changes"]');
@@ -1373,8 +1581,6 @@ async function run() {
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.querySelector("mark.wsr-hitMark")?.textContent === "deep" && row.querySelector(".wsr-searchPath")?.textContent === "src/nested"; })`,
         "name search auto-run + highlight + parent path",
       );
-      await click('button[aria-label="过滤"]');
-      await waitFor(`document.querySelector(".wsr-filters") !== null`, "filters open");
       await setSearchMode("content");
       const contentModeControl = await evaluate(`(function(){
         var btn = document.querySelector(".wsr-filebarSearch .wsr-searchMode");
@@ -1388,6 +1594,8 @@ async function run() {
       }
       await setValue("#searchInput", "hay");
       await waitFor(`document.querySelectorAll(".wsr-hitGroup").length >= 2`, "content auto-run groups");
+      await click('button[aria-label="过滤"]');
+      await waitFor(`document.querySelector(".wsr-filters") !== null`, "filters open");
       await setValue(".wsr-filters textarea", "*.md");
       await waitFor(
         `document.querySelectorAll(".wsr-hitGroup").length === 0 && document.querySelector(".wsr-searchPanel") !== null`,
@@ -2206,9 +2414,10 @@ async function run() {
         var prefs = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}");
         var btn = document.querySelector('button[aria-label="搜索配置"]');
         return {
-          dir: (prefs.search || {}).dir || "",
+          include: (prefs.search || {}).include || "",
+          hasDir: Object.prototype.hasOwnProperty.call(prefs.search || {}, "dir"),
           mode: (prefs.search || {}).mode || "",
-          presets: (prefs.searchPresets || []).map(function(preset){ return { name: preset.name, dir: preset.dir || "", mode: preset.mode || "" }; }),
+          presets: (prefs.searchPresets || []).map(function(preset){ return { name: preset.name, include: preset.include || "", mode: preset.mode || "" }; }),
           pressed: btn ? btn.getAttribute("data-pressed") : null,
           title: btn ? (btn.getAttribute("title") || "") : "",
           scopeBar: document.querySelector(".wsr-scopeBar") !== null
@@ -2234,16 +2443,26 @@ async function run() {
       await waitFor(`document.activeElement?.id === "searchInput"`, "directory config focuses search input");
       const created = await readSearchConfig();
       if (
-        created.dir !== "scope-dir" ||
+        created.include !== "scope-dir/**" ||
+        created.hasDir !== false ||
         created.presets.length !== 1 ||
         created.presets[0].name !== "在 scope-dir 下搜索" ||
-        created.presets[0].dir !== "scope-dir" ||
+        created.presets[0].include !== "scope-dir/**" ||
         created.pressed !== "true" ||
         !created.title.includes("在 scope-dir 下搜索") ||
         created.scopeBar !== false
       ) {
         throw new Error(`directory config creation mismatch: ${JSON.stringify(created)}`);
       }
+      await click('button[aria-label="过滤"]');
+      await waitFor(
+        `document.querySelector(".wsr-filters") !== null && document.querySelector(".wsr-filters textarea")?.value === "scope-dir/**"`,
+        "directory include glob shown in filter panel",
+      );
+      const filterInclude = await evaluate(`document.querySelector(".wsr-filters textarea")?.value || ""`);
+      if (filterInclude !== "scope-dir/**") throw new Error(`filter panel include mismatch: ${JSON.stringify(filterInclude)}`);
+      await clickText(".wsr-filterFoot button", "完成");
+      await waitFor(`document.querySelector(".wsr-filters") === null`, "filter panel closed after directory config check");
       await openConfigMenu();
       const checkedName = await evaluate(`document.querySelector(".wsr-menuRow.wsr-menuChecked")?.textContent || ""`);
       if (!checkedName.includes("在 scope-dir 下搜索")) {
@@ -2264,7 +2483,7 @@ async function run() {
         "switching to default config reruns workspace-wide",
       );
       const reset = await readSearchConfig();
-      if (reset.dir !== "" || reset.pressed !== null || reset.presets.length !== 1) {
+      if (reset.include !== "" || reset.pressed !== null || reset.presets.length !== 1) {
         throw new Error(`default config reset mismatch: ${JSON.stringify(reset)}`);
       }
       await click('button[aria-label="清除搜索"]');
@@ -2277,7 +2496,7 @@ async function run() {
         "reused directory config applied",
       );
       const reused = await readSearchConfig();
-      if (reused.dir !== "scope-dir" || reused.presets.length !== 1) {
+      if (reused.include !== "scope-dir/**" || reused.presets.length !== 1) {
         throw new Error(`directory config reuse mismatch: ${JSON.stringify(reused)}`);
       }
       await setSearchMode("content");
@@ -2297,7 +2516,7 @@ async function run() {
       await waitFor(
         `(function(){
           var prefs = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}");
-          return ((prefs.search || {}).dir || "") === "";
+          return ((prefs.search || {}).include || "") === "";
         })()`,
         "default search config restored",
       );
@@ -2831,6 +3050,129 @@ async function run() {
       );
       await click("#cancelEdit");
       await waitFor(`document.getElementById("editFile") !== null`, "find highlight editor cancelled");
+    });
+
+    await check("in-file find anchors to the visible content", async () => {
+      await clickText(".treeRow", "big-lines.txt");
+      await waitFor(`document.querySelector(".wsr-code[data-chunked='true']") !== null`, "chunked preview for find anchor");
+      await click("#toggleGoToLine");
+      await waitFor(`document.querySelector(".wsr-goToLineInput") !== null`, "go-to-line for find anchor");
+      await setValue(".wsr-goToLineInput", "2000");
+      await pressEnter(".wsr-goToLineInput");
+      await waitFor(`document.querySelector(".wsr-code")?.scrollTop > 30000`, "code scrolled near line 2000");
+      const codeBefore = await evaluate(`document.querySelector(".wsr-code").scrollTop`);
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findInput") !== null`, "code find bar for anchor");
+      await setValue(".wsr-findInput", "content");
+      await waitFor(
+        `(function(){ var text=document.querySelector(".wsr-findCount")?.textContent || ""; var parts=text.split("/"); return parts.length===2 && parts[1]==="2600" && parseInt(parts[0],10) > 1500; })()`,
+        "code find anchors to visible match",
+      );
+      const codeAnchor = await evaluate(`(function(){
+        var box = document.querySelector(".wsr-code");
+        var active = document.querySelector(".wsr-findHitActive");
+        var row = active ? active.closest(".wsr-codeRow") : null;
+        var boxRect = box ? box.getBoundingClientRect() : null;
+        var rowRect = row ? row.getBoundingClientRect() : null;
+        return {
+          scrollTop: box ? box.scrollTop : -1,
+          line: row ? parseInt(row.getAttribute("data-line"), 10) : -1,
+          inView: !!(boxRect && rowRect && rowRect.bottom > boxRect.top && rowRect.top < boxRect.bottom)
+        };
+      })()`);
+      if (
+        codeAnchor.line < 1800 ||
+        codeAnchor.line > 2100 ||
+        codeAnchor.inView !== true ||
+        Math.abs(codeAnchor.scrollTop - codeBefore) > 30
+      ) {
+        throw new Error(`code find anchor mismatch: ${JSON.stringify({ codeBefore, codeAnchor })}`);
+      }
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findBar") === null`, "code find closed after anchor");
+
+      await clickText(".treeRow", "find-highlight.txt");
+      await waitFor(`document.getElementById("preview")?.textContent.includes("FIND_HIGHLIGHT first match") === true`, "find anchor preview");
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null`, "find anchor editor");
+      await click("#toggleGoToLine");
+      await waitFor(`document.querySelector(".wsr-goToLineInput") !== null`, "editor go-to-line for find anchor");
+      await setValue(".wsr-goToLineInput", "80");
+      await pressEnter(".wsr-goToLineInput");
+      await waitFor(`document.getElementById("editor")?.scrollTop > 0`, "editor scrolled to line 80");
+      const editorBefore = await evaluate(`document.getElementById("editor").scrollTop`);
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findInput") !== null`, "editor find bar for anchor");
+      await setValue(".wsr-findInput", "FIND_HIGHLIGHT");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "2/2"`, "editor find anchors to visible match");
+      await waitFor(`document.querySelector('.wsr-editorFindHit[data-line="80"]') !== null`, "editor anchored highlight");
+      const editorAnchor = await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        var hit = document.querySelector('.wsr-editorFindHit[data-line="80"]');
+        var areaRect = area.getBoundingClientRect();
+        var hitRect = hit ? hit.getBoundingClientRect() : null;
+        return {
+          scrollTop: area.scrollTop,
+          inView: !!(hitRect && hitRect.bottom > areaRect.top && hitRect.top < areaRect.bottom)
+        };
+      })()`);
+      if (editorAnchor.inView !== true || Math.abs(editorAnchor.scrollTop - editorBefore) > 30) {
+        throw new Error(`editor find anchor mismatch: ${JSON.stringify({ editorBefore, editorAnchor })}`);
+      }
+      await pressEnter(".wsr-findInput");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "1/2"`, "editor find navigation wraps from anchored match");
+      await waitFor(`document.querySelector('.wsr-editorFindHit[data-line="2"]') !== null`, "editor find wrapped to first match");
+      await click('button[aria-label="关闭查找"]');
+      await waitFor(`document.querySelector(".wsr-findBar") === null`, "editor find closed after anchor");
+      await click("#cancelEdit");
+      await waitFor(`document.getElementById("editFile") !== null`, "editor anchor cancelled");
+
+      await clickText(".treeRow", "find-scroll.md");
+      await waitFor(
+        `document.querySelector(".wsr-markdownBody")?.textContent.includes("FIND_ANCHOR_TOKEN bottom match") === true`,
+        "markdown find anchor preview",
+      );
+      await evaluate(`(function(){
+        var scroller = document.querySelector(".wsr-mdScroll");
+        scroller.scrollTop = scroller.scrollHeight;
+        scroller.dispatchEvent(new Event("scroll"));
+        return true;
+      })()`);
+      const mdBefore = await evaluate(`(function(){ var s=document.querySelector(".wsr-mdScroll"); return { scrollTop: s.scrollTop, max: s.scrollHeight - s.clientHeight }; })()`);
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findInput") !== null`, "markdown find bar for anchor");
+      await setValue(".wsr-findInput", "FIND_ANCHOR_TOKEN");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "2/2"`, "markdown find anchors to visible match");
+      const mdAfter = await evaluate(`(function(){ var s=document.querySelector(".wsr-mdScroll"); return { scrollTop: s.scrollTop, max: s.scrollHeight - s.clientHeight }; })()`);
+      if (mdBefore.max > 0 && (mdAfter.scrollTop < mdAfter.max - 80 || Math.abs(mdAfter.scrollTop - mdBefore.scrollTop) > 80)) {
+        throw new Error(`markdown find anchor moved viewport: ${JSON.stringify({ mdBefore, mdAfter })}`);
+      }
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findBar") === null`, "markdown find closed after anchor");
+
+      await clickText(".treeRow", "big.jsonl");
+      await waitFor(`document.querySelector(".wsr-jsonl[data-virtual='true']") !== null`, "jsonl find anchor preview");
+      await evaluate(`(function(){
+        var list = document.querySelector(".wsr-jsonl");
+        list.scrollTop = 999 * 26.5;
+        list.dispatchEvent(new Event("scroll"));
+        return true;
+      })()`);
+      await waitFor(`document.querySelector(".wsr-jsonl")?.textContent.includes('name: "item 1000"') === true`, "jsonl scrolled near line 1000");
+      const jsonlBefore = await evaluate(`document.querySelector(".wsr-jsonl").scrollTop`);
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findInput") !== null`, "jsonl find bar for anchor");
+      await setValue(".wsr-findInput", "item");
+      await waitFor(
+        `(function(){ var text=document.querySelector(".wsr-findCount")?.textContent || ""; var parts=text.split("/"); return parts.length===2 && parts[1]==="1200" && parseInt(parts[0],10) > 900 && parseInt(parts[0],10) < 1100; })()`,
+        "jsonl find anchors to visible match",
+      );
+      const jsonlAfter = await evaluate(`document.querySelector(".wsr-jsonl").scrollTop`);
+      if (Math.abs(jsonlAfter - jsonlBefore) > 40) {
+        throw new Error(`jsonl find anchor moved viewport: ${JSON.stringify({ jsonlBefore, jsonlAfter })}`);
+      }
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findBar") === null`, "jsonl find closed after anchor");
     });
 
     await check("viewer header: auto-save hides save, stays single line while saving at narrow width; manual save shows save", async () => {
@@ -3499,6 +3841,8 @@ async function run() {
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.querySelector(".wsr-searchPath")?.textContent === "src/nested"; })`,
         "clearing the exclusion auto-reruns and restores the hit",
       );
+      await clickText(".wsr-filterFoot button", "完成");
+      await waitFor(`document.querySelector(".wsr-filters") === null`, "filters closed after path search");
       await setValue("#searchInput", "src\\nested\\deep.txt");
       await waitFor(
         `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.textContent.includes("deep.txt") && row.querySelector(".wsr-searchPath")?.textContent === "src/nested"; })`,
@@ -3506,8 +3850,332 @@ async function run() {
       );
       await click('button[aria-label="清除搜索"]');
       await waitFor(`document.getElementById("tree") !== null`, "tree restored after path search");
-      await clickText(".wsr-filterFoot button", "完成");
-      await waitFor(`document.querySelector(".wsr-filters") === null`, "filters closed after path search");
+    });
+
+    await check("search results: full file name first, truncated path with ellipsis at narrow width", async () => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 360, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await waitFor(`document.querySelector(".wsr-main") !== null`, "file view at 360 for search result layout");
+      await waitFor(`document.querySelector(".wsr-main")?.hasAttribute("data-narrow-view")`, "narrow view state after resize");
+      if (await evaluate(`document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "content"`)) {
+        await click(".wsr-filebarTreeToggle");
+      }
+      await waitFor(
+        `document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "tree" && document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`,
+        "narrow tree view visible for search result layout",
+      );
+      await setSearchMode("name");
+      await setValue("#searchInput", "layout-specimen-name");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".wsr-searchRow")).some(function(row){ return row.querySelector(".wsr-searchName")?.textContent === "layout-specimen-name.txt" && row.querySelector(".wsr-searchPath")?.textContent === "search-layout-fixtures/directory-with-a-long-name/another-deep-folder-for-path-truncation"; })`,
+        "long-name search result at narrow width",
+      );
+      const nameLayout = await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".wsr-searchRow")).find(function(item){ return item.querySelector(".wsr-searchName")?.textContent === "layout-specimen-name.txt"; });
+        if (!row) return null;
+        var name = row.querySelector(".wsr-searchName");
+        var path = row.querySelector(".wsr-searchPath");
+        var rowBox = row.getBoundingClientRect();
+        var nameBox = name.getBoundingClientRect();
+        var pathBox = path.getBoundingClientRect();
+        return {
+          name: name.textContent,
+          nameWidth: nameBox.width,
+          nameClientWidth: name.clientWidth,
+          nameScrollWidth: name.scrollWidth,
+          pathClientWidth: path.clientWidth,
+          pathScrollWidth: path.scrollWidth,
+          pathTextOverflow: getComputedStyle(path).textOverflow,
+          pathWhiteSpace: getComputedStyle(path).whiteSpace,
+          rowScrollWidth: row.scrollWidth,
+          rowClientWidth: row.clientWidth,
+          pathRight: pathBox.right,
+          rowRight: rowBox.right,
+        };
+      })()`);
+      if (nameLayout === null) throw new Error("long-name search result row missing");
+      if (
+        nameLayout.nameWidth <= 0 ||
+        nameLayout.nameScrollWidth > nameLayout.nameClientWidth + 1 ||
+        nameLayout.rowScrollWidth > nameLayout.rowClientWidth + 1 ||
+        nameLayout.pathRight > nameLayout.rowRight + 1
+      ) {
+        throw new Error(`file name is not shown in full at narrow width: ${JSON.stringify(nameLayout)}`);
+      }
+      if (
+        nameLayout.pathTextOverflow !== "ellipsis" ||
+        nameLayout.pathWhiteSpace !== "nowrap" ||
+        nameLayout.pathScrollWidth <= nameLayout.pathClientWidth + 1
+      ) {
+        throw new Error(`path is not truncated with ellipsis at narrow width: ${JSON.stringify(nameLayout)}`);
+      }
+      await screenshot("standalone-ui-smoke-search-result-layout-narrow.png");
+      await setSearchMode("content");
+      await setValue("#searchInput", "layoutspecimencontent");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".wsr-hitGroup")).some(function(group){ return group.querySelector(".wsr-hitGroupPath")?.textContent === "layout-specimen-name.txt"; })`,
+        "long-name content search group at narrow width",
+      );
+      const groupLayout = await evaluate(`(function(){
+        var head = Array.from(document.querySelectorAll(".wsr-hitGroupHead")).find(function(item){ return item.querySelector(".wsr-hitGroupPath")?.textContent === "layout-specimen-name.txt"; });
+        if (!head) return null;
+        var name = head.querySelector(".wsr-hitGroupPath");
+        var dir = head.querySelector(".wsr-hitGroupDir");
+        return {
+          name: name.textContent,
+          nameClientWidth: name.clientWidth,
+          nameScrollWidth: name.scrollWidth,
+          dirClientWidth: dir.clientWidth,
+          dirScrollWidth: dir.scrollWidth,
+          dirTextOverflow: getComputedStyle(dir).textOverflow,
+          dirWhiteSpace: getComputedStyle(dir).whiteSpace,
+          headScrollWidth: head.scrollWidth,
+          headClientWidth: head.clientWidth,
+        };
+      })()`);
+      if (groupLayout === null) throw new Error("long-name content search group missing");
+      if (
+        groupLayout.nameClientWidth <= 0 ||
+        groupLayout.nameScrollWidth > groupLayout.nameClientWidth + 1 ||
+        groupLayout.headScrollWidth > groupLayout.headClientWidth + 1
+      ) {
+        throw new Error(`content group file name is not shown in full at narrow width: ${JSON.stringify(groupLayout)}`);
+      }
+      if (
+        groupLayout.dirTextOverflow !== "ellipsis" ||
+        groupLayout.dirWhiteSpace !== "nowrap" ||
+        groupLayout.dirScrollWidth <= groupLayout.dirClientWidth + 1
+      ) {
+        throw new Error(`content group path is not truncated with ellipsis at narrow width: ${JSON.stringify(groupLayout)}`);
+      }
+      await screenshot("standalone-ui-smoke-search-group-layout-narrow.png");
+      await click('button[aria-label="清除搜索"]');
+      await waitFor(`document.getElementById("tree") !== null`, "tree restored after search result layout check");
+      await setSearchMode("name");
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(200);
+    });
+
+    await check("search filter dialog: floating overlay stays tall with file content open", async () => {
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 340, height: 720, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await waitFor(`document.querySelector(".wsr-main")?.hasAttribute("data-narrow-view")`, "narrow view for filter dialog");
+      if (await evaluate(`document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "content"`)) {
+        await click(".wsr-filebarTreeToggle");
+      }
+      await waitFor(`document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "tree"`, "narrow tree view before opening file");
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(
+        `document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "content" && document.querySelector(".wsr-viewer") !== null`,
+        "narrow content view with file open",
+      );
+      const beforeContentBox = await evaluate(`(function(){
+        var el = document.querySelector(".wsr-contentArea");
+        if (!el) return null;
+        var r = el.getBoundingClientRect();
+        return { top: r.top, height: r.height, left: r.left, width: r.width };
+      })()`);
+      if (beforeContentBox === null) throw new Error("content area missing before opening filters");
+      await click('button[aria-label="过滤"]');
+      await waitFor(`document.querySelector(".wsr-overlay.wsr-filterOverlay .wsr-filters") !== null`, "filter dialog open over file content");
+      const metrics = await evaluate(`(function(){
+        var overlay = document.querySelector(".wsr-overlay.wsr-filterOverlay");
+        var dialog = document.querySelector(".wsr-filters");
+        var body = document.querySelector(".wsr-filterBody");
+        var foot = document.querySelector(".wsr-filterFoot");
+        var area = document.querySelector(".wsr-contentArea");
+        if (!overlay || !dialog || !body || !foot || !area) return null;
+        var d = dialog.getBoundingClientRect();
+        var f = foot.getBoundingClientRect();
+        var o = overlay.getBoundingClientRect();
+        var a = area.getBoundingClientRect();
+        return {
+          overlayPosition: getComputedStyle(overlay).position,
+          overlayWidth: o.width,
+          overlayHeight: o.height,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          dialogTop: d.top,
+          dialogBottom: d.bottom,
+          dialogHeight: d.height,
+          dialogLeft: d.left,
+          dialogRight: d.right,
+          bodyOverflowY: getComputedStyle(body).overflowY,
+          checks: document.querySelectorAll(".wsr-filters .wsr-check").length,
+          checkColumns: getComputedStyle(document.querySelector(".wsr-filterChecks")).gridTemplateColumns,
+          footerBottom: f.bottom,
+          buttons: Array.from(foot.querySelectorAll("button")).map(function(btn){
+            var r = btn.getBoundingClientRect();
+            return { text: btn.textContent || "", left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+          }),
+          contentAfter: { top: a.top, height: a.height, left: a.left, width: a.width },
+          docScrollWidth: document.documentElement.scrollWidth,
+          docClientWidth: document.documentElement.clientWidth,
+        };
+      })()`);
+      if (metrics === null) throw new Error("filter dialog geometry missing");
+      if (metrics.overlayPosition !== "fixed") throw new Error(`filter overlay is not fixed: ${JSON.stringify(metrics)}`);
+      if (Math.abs(metrics.overlayWidth - metrics.viewportWidth) > 1 || Math.abs(metrics.overlayHeight - metrics.viewportHeight) > 1) {
+        throw new Error(`filter overlay does not cover the viewport: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.dialogHeight < 260) throw new Error(`filter dialog is too short: ${JSON.stringify(metrics)}`);
+      if (
+        metrics.dialogTop < 0 ||
+        metrics.dialogBottom > metrics.viewportHeight + 1 ||
+        metrics.dialogLeft < 0 ||
+        metrics.dialogRight > metrics.viewportWidth + 1
+      ) {
+        throw new Error(`filter dialog is clipped by the viewport: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.footerBottom > metrics.dialogBottom + 1 || metrics.footerBottom > metrics.viewportHeight + 1) {
+        throw new Error(`filter footer is clipped: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.checks !== 10 || metrics.buttons.length !== 3 || !metrics.buttons.some((btn) => btn.text.includes("完成"))) {
+        throw new Error(`filter dialog content mismatch: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.buttons.some((btn) => btn.top < metrics.dialogTop || btn.bottom > metrics.viewportHeight + 1 || btn.left < metrics.dialogLeft - 1 || btn.right > metrics.dialogRight + 1)) {
+        throw new Error(`filter dialog button clipped: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.bodyOverflowY !== "auto") throw new Error(`filter body is not the scroll container: ${JSON.stringify(metrics)}`);
+      if (metrics.docScrollWidth > metrics.docClientWidth + 1) {
+        throw new Error(`filter dialog causes horizontal overflow: ${JSON.stringify(metrics)}`);
+      }
+      const before = beforeContentBox;
+      const after = metrics.contentAfter;
+      if (
+        Math.abs(after.top - before.top) > 1 ||
+        Math.abs(after.height - before.height) > 1 ||
+        Math.abs(after.left - before.left) > 1 ||
+        Math.abs(after.width - before.width) > 1
+      ) {
+        throw new Error(`filter overlay reflows file content: ${JSON.stringify({ before, after })}`);
+      }
+      await screenshot("standalone-ui-smoke-filter-dialog-narrow.png");
+      await evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); true`);
+      await waitFor(`document.querySelector(".wsr-filters") === null`, "filter dialog closed by Escape");
+      await click('button[aria-label="过滤"]');
+      await waitFor(`document.querySelector(".wsr-overlay.wsr-filterOverlay .wsr-filters") !== null`, "filter dialog reopened");
+      await evaluate(`(function(){
+        var overlay = document.querySelector(".wsr-overlay.wsr-filterOverlay");
+        overlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(`document.querySelector(".wsr-filters") === null`, "filter dialog closed by backdrop");
+      await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
+      await sleep(200);
+    });
+
+    await check("appearance: self-owned opacity and custom wallpaper work without any wallpaper plugin", async () => {
+      const readPrefs = async () => evaluate(`JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}")`);
+      const setSelectValue = async (selector, value) => {
+        const ok = await evaluate(
+          `(function(){
+            var el = document.querySelector(${JSON.stringify(selector)});
+            if (!el) return false;
+            var setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
+            setter.call(el, ${JSON.stringify(value)});
+            el.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          })()`,
+        );
+        if (!ok) throw new Error(`select missing: ${selector}`);
+      };
+      await click("#openSettings");
+      await waitFor(`document.querySelector(".wsr-settings") !== null`, "settings open for appearance");
+      const surface = await evaluate(`document.querySelector(".wsr-settings").textContent`);
+      for (const label of ["背景与壁纸", "第四栏透明度", "不透明", "半透明", "透明", "壁纸来源", "跟随页面", "暗纱浓度"]) {
+        if (!surface.includes(label)) throw new Error(`appearance settings label missing: ${label}`);
+      }
+      if (surface.includes("透出页面壁纸") || surface.includes("dsh-wallpaper")) {
+        throw new Error("appearance settings still bridge to dsh-wallpaper");
+      }
+      if ((await evaluate(`document.documentElement.getAttribute("data-wsr-opacity")`)) !== null) {
+        throw new Error("default opacity should be opaque");
+      }
+      await click('[data-opacity-choice="semi"]');
+      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "semi"`, "semi opacity");
+      const semi = await evaluate(`(function(){
+        return {
+          top: getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor,
+          app: getComputedStyle(document.querySelector(".wsr-app")).backgroundColor
+        };
+      })()`);
+      if (!/0\.62/.test(semi.top)) throw new Error(`semi opacity not applied to panels: ${JSON.stringify(semi)}`);
+      if (semi.app !== "rgba(0, 0, 0, 0)") throw new Error(`app root should be transparent when translucent: ${semi.app}`);
+      await click('[data-opacity-choice="transparent"]');
+      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "transparent"`, "transparent opacity");
+      const clearTop = await evaluate(`getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor`);
+      if (clearTop !== "rgba(0, 0, 0, 0)") throw new Error(`transparent opacity should clear panel background: ${clearTop}`);
+
+      await setSelectValue("[data-wallpaper-source]", "custom");
+      await waitFor(`document.querySelector(".wsr-wallpaperUrl") !== null`, "custom wallpaper controls");
+      // Local file picker path: read via FileReader and paint as a data URL.
+      const pickedPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      await evaluate(`(function(){
+        var input = document.querySelector("[data-wallpaper-file]");
+        if (!input) return false;
+        var binary = atob(${JSON.stringify(pickedPng)});
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        var file = new File([bytes], "wall.png", { type: "image/png" });
+        var dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      })()`);
+      await waitFor(`document.body.style.backgroundImage.indexOf("data:image/png") >= 0`, "picked local wallpaper painted");
+      const picked = await evaluate(`(function(){
+        return {
+          image: document.body.style.backgroundImage.slice(0, 40),
+          prefs: JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}").appearance,
+          localHint: document.querySelector("[data-wallpaper-local]") !== null
+        };
+      })()`);
+      if (!picked.prefs || !String(picked.prefs.image).startsWith("data:image/png;base64,") || picked.prefs.wallpaper !== "custom" || picked.localHint !== true) {
+        throw new Error(`picked local wallpaper state mismatch: ${JSON.stringify(picked)}`);
+      }
+      const customUrl = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+      await setValue(".wsr-wallpaperUrl", customUrl);
+      await evaluate(`(function(){
+        var input = document.querySelector(".wsr-wallpaperUrl");
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(`document.body.style.backgroundImage.indexOf("data:image/gif") >= 0`, "custom wallpaper painted on body");
+      const custom = await evaluate(`(function(){
+        return {
+          attr: document.documentElement.getAttribute("data-wsr-wallpaper"),
+          size: document.body.style.backgroundSize,
+          position: document.body.style.backgroundPosition,
+          prefs: JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}").appearance
+        };
+      })()`);
+      if (custom.attr !== "on" || custom.size !== "cover" || !String(custom.position).startsWith("center")) {
+        throw new Error(`custom wallpaper geometry mismatch: ${JSON.stringify(custom)}`);
+      }
+      if (!custom.prefs || custom.prefs.wallpaper !== "custom" || custom.prefs.image !== customUrl || custom.prefs.opacity !== "transparent") {
+        throw new Error(`custom wallpaper prefs mismatch: ${JSON.stringify(custom.prefs)}`);
+      }
+      await setValue(".wsr-setRange", "40");
+      await waitFor(`document.documentElement.style.getPropertyValue("--wsr-wallpaper-veil") === "0.4"`, "veil 40%");
+      await setSelectValue("[data-wallpaper-source]", "none");
+      await waitFor(`document.documentElement.getAttribute("data-wsr-wallpaper") === null`, "wallpaper cleared for none");
+      const cleared = await evaluate(`({ image: document.body.style.backgroundImage, opacity: document.documentElement.getAttribute("data-wsr-opacity") })`);
+      if (cleared.image !== "" || cleared.opacity !== "transparent") {
+        throw new Error(`wallpaper source none should only clear the image: ${JSON.stringify(cleared)}`);
+      }
+      await setSelectValue("[data-wallpaper-source]", "page");
+      await waitFor(`document.querySelector('[data-wallpaper-source]').value === "page"`, "page source");
+      await click('[data-opacity-choice="opaque"]');
+      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === null`, "opaque opacity");
+      const saved = await readPrefs();
+      if (saved.appearance.opacity !== "opaque" || saved.appearance.wallpaper !== "page") {
+        throw new Error(`appearance prefs mismatch: ${JSON.stringify(saved.appearance)}`);
+      }
+      await evaluate(`window.WsrState.commitPrefs({ appearance: Object.assign({}, window.WsrState.DEFAULT_APPEARANCE) }); true`);
+      await sleep(80);
+      await click('button[aria-label="关闭设置"]');
+      await waitFor(`document.querySelector(".wsr-settings") === null`, "settings closed after appearance");
+      await waitFor(`document.documentElement.getAttribute("data-wsr-wallpaper") === null && document.documentElement.getAttribute("data-wsr-opacity") === null`, "appearance restored");
     });
 
     await check("tasks/terminal placeholders + zero runtime errors", async () => {

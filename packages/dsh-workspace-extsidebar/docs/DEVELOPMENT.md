@@ -310,6 +310,12 @@ AbortController，卸载时取消。
     扫描 256K 字符，之后由计时器每次追加 512K 字符，界面保持可交互；点击下一个/上一个、
     单条替换或需要定位当前命中时用 `finish()` 同步补齐全部匹配，`matchAt(index)` 按需
     取偏移/长度（不保留巨大的 match 对象数组）；停止扫描/查询变化会取消计时器。
+    查找初始命中不再固定 index 0：查询词变化 / `Aa`·`.*` 切换 / 选区预填时
+    `captureFindAnchor` 记录当前视口顶部锚点（编辑态 `useEditorLineLayout.visibleLineRange`
+    + 物理行首偏移；代码/JSONL 预览可见行首偏移；Markdown 用文本 Range 与 `.wsr-mdScroll`
+    视口），`findAnchorPending` 期间抑制滚动；匹配到达后取锚点后第一个匹配（增量扫描未
+    越过锚点时等待，无则回绕首个），锚定命中已在视口内则跳过滚动
+    （`suppressFindRevealRef`），否则照常滚动/选中；导航仍由 `stepFind` 驱动。
   两者**不共享按钮、不互相驱动**。`viewerExtras` 恒为 `{}`，查看器不再接收任何
   工具条折叠相关 prop。历史坑：曾让查看器头行复用工具条折叠开关（`toggleFileBar`），
   造成"收起搜索栏"和"文件内查找"互斥，已彻底移除。
@@ -480,6 +486,15 @@ AbortController，卸载时取消。
     （`insertPane` 计算列宽并经 `withPanes(..., colsOverride)` 落盘）。
   - **落点反馈**：中间替换区高亮目标轮廓（`data-drop="true"`）；左右边缘在目标边缘显示竖直插入线
     `.wsr-dropLine[data-side="left|right"]`（目标 `data-drop="left|right"`），拖拽经过时实时切换。
+  - **文件树 / 搜索结果也走同一落点**：文件树文件行与名称/内容搜索结果文件行（分组头、命中行）
+    `draggable=true`，拖拽载荷是 `application/x-wsr-file`（规范化工作区相对路径）+
+    `application/x-wsr-line`（内容命中行号，默认 1）；目录行（含名称搜索目录命中）不设
+    `draggable`。`handlePaneDrop` 先按 `application/x-wsr-tab` 识别已开页签（保持原语义），
+    否则解析文件载荷并调用 `State.dropFilePathIntoPane(tabs, index, path, { visible, side, cursorLine })`：
+    先按需创建或复用 `file:<path>` 实例（不预先激活，不扰动既有 panes/activePane），再委托
+    `dropIntoPane` 三区语义（单窗格中间切换、左右缘拆分；已分屏中间替换目标窗格、左右缘插入
+    新窗格）。已打开的文件复用现有页签 key，不重复建实例；命中行的 `cursorLine` 同步到实例；
+    `dragend`/drop 清掉落点指示。窄栏（≤640px）树与内容互斥，无可见窗格可落；宽栏可用。
   - **页签菜单「在右侧分屏显示」**（`splitFile`）在已分屏时把新窗格插到当前聚焦窗格右侧，
     不再固定追加到末尾；拖同一个页签落在自己那一格中心不拆分。
 - **未分屏时 `panes` 是 `[null]`，不是 `[当前页签]`**：归一化只保留一个空槽，
@@ -530,11 +545,16 @@ AbortController，卸载时取消。
 - **过滤**：`include` / `exclude`（每行一个 glob）、`caseSensitive`、`wholeWord`、
   `regex`、`includeHidden`、`respectGitignore`，以及 5 个由隐藏默认规则转成的开关
   `excludeVcsDirs` / `excludeNodeModules` / `excludeBinary` / `noFollowSymlinks` /
-  `respectDotIgnore`，全部持久化。过滤面板里所有开关**统一为「勾选 = 过滤生效」**
-  （默认勾选状态 = 原行为；取消勾选才放宽），`filterActive` 在任意项偏离默认时为真、
-  漏斗按钮高亮。10 个复选框（搜索选项 5 个 + 默认规则 5 个）渲染在同一个
-  `.wsr-filterFlags` 自动换行区域里（`flex-wrap`，栏宽决定列数），不再分「默认过滤规则」
-  小节，也不再用每项一个 wrapper 导致逐行堆叠。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
+  `respectDotIgnore`，全部持久化。过滤配置以**浮层弹窗**呈现（`FilterDialog`：
+  `.wsr-overlay.wsr-filterOverlay` + `.wsr-dialog.wsr-filters`，标题「搜索过滤」+ 关闭
+  按钮，`.wsr-filterBody` 独立滚动，`.wsr-filterFoot` 固定「保存为配置… / 重置过滤 /
+  完成」）：不参与 `.wsr-body` 的 flex 布局，因此文件内容打开/长文本查看时不会再被
+  `.wsr-main` 压缩，也不重排内容区；`filtersOpen` 仅控制弹窗挂载，Esc 只在最顶层
+  overlay 上响应（避免保存配置提示框叠层时一并关闭）。弹窗里所有开关**统一为
+  「勾选 = 过滤生效」**（默认勾选状态 = 原行为；取消勾选才放宽），`filterActive` 在任意
+  项偏离默认时为真、漏斗按钮高亮。10 个复选框（搜索选项 5 个 + 默认规则 5 个）渲染在
+  `.wsr-filterChecks` 网格里（`repeat(auto-fit, minmax(136px, 1fr))`，按弹窗宽度决定
+  列数），不再分「默认过滤规则」小节。包含/排除对**内容搜索、工作区替换与名称搜索**都生效：三种路径共用
   `host/search-globs.js` 的 `searchGlobArgs`（ripgrep `--glob`，**不设规则条数上限**，
   用户给多少条就按序传多少条——旧 `SEARCH_MAX_GLOBS = 24` 已删除；末尾的
   `!VCS` 与 `!node_modules` 现在由 `excludeVcs` / `excludeNodeModules` 两个开关控制，
@@ -548,12 +568,12 @@ AbortController，卸载时取消。
   带同一组字段（Host 复用同一套流式处理，body 仍受 8 MiB `readJsonBody` 上限约束），
   因此长选区或大量过滤规则不再报 `filters-too-long`。
 - **配置保存**：`prefs.searchPresets` 是 `{ name, ...searchConfig }[]`（全局偏好，
-  随 `prefs.v2` 持久化），保存全部 14 个搜索配置字段（`mode` / `dir` / `include` / `exclude` /
+  随 `prefs.v2` 持久化），保存全部 13 个搜索配置字段（`mode` / `include` / `exclude` /
   `caseSensitive` / `wholeWord` / `regex` / `includeHidden` / `respectGitignore` /
   5 条默认过滤规则开关），不保存搜索词。名字 trim 后空名拒绝、同名原地覆盖；
   `normalizePresets` 去空名/重名并丢弃未知字段，`sameSearchPrefs` 判断当前配置是否
   匹配某个已保存配置（用于菜单 ✓ 与按钮高亮）。菜单（工具栏书签按钮）分区展示
-  切换、管理配置（删除走居中 `ConfirmDialog`）与「恢复默认搜索配置」；过滤面板底部
+  切换、管理配置（删除走居中 `ConfirmDialog`）与「恢复默认搜索配置」；搜索过滤弹窗底部
   也有「保存为配置…」。切换用 `normalizeSearchPrefs(setup)` 写入 `prefs.search`，同步
   `tabs.search.mode` 并清掉旧结果，但**保留当前查询**、`searchArmedRef=true` 并递增
   `searchEpoch` 以立即重跑；切换后若树隐藏且产生结果按既有逻辑自动展开树侧栏。
@@ -614,18 +634,15 @@ AbortController，卸载时取消。
   900k 字符（按文本与 ranges 估算）；小/中结果（含 `stopped` 标记）完整持久化，超限时
   裁剪为保留 `query` + `mode` 的 idle 快照，重载后挂载 effect 按查询自动重跑（与旧版
   「大结果不缓存只恢复查询」语义一致），避免同步 `JSON.stringify` 阻塞交互与配额溢出。
-- **目录范围搜索（配置字段 `dir`）**：搜索配置（`prefs.search` 与 `prefs.searchPresets`
-  条目）新增工作区相对目录字段 `dir`（默认空=整个工作区；`State.normalizeSearchScope`
-  归一化正斜杠并拒绝 `..` / 开头斜杠 / 盘符）。文件树目录右键「在此目录下搜索」复用
-  现有搜索配置流程：按 `dir` 查找已有配置，否则以当前搜索选项为基础新建
-  `在 <dir> 下搜索` 配置（重名追加序号）写入 `prefs.searchPresets`，随后调用
-  `applySearchSetup` 切换并重跑当前查询——书签按钮高亮/配置菜单 ✓/状态提示，
-  不引入独立的范围条或 `tabs.search.scope` 状态；切回默认或其他配置即改变/清空范围。
-  Host 端 `host/workspace.js` 的 `resolveSearchDir` 校验目录（越界 403、缺失 404、
-  非目录 400）；`res/content` / `res/names` / `fs/replace` 均接受 `dir`：内容/替换把
-  相对目录作为 ripgrep 路径参数（输出仍是工作区相对路径），名称搜索把 `rg --files`
-  与 BFS 遍历限定在该子树（保留空目录，不返回范围目录自身及祖先，带 `/` 的查询兼容
-  范围相对与工作区相对两种写法）。范围有效时替换确认文案注明限定目录。
+- **目录范围搜索（可见的 include 过滤规则）**：搜索配置不新增字段（仍 13 个）；目录右键
+  「在此目录下搜索」复用现有搜索配置流程：取规范化的相对目录，用 `State.searchDirGlob`
+  生成转义后的目录 glob `<dir>/**`（`\ * ? [ ] { }` 与前导 `!` 转义，空/越界路径返回空），
+  在 `prefs.searchPresets` 中找 `include` 已含该行的配置复用，否则以当前搜索选项为基础
+  新建 `在 <dir> 下搜索` 配置（`include` 替换为目录 glob，重名追加序号）写入后调用
+  `applySearchSetup` 切换并重跑当前查询——书签按钮高亮/配置菜单 ✓/状态提示，不引入独立
+  范围条或 `tabs.search.scope` 状态。打开「搜索过滤」弹窗即可看到/编辑该 include 行；
+  名称搜索（`searchPathFilter`）、内容搜索与工作区替换（`searchGlobArgs`）全部直接复用
+  既有 `include` 过滤生效，Host 路由与配置 schema 均无目录专用参数。
 - **宿主保护**：内容搜索的 `--max-count` / 总记录预算 / `deadlineMs` 已按用户
   要求移除（见 0.9.0 变更）；`stdio: ignore` 防 ripgrep 读 stdin 挂死。原先写死的
   `.git` / `node_modules` 跳过、二进制跳过、符号链接不跟随、`.ignore` 强制尊重，

@@ -79,21 +79,41 @@
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
 }
 
-/* Wallpaper reveal: the embedding page reports an active page-level wallpaper
-   (shell `wallpaper.active` context → `data-wsr-wallpaper`). The workbench's
-   own base surfaces go translucent so the wallpaper shows through the
-   cross-origin iframe; cards/panels keep their own opaque tokens. */
-:root[data-wsr-wallpaper="on"] {
+/* Fourth-column appearance (owned by this plugin): opacity applies directly to
+   the workbench's own surfaces, independent of any page wallpaper or theme
+   color change. The guest paints its own wallpaper/backdrop on body; panels go
+   translucent so it shows through. */
+:root[data-wsr-opacity="semi"] {
   --bg: color-mix(in srgb, var(--bg-solid) 62%, transparent);
   --panel: color-mix(in srgb, var(--panel-solid) 62%, transparent);
   --panel-subtle: color-mix(in srgb, var(--panel-subtle-solid) 55%, transparent);
 }
 
-/* The app root itself carries no extra wash in wallpaper mode: the guest body
-   paints the wallpaper slice, so an additional translucent layer here would
-   just stack with the panes and mute the wallpaper further. */
-:root[data-wsr-wallpaper="on"] .wsr-app {
+:root[data-wsr-opacity="transparent"] {
+  --bg: transparent;
+  --panel: transparent;
+  --panel-subtle: transparent;
+}
+
+/* The app root carries no extra wash when translucent: the guest body paints
+   the wallpaper slice, so an additional layer would mute it further. */
+:root[data-wsr-opacity] .wsr-app {
   background: transparent;
+}
+
+/* Dim layer between the guest-painted wallpaper and the UI surfaces. */
+:root[data-wsr-wallpaper="on"] body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: rgba(0, 0, 0, var(--wsr-wallpaper-veil, 0));
+}
+
+:root[data-wsr-wallpaper="on"] #appRoot {
+  position: relative;
+  z-index: 1;
 }
 
 * {
@@ -106,7 +126,7 @@ body {
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--bg-solid);
   color: var(--text);
   font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   font-size: 13px;
@@ -597,16 +617,40 @@ textarea {
   min-width: 0;
 }
 
-.wsr-filters {
+.wsr-overlay.wsr-filterOverlay {
+  padding: 12px;
+}
+
+.wsr-dialog.wsr-filters {
+  gap: 0;
+  width: min(520px, 100%);
+  max-height: calc(100vh - 24px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.wsr-filterHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 10px 10px 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.wsr-filterClose {
+  flex: none;
+}
+
+.wsr-filterBody {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 270px;
-  padding: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 14px;
   overflow: auto;
-  background: var(--panel-subtle);
-  border: 1px solid var(--border);
-  border-radius: 6px;
 }
 
 .wsr-filterField {
@@ -636,7 +680,7 @@ textarea {
 
 .wsr-filterChecks {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
   gap: 5px 8px;
 }
 
@@ -846,7 +890,7 @@ textarea {
 }
 
 .wsr-searchPath {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -892,8 +936,8 @@ textarea {
 }
 
 .wsr-hitGroupPath {
-  flex: none;
-  max-width: 50%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -901,7 +945,7 @@ textarea {
 }
 
 .wsr-hitGroupDir {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   color: var(--muted);
   font-size: 10px;
@@ -2018,6 +2062,31 @@ textarea {
   justify-content: flex-start;
 }
 
+.wsr-wallpaperRow {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.wsr-wallpaperControls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.wsr-wallpaperUrl {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 260px;
+}
+
+.wsr-wallpaperFile {
+  display: none;
+}
+
 .wsr-overlay {
   position: fixed;
   inset: 0;
@@ -2155,10 +2224,6 @@ textarea {
     max-height: 42%;
     border-right: none;
     border-bottom: 1px solid var(--border);
-  }
-
-  .wsr-filterChecks {
-    grid-template-columns: 1fr;
   }
 
   .wsr-fileTitle {
@@ -2597,8 +2662,15 @@ textarea {
 .wsr-filterFoot {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
-  padding-top: 4px;
+  flex: none;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.wsr-filterFoot > :first-child {
+  margin-right: auto;
 }
 
 .wsr-tabMenuBtn {
