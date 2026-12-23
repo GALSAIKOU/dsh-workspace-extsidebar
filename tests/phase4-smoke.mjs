@@ -373,6 +373,49 @@ check("standalone state imports legacy DSH-origin prefs/tabs once and persists t
   if (splitThree.panes.length !== 3 || splitThree.panes[2] !== "file:c.txt" || splitThree.activeFileKey !== "file:c.txt") {
     throw new Error(`splitFile did not grow panes: ${JSON.stringify(splitThree)}`);
   }
+  const splitAdjacent = State.splitFile(State.focusPane(splitRight, 0), "file:c.txt");
+  if (
+    splitAdjacent.panes.join(",") !== "file:a.txt,file:c.txt,file:b.txt" ||
+    splitAdjacent.activePane !== 1 ||
+    splitAdjacent.activeFileKey !== "file:c.txt"
+  ) {
+    throw new Error(`splitFile did not insert right of the active pane: ${JSON.stringify(splitAdjacent)}`);
+  }
+  const insertedRight = State.dropIntoPane(resized, 0, "file:c.txt", { side: "right" });
+  if (
+    insertedRight.panes.join(",") !== "file:a.txt,file:c.txt,file:b.txt" ||
+    insertedRight.activePane !== 1 ||
+    insertedRight.activeFileKey !== "file:c.txt" ||
+    Math.abs(insertedRight.paneCols[0] - 0.375) > 0.0001 ||
+    Math.abs(insertedRight.paneCols[1] - 0.375) > 0.0001 ||
+    Math.abs(insertedRight.paneCols[2] - 0.25) > 0.0001
+  ) {
+    throw new Error(`edge drop right failed: ${JSON.stringify(insertedRight)}`);
+  }
+  const insertedLeft = State.dropIntoPane(resized, 1, "file:c.txt", { side: "left" });
+  if (
+    insertedLeft.panes.join(",") !== "file:a.txt,file:c.txt,file:b.txt" ||
+    insertedLeft.activePane !== 1 ||
+    Math.abs(insertedLeft.paneCols[0] - 0.75) > 0.0001 ||
+    Math.abs(insertedLeft.paneCols[1] - 0.125) > 0.0001 ||
+    Math.abs(insertedLeft.paneCols[2] - 0.125) > 0.0001
+  ) {
+    throw new Error(`edge drop left failed: ${JSON.stringify(insertedLeft)}`);
+  }
+  const replacedCenter = State.dropIntoPane(resized, 1, "file:c.txt", { side: null });
+  if (
+    replacedCenter.panes.join(",") !== "file:a.txt,file:c.txt" ||
+    replacedCenter.activePane !== 1 ||
+    replacedCenter.activeFileKey !== "file:c.txt" ||
+    Math.abs(replacedCenter.paneCols[0] - 0.75) > 0.0001 ||
+    Math.abs(replacedCenter.paneCols[1] - 0.25) > 0.0001
+  ) {
+    throw new Error(`center drop replace failed: ${JSON.stringify(replacedCenter)}`);
+  }
+  const centerSingle = State.dropIntoPane(unsplit, 0, "file:b.txt", { visible: "file:a.txt", side: null });
+  if (centerSingle.panes.length !== 0 || centerSingle.activeFileKey !== "file:b.txt") {
+    throw new Error(`single-pane center drop did not activate: ${JSON.stringify(centerSingle)}`);
+  }
   const removedPane = State.removePane(splitRight, 1);
   if (removedPane.panes.length !== 0 || removedPane.activeFileKey !== "file:a.txt" || removedPane.paneCols.length !== 0) {
     throw new Error(`removePane did not collapse split: ${JSON.stringify(removedPane)}`);

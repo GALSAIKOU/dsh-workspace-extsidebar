@@ -269,6 +269,13 @@ async function run() {
     else bigWrapLines.push(`big wrap line ${String(index)}`);
   }
   writeFileSync(path.join(workspace, "large-wrap-lines.txt"), `${bigWrapLines.join("\n")}\n`);
+  const findHighlightLines = [];
+  for (let index = 1; index <= 100; index += 1) {
+    if (index === 2) findHighlightLines.push("FIND_HIGHLIGHT first match");
+    else if (index === 80) findHighlightLines.push(`${"word ".repeat(40)}FIND_HIGHLIGHT wrapped tail`);
+    else findHighlightLines.push(`find highlight filler ${String(index)}`);
+  }
+  writeFileSync(path.join(workspace, "find-highlight.txt"), `${findHighlightLines.join("\n")}\n`);
   writeFileSync(
     path.join(workspace, "performance-stress-30000-lines-header-width-fixture.txt"),
     "header fixture line 1\nheader fixture line 2\n",
@@ -1185,6 +1192,107 @@ async function run() {
       }
     });
 
+    await check("split panes: three-zone drop inserts a third pane with edge indicator and half ratio", async () => {
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "hello.txt"`, "hello open for edge drop");
+      await clickText(".treeRow", "plain.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "plain.txt"`, "plain open for edge drop");
+      await clickText(".treeRow", "regex.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "regex.txt"`, "regex open before split");
+      await clickText(".treeRow", "plain.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "plain.txt"`, "plain active before split");
+      await evaluate(`(function(){
+        var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(el){ return el.textContent.includes("hello.txt"); });
+        if (!tab) throw new Error("hello tab missing for edge drop");
+        var dt = new DataTransfer();
+        window.__wsrEdgeDrag = dt;
+        tab.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        return true;
+      })()`);
+      await evaluate(`(function(){
+        var area = document.querySelector(".wsr-contentArea");
+        var rect = area.getBoundingClientRect();
+        area.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag, clientX: rect.right - 4, clientY: rect.top + rect.height / 2 }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.querySelector(".wsr-contentArea")?.getAttribute("data-drop") === "right" && !!document.querySelector(".wsr-contentArea .wsr-dropLine[data-side='right']")`,
+        "single-pane right edge drop indicator",
+      );
+      await evaluate(`(function(){
+        var area = document.querySelector(".wsr-contentArea");
+        var rect = area.getBoundingClientRect();
+        area.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag, clientX: rect.right - 4, clientY: rect.top + rect.height / 2 }));
+        var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(el){ return el.textContent.includes("hello.txt"); });
+        if (tab) tab.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag }));
+        window.__wsrEdgeDrag = null;
+        return true;
+      })()`);
+      await waitFor(`document.querySelectorAll(".wsr-pane").length === 2`, "two panes before third insertion");
+
+      await evaluate(`(function(){
+        var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(el){ return el.textContent.includes("regex.txt"); });
+        if (!tab) throw new Error("regex tab missing");
+        var dt = new DataTransfer();
+        window.__wsrEdgeDrag = dt;
+        tab.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+        var pane = document.querySelector('.wsr-pane[data-pane-index="0"]');
+        var rect = pane.getBoundingClientRect();
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX: rect.left + rect.width / 2, clientY: rect.top + 40 }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.querySelector('.wsr-pane[data-pane-index="0"]')?.getAttribute("data-drop") === "true" && !document.querySelector(".wsr-dropLine")`,
+        "split-pane center drop target",
+      );
+      await evaluate(`(function(){
+        var pane = document.querySelector('.wsr-pane[data-pane-index="0"]');
+        var rect = pane.getBoundingClientRect();
+        pane.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag, clientX: rect.right - 4, clientY: rect.top + 40 }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.querySelector('.wsr-pane[data-pane-index="0"]')?.getAttribute("data-drop") === "right" && !!document.querySelector('.wsr-pane[data-pane-index="0"] .wsr-dropLine[data-side="right"]')`,
+        "split-pane right edge indicator",
+      );
+      await evaluate(`(function(){
+        var pane = document.querySelector('.wsr-pane[data-pane-index="0"]');
+        var rect = pane.getBoundingClientRect();
+        pane.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag, clientX: rect.right - 4, clientY: rect.top + 40 }));
+        var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(el){ return el.textContent.includes("regex.txt"); });
+        if (tab) tab.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: window.__wsrEdgeDrag }));
+        window.__wsrEdgeDrag = null;
+        return true;
+      })()`);
+      await waitFor(`document.querySelectorAll(".wsr-pane").length === 3`, "third pane inserted");
+      await waitFor(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        var panes = (data.tabs && data.tabs.panes) || [];
+        return panes.length === 3 && panes[0].includes("plain.txt") && panes[1].includes("regex.txt") && panes[2].includes("hello.txt");
+      })()`, "three-pane persisted order");
+      const threeCols = await evaluate(`(function(){
+        var data = JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}");
+        return (data.tabs && data.tabs.paneCols) || [];
+      })()`);
+      if (
+        threeCols.length !== 3 ||
+        Math.abs(threeCols[0] - 0.25) > 0.01 ||
+        Math.abs(threeCols[1] - 0.25) > 0.01 ||
+        Math.abs(threeCols[2] - 0.5) > 0.01
+      ) {
+        throw new Error(`three-pane ratios mismatch: ${JSON.stringify(threeCols)}`);
+      }
+      await evaluate(`(function(){
+        var tab = document.querySelector(".wsr-tab");
+        if (!tab) return true;
+        tab.querySelector(".wsr-tabMenuBtn").click();
+        return true;
+      })()`);
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab menu for edge-drop cleanup");
+      await clickText(".wsr-menuRow", "关闭全部");
+      await waitFor(`document.querySelectorAll(".wsr-tab").length === 0`, "edge-drop tabs closed");
+    });
+
     if (hasGit) {
       await check("changes: status/diff + stage/unstage round-trip", async () => {
         await click('[data-type="changes"]');
@@ -2060,34 +2168,118 @@ async function run() {
         throw new Error(`ancestors not expanded on reveal: ${JSON.stringify(expandedAncestors)}`);
       }
 
-      // Narrow column: the tree toggle stays directly visible (not inside More)
-      // and collapsing releases the stacked height for the content pane.
+      // Narrow column: tree and content are mutually exclusive full-height
+      // views (drill-down). A file is active, so the narrow layout starts on
+      // the content view; the toolbar toggle switches to the full-height tree
+      // and reveals the active file, and clicking a file drills back in.
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
       await sleep(300);
-      const narrowToggle = await evaluate(`(function(){
+      const narrowContentState = await evaluate(`(function(){
         var btn = document.querySelector(".wsr-filebarTreeToggle");
         var secondary = document.querySelector(".wsr-filebarSecondary");
+        var main = document.querySelector(".wsr-main");
+        var tree = document.querySelector(".wsr-treePane");
+        var content = document.querySelector(".wsr-contentPane");
         return {
           toggle: btn ? getComputedStyle(btn).display : "missing",
+          toggleLabel: btn ? btn.getAttribute("aria-label") : "missing",
+          togglePressed: btn ? btn.getAttribute("aria-pressed") : "missing",
           secondary: secondary ? getComputedStyle(secondary).display : "missing",
-          mainDir: getComputedStyle(document.querySelector(".wsr-main")).flexDirection
+          mainDir: main ? getComputedStyle(main).flexDirection : "missing",
+          view: main ? main.getAttribute("data-narrow-view") : "missing",
+          treeDisplay: tree ? getComputedStyle(tree).display : "missing",
+          contentDisplay: content ? getComputedStyle(content).display : "missing",
+          contentHeight: content ? content.getBoundingClientRect().height : 0,
+          contentWidth: content ? content.getBoundingClientRect().width : 0,
+          mainHeight: main ? main.getBoundingClientRect().height : 0,
+          mainWidth: main ? main.getBoundingClientRect().width : 0
         };
       })()`);
-      if (narrowToggle.toggle === "none" || narrowToggle.secondary !== "none" || narrowToggle.mainDir !== "column") {
-        throw new Error(`narrow tree toggle visibility wrong: ${JSON.stringify(narrowToggle)}`);
+      if (
+        narrowContentState.toggle === "none" ||
+        narrowContentState.secondary !== "none" ||
+        narrowContentState.mainDir !== "column" ||
+        narrowContentState.view !== "content" ||
+        narrowContentState.treeDisplay !== "none" ||
+        narrowContentState.contentDisplay === "none" ||
+        narrowContentState.toggleLabel !== "展开文件树" ||
+        narrowContentState.togglePressed !== "false"
+      ) {
+        throw new Error(`narrow content view mismatch: ${JSON.stringify(narrowContentState)}`);
       }
-      await click(".wsr-filebarTreeToggle");
-      await waitFor(`getComputedStyle(document.querySelector(".wsr-treePane")).display === "none"`, "narrow tree pane hidden");
-      const narrowContent = await evaluate(`({
-        height: document.querySelector(".wsr-contentPane").getBoundingClientRect().height,
-        mainHeight: document.querySelector(".wsr-main").getBoundingClientRect().height
-      })`);
-      if (narrowContent.height < narrowContent.mainHeight - 2) {
-        throw new Error(`narrow content did not fill height: ${JSON.stringify(narrowContent)}`);
+      if (narrowContentState.contentHeight < narrowContentState.mainHeight - 2 || narrowContentState.contentWidth < narrowContentState.mainWidth - 2) {
+        throw new Error(`narrow content did not fill main: ${JSON.stringify(narrowContentState)}`);
       }
-      await screenshot("standalone-ui-smoke-tree-collapsed-narrow.png");
+      await screenshot("standalone-ui-smoke-narrow-content.png");
+
       await click(".wsr-filebarTreeToggle");
-      await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`, "narrow tree pane visible again");
+      await waitFor(
+        `document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "tree" && document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`,
+        "narrow full-height tree view",
+      );
+      await waitFor(
+        `(function(){
+          var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("deep.txt"); });
+          return row !== undefined && row.getAttribute("data-revealed") === "true";
+        })()`,
+        "active file revealed in narrow tree view",
+        8000,
+      );
+      const narrowTreeState = await evaluate(`(function(){
+        var btn = document.querySelector(".wsr-filebarTreeToggle");
+        var main = document.querySelector(".wsr-main");
+        var tree = document.querySelector(".wsr-treePane");
+        var content = document.querySelector(".wsr-contentPane");
+        return {
+          treeDisplay: getComputedStyle(tree).display,
+          contentDisplay: getComputedStyle(content).display,
+          treeHeight: tree.getBoundingClientRect().height,
+          treeWidth: tree.getBoundingClientRect().width,
+          mainHeight: main.getBoundingClientRect().height,
+          mainWidth: main.getBoundingClientRect().width,
+          toggleLabel: btn.getAttribute("aria-label"),
+          togglePressed: btn.getAttribute("aria-pressed"),
+          toggleDisabled: btn.disabled === true
+        };
+      })()`);
+      if (
+        narrowTreeState.treeDisplay === "none" ||
+        narrowTreeState.contentDisplay !== "none" ||
+        narrowTreeState.toggleLabel !== "收起文件树" ||
+        narrowTreeState.togglePressed !== "true" ||
+        narrowTreeState.toggleDisabled === true
+      ) {
+        throw new Error(`narrow tree view mismatch: ${JSON.stringify(narrowTreeState)}`);
+      }
+      if (narrowTreeState.treeHeight < narrowTreeState.mainHeight - 2 || narrowTreeState.treeWidth < narrowTreeState.mainWidth - 2) {
+        throw new Error(`narrow tree did not fill main: ${JSON.stringify(narrowTreeState)}`);
+      }
+      await screenshot("standalone-ui-smoke-narrow-tree.png");
+
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "hello.txt" &&
+         document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "content" &&
+         getComputedStyle(document.querySelector(".wsr-treePane")).display === "none"`,
+        "narrow file click drills into full-height content",
+      );
+      const narrowDrillState = await evaluate(`(function(){
+        var content = document.querySelector(".wsr-contentPane");
+        var main = document.querySelector(".wsr-main");
+        return {
+          contentDisplay: getComputedStyle(content).display,
+          contentHeight: content.getBoundingClientRect().height,
+          mainHeight: main.getBoundingClientRect().height
+        };
+      })()`);
+      if (narrowDrillState.contentDisplay === "none" || narrowDrillState.contentHeight < narrowDrillState.mainHeight - 2) {
+        throw new Error(`narrow drilled content did not fill main: ${JSON.stringify(narrowDrillState)}`);
+      }
+      workspaceData = await readWorkspace();
+      if (!workspaceData.tabs || workspaceData.tabs.treeCollapsed !== false) {
+        throw new Error(`narrow file drill-down must not rewrite treeCollapsed: ${JSON.stringify(workspaceData.tabs && workspaceData.tabs.treeCollapsed)}`);
+      }
+      await screenshot("standalone-ui-smoke-narrow-drill.png");
       await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
       await sleep(150);
 
@@ -2261,6 +2453,92 @@ async function run() {
       await waitFor(`document.getElementById("editor").value.includes("ITEM 12") === true`, "regex single replace expands groups");
       await click("#cancelEdit");
       await waitFor(`document.getElementById("editFile") !== null`, "regex editor cancelled");
+    });
+
+    await check("editor find navigation keeps query focus and highlights the active match", async () => {
+      await clickText(".treeRow", "find-highlight.txt");
+      await waitFor(`document.getElementById("preview")?.textContent.includes("FIND_HIGHLIGHT first match") === true`, "find highlight preview");
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null && document.querySelector(".wsr-editorGutter") !== null`, "find highlight editor");
+      await click("#toggleFind");
+      await waitFor(`document.querySelector(".wsr-findInput") !== null`, "editor find bar for highlight");
+      await setValue(".wsr-findInput", "FIND_HIGHLIGHT");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "1/2"`, "editor find count 1/2");
+
+      const readHighlight = () => evaluate(`(function(){
+        var area = document.getElementById("editor");
+        var active = document.activeElement;
+        var hits = Array.from(document.querySelectorAll(".wsr-editorFindHit"));
+        var areaRect = area ? area.getBoundingClientRect() : null;
+        return {
+          count: document.querySelector(".wsr-findCount")?.textContent || "",
+          activeClass: active ? active.className : "",
+          selection: area ? area.value.slice(area.selectionStart, area.selectionEnd) : "",
+          hits: hits.map(function(hit){
+            var r = hit.getBoundingClientRect();
+            return {
+              line: hit.getAttribute("data-line"),
+              top: r.top,
+              bottom: r.bottom,
+              left: r.left,
+              right: r.right,
+              width: r.width,
+              height: r.height,
+              inView: areaRect ? (r.bottom > areaRect.top && r.top < areaRect.bottom && r.right > areaRect.left && r.left < areaRect.right) : false
+            };
+          })
+        };
+      })()`);
+      const assertHighlight = async (label, line) => {
+        const state = await readHighlight();
+        const hit = state.hits[0];
+        if (
+          state.activeClass !== "wsr-findInput" ||
+          state.selection !== "FIND_HIGHLIGHT" ||
+          state.hits.length !== 1 ||
+          hit.line !== line ||
+          hit.inView !== true ||
+          !(hit.width > 0 && hit.height > 0)
+        ) {
+          throw new Error(`${label}: editor find highlight mismatch: ${JSON.stringify(state)}`);
+        }
+        return hit;
+      };
+
+      // Enter in the find input moves to the second match without stealing focus.
+      await pressEnter(".wsr-findInput");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "2/2"`, "editor find count 2/2");
+      await waitFor(`document.querySelector('.wsr-editorFindHit[data-line="80"]') !== null`, "editor find highlight line 80");
+      await assertHighlight("editor find match 2", "80");
+      await screenshot("standalone-ui-smoke-editor-find-highlight.png");
+
+      // A second Enter wraps back to the first match near the top.
+      await pressEnter(".wsr-findInput");
+      await waitFor(`document.querySelector(".wsr-findCount")?.textContent === "1/2"`, "editor find wrapped back 1/2");
+      await waitFor(`document.querySelector('.wsr-editorFindHit[data-line="2"]') !== null`, "editor find highlight line 2");
+      await assertHighlight("editor find match 1", "2");
+
+      // Scrolling the textarea keeps the overlay in content space.
+      const beforeScroll = await readHighlight();
+      const scrollDelta = await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        var next = Math.min(area.scrollHeight - area.clientHeight, area.scrollTop + 24);
+        var delta = next - area.scrollTop;
+        area.scrollTop = next;
+        return delta;
+      })()`);
+      await waitFor(
+        `(function(){ var hit=document.querySelector(".wsr-editorFindHit"); return hit !== null && Math.abs(hit.getBoundingClientRect().top - ${JSON.stringify(beforeScroll.hits[0].top - scrollDelta)}) < 2; })()`,
+        "editor find highlight scroll sync",
+      );
+
+      await click('button[aria-label="关闭查找"]');
+      await waitFor(
+        `document.querySelector(".wsr-findBar") === null && document.querySelectorAll(".wsr-editorFindHit").length === 0`,
+        "editor find highlight cleared on close",
+      );
+      await click("#cancelEdit");
+      await waitFor(`document.getElementById("editFile") !== null`, "find highlight editor cancelled");
     });
 
     await check("viewer header: auto-save hides save, stays single line while saving at narrow width; manual save shows save", async () => {
@@ -2586,7 +2864,7 @@ async function run() {
       );
     });
 
-    await check("narrow column viewport (420px) stacks tree and viewer without horizontal overflow", async () => {
+    await check("narrow column viewport (420px) uses single-column drill-down without horizontal overflow", async () => {
       await cdp.send(
         "Emulation.setDeviceMetricsOverride",
         { width: 420, height: 900, deviceScaleFactor: 1, mobile: false },
@@ -2595,17 +2873,39 @@ async function run() {
       await sleep(250);
       await click('[data-type="file"]');
       await waitFor(`document.querySelector(".wsr-main") !== null`, "file view under narrow viewport");
+      if (await evaluate(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") === "true"`)) {
+        await click(".wsr-filebarTreeToggle");
+      }
+      await waitFor(
+        `document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "tree" && document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`,
+        "narrow tree view before opening hello.txt",
+      );
       await clickText(".treeRow", "hello.txt");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "hello.txt" && document.querySelector(".wsr-main")?.getAttribute("data-narrow-view") === "content"`,
+        "file preview under narrow viewport",
+      );
       await waitFor(`document.querySelector("#preview") !== null && (document.querySelector("#preview").textContent || "").length > 0`, "file preview under narrow viewport");
-      const layout = await evaluate(`({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        direction: getComputedStyle(document.querySelector(".wsr-main")).flexDirection,
-        treeWidth: document.querySelector(".wsr-treePane").getBoundingClientRect().width
-      })`);
-      if (layout.direction !== "column") throw new Error(`narrow layout did not stack: ${JSON.stringify(layout)}`);
+      const layout = await evaluate(`(function(){
+        var main = document.querySelector(".wsr-main");
+        var tree = document.querySelector(".wsr-treePane");
+        var content = document.querySelector(".wsr-contentPane");
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          direction: getComputedStyle(main).flexDirection,
+          view: main.getAttribute("data-narrow-view"),
+          treeDisplay: getComputedStyle(tree).display,
+          contentWidth: content.getBoundingClientRect().width,
+          contentHeight: content.getBoundingClientRect().height,
+          mainHeight: main.getBoundingClientRect().height
+        };
+      })()`);
+      if (layout.direction !== "column") throw new Error(`narrow layout direction wrong: ${JSON.stringify(layout)}`);
       if (layout.scrollWidth > layout.innerWidth + 1) throw new Error(`horizontal overflow at 420px: ${JSON.stringify(layout)}`);
-      if (layout.treeWidth <= 0 || layout.treeWidth > 420) throw new Error(`narrow tree width wrong: ${JSON.stringify(layout)}`);
+      if (layout.view !== "content" || layout.treeDisplay !== "none") throw new Error(`narrow drill-down did not hide tree: ${JSON.stringify(layout)}`);
+      if (layout.contentWidth <= 0 || layout.contentWidth > 420) throw new Error(`narrow content width wrong: ${JSON.stringify(layout)}`);
+      if (layout.contentHeight < layout.mainHeight - 2) throw new Error(`narrow content did not fill height: ${JSON.stringify(layout)}`);
       await screenshot("standalone-ui-smoke-narrow.png");
       await cdp.send("Emulation.clearDeviceMetricsOverride", {}, sessionId);
       await sleep(120);

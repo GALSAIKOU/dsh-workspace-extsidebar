@@ -760,9 +760,10 @@
    * Commit a pane list. `panes` stores only a real split (2+ non-empty file
    * panes); a single surviving pane collapses to the ordinary `activeFileKey`
    * model. Ratios are preserved while the count stays unchanged and rebalanced
-   * when panes are added or removed.
+   * when panes are added or removed; callers that insert a pane may pass an
+   * explicit `colsOverride` to split one pane's width instead of rebalancing.
    */
-  function withPanes(tabs, panes, activePane) {
+  function withPanes(tabs, panes, activePane, colsOverride) {
     var valid = [];
     for (var index = 0; index < (panes || []).length; index += 1) {
       var key = panes[index];
@@ -771,7 +772,11 @@
     var survivor = valid.length === 1 ? valid[0] : null;
     var nextPanes = valid.length >= 2 ? valid : [];
     var count = nextPanes.length;
-    var cols = count >= 2 ? fitPaneRatios(tabs.paneCols, count) : [];
+    var cols = count >= 2
+      ? Array.isArray(colsOverride) && colsOverride.length === count
+        ? normalizeSizes(colsOverride, count)
+        : fitPaneRatios(tabs.paneCols, count)
+      : [];
     var resolvedActive =
       count >= 2 && typeof activePane === "number" && activePane >= 0 && activePane < count
         ? Math.floor(activePane)
@@ -820,21 +825,52 @@
   }
 
   /**
-   * Drop a file tab into the content area. On the single visible pane a
-   * different tab creates a split (current content left, dropped tab right,
-   * or reversed when dropped on the left edge); on an existing split it fills
-   * the target pane.
+   * Insert `key` as a new pane on the left or right of `index` in an existing
+   * split. The target pane's width is halved between the old and new panes;
+   * every other pane keeps its ratio.
+   */
+  function insertPane(tabs, index, key, side) {
+    if (fileRowOf(tabs, key) === null) return tabs;
+    var count = tabs.panes.length;
+    if (count < 2) return tabs;
+    var at = Math.max(0, Math.min(count - 1, Math.floor(Number(index) || 0)));
+    var insertAt = side === "left" ? at : at + 1;
+    var panes = tabs.panes.slice();
+    panes.splice(insertAt, 0, key);
+    var baseCols = fitPaneRatios(tabs.paneCols, count);
+    var half = (baseCols[at] || 1 / count) / 2;
+    var cols = baseCols.slice();
+    cols[at] = half;
+    cols.splice(insertAt, 0, half);
+    var base = Object.assign({}, tabs, { activeType: "file", activeFileKey: key });
+    var next = withPanes(base, panes, insertAt, cols);
+    next.activeType = "file";
+    next.activeFileKey = key;
+    next.activePane = insertAt;
+    return next;
+  }
+
+  /**
+   * Drop a file tab into the content area. Three drop zones are recognized:
+   * left/right edges split the target and insert a new pane on that side (on
+   * the single pane the current view becomes the other half), while the
+   * middle activates the file on the single pane or replaces the target
+   * pane's content in an existing split.
    */
   function dropIntoPane(tabs, index, key, options) {
     if (fileRowOf(tabs, key) === null) return tabs;
     var opts = options || {};
     if (tabs.panes.length >= 2) {
+      if (opts.side === "left" || opts.side === "right") return insertPane(tabs, index, key, opts.side);
       return assignPane(tabs, index, key);
     }
     var hasVisible = Object.prototype.hasOwnProperty.call(opts, "visible");
     var visible = hasVisible ? opts.visible : displayedFileKey(tabs);
     var occupant = fileRowOf(tabs, visible) === null ? null : visible;
     if (occupant === null || occupant === key) {
+      return activateInstance(tabs, key);
+    }
+    if (opts.side !== "left" && opts.side !== "right") {
       return activateInstance(tabs, key);
     }
     var left = opts.side === "left";
@@ -853,11 +889,15 @@
     if (tabs.panes.length >= 2) {
       var at = tabs.panes.indexOf(key);
       if (at !== -1) return focusPane(tabs, at);
-      return assignPane(tabs, tabs.panes.length, key);
+      var activeAt =
+        typeof tabs.activePane === "number" && tabs.activePane >= 0 && tabs.activePane < tabs.panes.length
+          ? Math.floor(tabs.activePane)
+          : 0;
+      return insertPane(tabs, activeAt, key, "right");
     }
     var shown = displayedFileKey(tabs);
     if (shown === null || shown === key) return activateInstance(tabs, key);
-    return dropIntoPane(tabs, 1, key, { visible: shown });
+    return dropIntoPane(tabs, 1, key, { visible: shown, side: "right" });
   }
 
   function removePane(tabs, index) {
@@ -1154,6 +1194,7 @@
     closeType: closeType,
     activateInstance: activateInstance,
     assignPane: assignPane,
+    insertPane: insertPane,
     dropIntoPane: dropIntoPane,
     splitFile: splitFile,
     focusPane: focusPane,

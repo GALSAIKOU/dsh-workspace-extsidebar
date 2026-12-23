@@ -34,6 +34,9 @@
   // dot plus a slim status bar below the header, and the action buttons fold
   // into the "more" menu at the tightest widths (the fourth column min is 300).
   var NARROW_TOPBAR_QUERY = "(max-width: 420px)";
+  // Narrow file view (matches the CSS breakpoint): the tree and the file
+  // content are mutually exclusive full-height views (drill-down).
+  var NARROW_FILES_QUERY = "(max-width: 640px)";
   var STATUS_TRANSIENT_MS = 4000;
 
   // Shell bridge state (L2 Phase 3): the DSH shell delivers its token and
@@ -872,6 +875,96 @@
     } catch (_unavailable) {
       return 18;
     }
+  }
+
+  /**
+   * Rectangles of a display-text offset range inside a textarea (content
+   * coordinates, before subtracting the textarea's scroll offset). A hidden
+   * mirror with the same typography measures soft-wrapped fragments, and
+   * `lineTopOf` supplies the wrap-aware physical line top so matches stay
+   * aligned when the textarea is scrolled or soft-wrapped.
+   */
+  function editorMatchHighlightRects(area, displayText, displayStart, displayEnd, wrapOn, lineTopOf) {
+    if (!area || typeof displayText !== "string" || displayEnd <= displayStart) return [];
+    if (typeof document === "undefined" || document === null || typeof document.createElement !== "function") return [];
+    var cs = null;
+    try {
+      cs = window.getComputedStyle(area);
+    } catch (_unavailable) {
+      cs = null;
+    }
+    if (cs === null || cs === undefined) return [];
+    var paddingLeft = parseFloat(cs.paddingLeft) || 0;
+    var paddingRight = parseFloat(cs.paddingRight) || 0;
+    var lineHeight = parseFloat(cs.lineHeight) || 18;
+    var width = Math.max(0, (typeof area.clientWidth === "number" ? area.clientWidth : 0) - paddingLeft - paddingRight);
+    var starts = physicalLineStarts(displayText);
+    var startLine = lineIndexForOffset(starts, displayStart);
+    var endLine = lineIndexForOffset(starts, Math.max(displayStart, displayEnd - 1));
+    var probe = document.createElement("div");
+    probe.className = "wsr-editorMirror";
+    probe.setAttribute("aria-hidden", "true");
+    var style = probe.style;
+    style.position = "absolute";
+    style.left = "-100000px";
+    style.top = "0";
+    style.visibility = "hidden";
+    style.pointerEvents = "none";
+    style.whiteSpace = wrapOn === true ? "pre-wrap" : "pre";
+    style.overflowWrap = wrapOn === true ? "anywhere" : "normal";
+    style.wordBreak = "normal";
+    style.width = String(width) + "px";
+    if (cs.fontFamily) style.fontFamily = cs.fontFamily;
+    if (cs.fontSize) style.fontSize = cs.fontSize;
+    if (cs.fontWeight) style.fontWeight = cs.fontWeight;
+    if (cs.fontStyle) style.fontStyle = cs.fontStyle;
+    if (cs.letterSpacing) style.letterSpacing = cs.letterSpacing;
+    if (cs.wordSpacing) style.wordSpacing = cs.wordSpacing;
+    if (cs.tabSize) style.tabSize = cs.tabSize;
+    style.lineHeight = String(lineHeight) + "px";
+    style.padding = "0";
+    style.margin = "0";
+    style.border = "0";
+    style.boxSizing = "content-box";
+    document.body.appendChild(probe);
+    var rects = [];
+    try {
+      var probeBox = probe.getBoundingClientRect();
+      for (var line = startLine; line <= endLine; line += 1) {
+        var lineStart = starts[line] || 0;
+        var lineEnd = line + 1 < starts.length ? starts[line + 1] : displayText.length;
+        if (lineEnd > lineStart && displayText.charCodeAt(lineEnd - 1) === 10) lineEnd -= 1;
+        var lineText = displayText.slice(lineStart, lineEnd);
+        var colStart = Math.max(0, Math.min(lineText.length, displayStart - lineStart));
+        var colEnd = Math.max(colStart, Math.min(lineText.length, displayEnd - lineStart));
+        if (colEnd <= colStart) continue;
+        var lineTop = typeof lineTopOf === "function" ? lineTopOf(line + 1) : null;
+        if (lineTop === null || lineTop === undefined || !Number.isFinite(lineTop)) continue;
+        probe.textContent = lineText;
+        var node = probe.firstChild;
+        if (node === null || node === undefined) continue;
+        var range = document.createRange();
+        range.setStart(node, colStart);
+        range.setEnd(node, colEnd);
+        var fragments = range.getClientRects();
+        for (var index = 0; index < fragments.length; index += 1) {
+          var fragment = fragments[index];
+          if (!fragment || fragment.width <= 0 || fragment.height <= 0) continue;
+          rects.push({
+            line: line + 1,
+            left: paddingLeft + (fragment.left - probeBox.left),
+            top: lineTop + (fragment.top - probeBox.top),
+            width: fragment.width,
+            height: fragment.height,
+          });
+        }
+      }
+    } catch (_unavailable2) {
+      return rects;
+    } finally {
+      if (probe.parentNode !== null && probe.parentNode !== undefined) probe.parentNode.removeChild(probe);
+    }
+    return rects;
   }
 
   function scrollTextareaToLine(area, line) {
@@ -3603,6 +3696,8 @@
     var onDirtyRef = useRef(onDirty);
     onDirtyRef.current = onDirty;
     var editorRef = useRef(null);
+    var editorHighlightLayerRef = useRef(null);
+    var editorHighlightRefreshRef = useRef(null);
     var codeRef = useRef(null);
     var jsonlRef = useRef(null);
     var mdBodyRef = useRef(null);
@@ -3720,6 +3815,52 @@
       scrollCodeToLine(codeRef.current, line);
     }
 
+    function syncEditorHighlightScroll() {
+      var area = editorRef.current;
+      var layer = editorHighlightLayerRef.current;
+      if (!area || !layer || !layer.style) return;
+      var left = typeof area.scrollLeft === "number" ? area.scrollLeft : 0;
+      var top = typeof area.scrollTop === "number" ? area.scrollTop : 0;
+      layer.style.transform = "translate(" + String(-left) + "px," + String(-top) + "px)";
+    }
+
+    function recomputeEditorFindHighlight() {
+      var layer = editorHighlightLayerRef.current;
+      if (!layer) return;
+      while (layer.firstChild !== null) layer.removeChild(layer.firstChild);
+      if (editing !== true || editorReady !== true || findOpen !== true || findQuery === "" || findPatternError !== null) return;
+      if (currentMatch === undefined || currentMatch === null) return;
+      var area = editorRef.current;
+      if (!area) return;
+      var raw = draftRef.current;
+      var displayText = textareaDisplayText(raw);
+      var displayStart = textareaOffsetOf(raw, currentMatch.at);
+      var displayEnd = textareaOffsetOf(raw, currentMatch.at + currentMatch.len);
+      if (displayEnd <= displayStart) return;
+      var rects = editorMatchHighlightRects(area, displayText, displayStart, displayEnd, wrap, function (lineNumber) {
+        return editorLayout.editorLineTop(lineNumber);
+      });
+      if (rects.length === 0) {
+        syncEditorHighlightScroll();
+        return;
+      }
+      var fragment = document.createDocumentFragment();
+      for (var index = 0; index < rects.length; index += 1) {
+        var rect = rects[index];
+        var span = document.createElement("span");
+        span.className = "wsr-editorFindHit";
+        span.setAttribute("data-line", String(rect.line));
+        span.style.left = String(rect.left) + "px";
+        span.style.top = String(rect.top) + "px";
+        span.style.width = String(rect.width) + "px";
+        span.style.height = String(rect.height) + "px";
+        fragment.appendChild(span);
+      }
+      layer.appendChild(fragment);
+      syncEditorHighlightScroll();
+    }
+    editorHighlightRefreshRef.current = recomputeEditorFindHighlight;
+
     function jumpToLine(line) {
       var target = Math.max(1, Math.min(Math.max(1, activeLineCount), Math.floor(Number(line) || 1)));
       if (editing === true) {
@@ -3735,6 +3876,7 @@
           /* selection is best effort */
         }
         editorLayout.scrollToLine(area, target);
+        syncEditorHighlightScroll();
         return;
       }
       if (showMarkdown === true) {
@@ -3858,7 +4000,34 @@
       selectTextareaText(area, draftRef.current, currentMatch.at, currentMatch.at + currentMatch.len);
       var line = lineIndexForOffset(physicalLineStarts(draftRef.current), currentMatch.at) + 1;
       editorLayout.scrollToLine(area, line);
+      syncEditorHighlightScroll();
     }, [findNavTick, findOpen, editing, findPatternError, activeIndex, currentMatch]);
+
+    useEffect(function () {
+      recomputeEditorFindHighlight();
+    }, [
+      editing,
+      editorReady,
+      findOpen,
+      findQuery,
+      findPatternError,
+      activeIndex,
+      currentMatch ? currentMatch.at : -1,
+      currentMatch ? currentMatch.len : -1,
+      wrap,
+      draft,
+    ]);
+
+    useEffect(function () {
+      if (editing !== true || editorReady !== true) return undefined;
+      var area = editorRef.current;
+      if (!area || typeof ResizeObserver !== "function") return undefined;
+      var observer = new ResizeObserver(function () {
+        if (typeof editorHighlightRefreshRef.current === "function") editorHighlightRefreshRef.current();
+      });
+      observer.observe(area);
+      return function () { observer.disconnect(); };
+    }, [editing, editorReady]);
 
     var jsonlVirtual = showJsonl === true && lineCount > JSONL_VIRTUAL_LINES;
     useEffect(function () {
@@ -4260,23 +4429,35 @@
             h("div", { className: "wsr-editorGutterPad", ref: editorLayout.gutterPadRef }),
             h("div", { className: "wsr-editorGutterLayer", ref: editorLayout.gutterLayerRef }),
           ),
-          h("textarea", {
-            id: "editor",
-            ref: editorRef,
-            className: "wsr-editorArea",
-            value: draft,
-            spellCheck: false,
-            wrap: prefs.wrapLines !== false ? "soft" : "off",
-            "aria-label": row.path,
-            onChange: changeDraft,
-            onScroll: function () { editorLayout.syncScroll(); },
-            onKeyDown: function (event) {
-              if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
-                event.preventDefault();
-                if (editing === true && editorReady === true) void saveLocal({ keepEditing: true });
-              }
-            },
-          }),
+          h(
+            "div",
+            { className: "wsr-editorMain" },
+            h(
+              "div",
+              { className: "wsr-editorHighlight", "aria-hidden": "true" },
+              h("div", { className: "wsr-editorHighlightLayer", ref: editorHighlightLayerRef }),
+            ),
+            h("textarea", {
+              id: "editor",
+              ref: editorRef,
+              className: "wsr-editorArea",
+              value: draft,
+              spellCheck: false,
+              wrap: prefs.wrapLines !== false ? "soft" : "off",
+              "aria-label": row.path,
+              onChange: changeDraft,
+              onScroll: function () {
+                editorLayout.syncScroll();
+                syncEditorHighlightScroll();
+              },
+              onKeyDown: function (event) {
+                if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
+                  event.preventDefault();
+                  if (editing === true && editorReady === true) void saveLocal({ keepEditing: true });
+                }
+              },
+            }),
+          ),
         ),
       );
     } else if (textState.status === "error") {
@@ -5853,6 +6034,12 @@
     var commitPrefs = props.commitPrefs;
     var search = props.search;
     var setSearch = props.setSearch;
+    var narrowFiles = props.narrowFiles === true;
+    var narrowTreeVisible = narrowFiles === true && props.narrowTreeVisible === true;
+    var narrowCanShowFile = props.narrowCanShowFile === true;
+    var onNarrowToggle = props.onNarrowToggle;
+    var onNarrowShowTree = props.onNarrowShowTree;
+    var treeShown = narrowFiles === true ? narrowTreeVisible === true : tabs.treeCollapsed !== true;
 
     var queryPair = useState(function () { return search !== null && search !== undefined && typeof search.query === "string" ? search.query : ""; });
     var query = queryPair[0];
@@ -6070,9 +6257,12 @@
         if (opened === true) clearSearch();
         return;
       }
-      // A new search needs the results pane: expand the file tree pane when a
-      // previous collapse hid it (full-path queries returned above).
-      if (tabsRef.current.treeCollapsed === true) {
+      // A new search needs the results pane: show the file tree pane when it
+      // is hidden (full-path queries returned above). In the narrow layout the
+      // tree is a full-height view, so showing it also switches views.
+      if (narrowFiles === true) {
+        if (narrowTreeVisible !== true && typeof onNarrowShowTree === "function") onNarrowShowTree();
+      } else if (tabsRef.current.treeCollapsed === true) {
         setTabs(function (prev) { return State.setTreeCollapsed(prev, false); });
       }
       abortSearch();
@@ -6519,35 +6709,59 @@
       setReplaceConfirm({ files: search.groups.length, count: search.totalHits || 0, sample: sample });
     }
 
+    function revealActiveFileInTree() {
+      var revealPath = typeof activeFilePath === "string" && activeFilePath !== "" && search.state === "idle";
+      if (revealPath !== true) return null;
+      var nextExpanded = null;
+      var parts = activeFilePath.split("/").filter(function (part) { return part !== ""; });
+      parts.pop();
+      var parent = parts.join("/");
+      var current = tabsRef.current.tree.expanded.slice();
+      var changed = false;
+      var currentDir = "";
+      var dirsToLoad = [];
+      for (var index = 0; index < parts.length; index += 1) {
+        currentDir = currentDir === "" ? parts[index] : currentDir + "/" + parts[index];
+        if (current.indexOf(currentDir) === -1) {
+          current.push(currentDir);
+          changed = true;
+        }
+        dirsToLoad.push(currentDir);
+      }
+      if (changed === true) nextExpanded = current;
+      for (var loadIndex = 0; loadIndex < dirsToLoad.length; loadIndex += 1) {
+        void loadDir(dirsToLoad[loadIndex], { force: true, silent: true });
+      }
+      setTargetDir(parent);
+      revealSeqRef.current += 1;
+      setRevealTarget({ path: activeFilePath, seq: revealSeqRef.current });
+      return nextExpanded;
+    }
+
     function toggleTreePane() {
+      if (narrowFiles === true) {
+        // Narrow layout: the tree button switches between the full-height
+        // tree view and the full-height file view.
+        var focusInNarrowTree =
+          treePaneRef.current !== null &&
+          document.activeElement !== null &&
+          treePaneRef.current.contains(document.activeElement);
+        if (narrowTreeVisible === true) {
+          if (narrowCanShowFile !== true) return;
+          if (typeof onNarrowToggle === "function") onNarrowToggle(false);
+          if (focusInNarrowTree === true && treeToggleRef.current !== null) treeToggleRef.current.focus();
+          return;
+        }
+        var narrowExpanded = revealActiveFileInTree();
+        if (typeof onNarrowToggle === "function") onNarrowToggle(true);
+        if (narrowExpanded !== null) {
+          setTabs(function (prev) { return State.setExpanded(prev, narrowExpanded); });
+        }
+        return;
+      }
       var collapsed = tabsRef.current.treeCollapsed === true;
       if (collapsed === true) {
-        var nextExpanded = null;
-        var revealPath = typeof activeFilePath === "string" && activeFilePath !== "" && search.state === "idle";
-        if (revealPath === true) {
-          var parts = activeFilePath.split("/").filter(function (part) { return part !== ""; });
-          parts.pop();
-          var parent = parts.join("/");
-          var current = tabsRef.current.tree.expanded.slice();
-          var changed = false;
-          var currentDir = "";
-          var dirsToLoad = [];
-          for (var index = 0; index < parts.length; index += 1) {
-            currentDir = currentDir === "" ? parts[index] : currentDir + "/" + parts[index];
-            if (current.indexOf(currentDir) === -1) {
-              current.push(currentDir);
-              changed = true;
-            }
-            dirsToLoad.push(currentDir);
-          }
-          if (changed === true) nextExpanded = current;
-          for (var loadIndex = 0; loadIndex < dirsToLoad.length; loadIndex += 1) {
-            void loadDir(dirsToLoad[loadIndex], { force: true, silent: true });
-          }
-          setTargetDir(parent);
-          revealSeqRef.current += 1;
-          setRevealTarget({ path: activeFilePath, seq: revealSeqRef.current });
-        }
+        var nextExpanded = revealActiveFileInTree();
         setTabs(function (prev) {
           var next = State.setTreeCollapsed(prev, false);
           if (nextExpanded !== null) next = State.setExpanded(next, nextExpanded);
@@ -7530,10 +7744,11 @@
             type: "button",
             ref: treeToggleRef,
             className: "wsr-iconBtn wsr-filebarTreeToggle",
-            "data-pressed": tabs.treeCollapsed === true ? undefined : "true",
-            "aria-pressed": tabs.treeCollapsed === true ? "false" : "true",
-            "aria-label": tabs.treeCollapsed === true ? t("file.tree.show") : t("file.tree.hide"),
-            title: tabs.treeCollapsed === true ? t("file.tree.show") : t("file.tree.hide"),
+            "data-pressed": treeShown === true ? "true" : undefined,
+            "aria-pressed": treeShown === true ? "true" : "false",
+            "aria-label": treeShown === true ? t("file.tree.hide") : t("file.tree.show"),
+            title: treeShown === true ? t("file.tree.hide") : t("file.tree.show"),
+            disabled: narrowFiles === true && narrowCanShowFile !== true,
             onClick: toggleTreePane,
           },
           h(Icon, { name: "panel", size: 13 }),
@@ -7618,13 +7833,16 @@
       tabs.fileBarCollapsed === true ? null : filterPanel,
       h(
         "div",
-        { className: "wsr-main" },
+        {
+          className: "wsr-main",
+          "data-narrow-view": narrowFiles === true ? (narrowTreeVisible === true ? "tree" : "content") : undefined,
+        },
         h(
           "aside",
           {
             className: "wsr-treePane",
             ref: treePaneRef,
-            "data-hidden": tabs.treeCollapsed === true ? "true" : undefined,
+            "data-hidden": treeShown === true ? undefined : "true",
           },
           treeBody,
         ),
@@ -8262,6 +8480,14 @@
     var onSelectWorkspace = props.onSelectWorkspace;
     var shellContext = props.shellContext || null;
     var narrowTopbar = props.narrowTopbar === true;
+    var narrowFilesPair = useState(function () {
+      return typeof window.matchMedia === "function" ? window.matchMedia(NARROW_FILES_QUERY).matches === true : false;
+    });
+    var narrowFiles = narrowFilesPair[0];
+    var setNarrowFiles = narrowFilesPair[1];
+    var narrowTreePair = useState(false);
+    var narrowTreeOpen = narrowTreePair[0];
+    var setNarrowTreeOpen = narrowTreePair[1];
 
     var persisted = State.readPersisted(workspaceId);
     var persistedTabs = persisted !== null ? persisted.tabs : State.normalizeTabs(null);
@@ -8354,6 +8580,19 @@
     var changesFocus = changesFocusPair[0];
     var setChangesFocus = changesFocusPair[1];
     var changesFocusSeqRef = useRef(0);
+
+    useEffect(function () {
+      if (typeof window.matchMedia !== "function") return undefined;
+      var query = window.matchMedia(NARROW_FILES_QUERY);
+      function onChange(event) { setNarrowFiles(event.matches === true); }
+      setNarrowFiles(query.matches === true);
+      if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
+      else if (typeof query.addListener === "function") query.addListener(onChange);
+      return function () {
+        if (typeof query.removeEventListener === "function") query.removeEventListener("change", onChange);
+        else if (typeof query.removeListener === "function") query.removeListener(onChange);
+      };
+    }, []);
 
     useEffect(function () {
       void loadVcsTools(client);
@@ -8607,6 +8846,9 @@
         var next = State.openFileInstance(prev, path, { cursorLine: line, newInstance: newInstance === true });
         return State.setActiveType(next, "file");
       });
+      // Opening a file in the narrow layout drills down into the full-height
+      // content view; it does not rewrite the wide-layout tree preference.
+      setNarrowTreeOpen(false);
     }
 
     async function openPathAsTab(raw) {
@@ -8617,6 +8859,7 @@
         setTabs(function (prev) {
           return State.setActiveType(State.openExternalInstance(prev, payload), "file");
         });
+        setNarrowTreeOpen(false);
         setStatus({ text: tf(t, "app.connected", { name: workspace.title || workspace.id }), tone: "", steady: true });
         return true;
       } catch (error) {
@@ -8627,6 +8870,16 @@
         setStatus({ text: message, tone: "error" });
         return false;
       }
+    }
+
+    function onNarrowToggle(showTree) {
+      setNarrowTreeOpen(showTree === true);
+      setTabs(function (prev) { return State.setTreeCollapsed(prev, showTree !== true); });
+    }
+
+    function onNarrowShowTree() {
+      setNarrowTreeOpen(true);
+      setTabs(function (prev) { return State.setTreeCollapsed(prev, false); });
     }
 
     function parentDirOfPath(path) {
@@ -8932,6 +9185,10 @@
       }
     }
     var fileRows = tabs.instances.filter(function (row) { return row.type === "file"; });
+    // Narrow layout: a view is "tree" until a file is opened (auto content)
+    // or the user explicitly switches; no file means the tree is the only
+    // useful view.
+    var narrowTreeVisible = narrowFiles === true && (narrowTreeOpen === true || activeRow === null);
     var split = tabs.panes.length >= 2;
     var activePaneIndex = split
       ? Math.min(Math.max(0, typeof tabs.activePane === "number" ? tabs.activePane : 0), tabs.panes.length - 1)
@@ -9175,6 +9432,35 @@
       return null;
     }
 
+    function updatePaneDropTarget(index, side) {
+      var nextSide = side === "left" || side === "right" ? side : null;
+      setDropTarget(function (prev) {
+        if (prev !== null && prev !== undefined && prev.index === index && prev.side === nextSide) return prev;
+        return { index: index, side: nextSide };
+      });
+    }
+
+    function clearPaneDropTarget(index) {
+      setDropTarget(function (prev) {
+        return prev !== null && prev !== undefined && prev.index === index ? null : prev;
+      });
+    }
+
+    function paneDropOf(index) {
+      if (dropTarget === null || dropTarget === undefined || dropTarget.index !== index) return null;
+      return dropTarget;
+    }
+
+    function paneDropAttr(drop) {
+      if (drop === null) return undefined;
+      return drop.side === null ? "true" : drop.side;
+    }
+
+    function paneDropLine(drop) {
+      if (drop === null || drop.side === null) return null;
+      return h("div", { className: "wsr-dropLine", "data-side": drop.side, "aria-hidden": "true" });
+    }
+
     function startPaneResize(index, event) {
       if (event.button !== undefined && event.button !== 0) return;
       if (typeof event.preventDefault === "function") event.preventDefault();
@@ -9273,6 +9559,7 @@
           return State.removePane(prev, index);
         });
       };
+      var paneDrop = paneDropOf(index);
       return h(
         "div",
         {
@@ -9280,7 +9567,7 @@
           className: "wsr-pane",
           "data-pane-index": index,
           "data-focus": index === activePaneIndex ? "true" : undefined,
-          "data-drop": dropTarget === index ? "true" : undefined,
+          "data-drop": paneDropAttr(paneDrop),
           tabIndex: 0,
           style: { flex: String(paneRatios[index] || 1 / Math.max(1, paneRatios.length)) + " 1 0%" },
           onMouseDown: function (event) {
@@ -9296,18 +9583,19 @@
             event.preventDefault();
             event.stopPropagation();
             try { event.dataTransfer.dropEffect = "move"; } catch (_unavailable) { /* ignore */ }
-            if (dropTarget !== index) setDropTarget(index);
+            updatePaneDropTarget(index, sideOfDrop(event));
           },
           onDragLeave: function (event) {
             if (event.currentTarget.contains(event.relatedTarget)) return;
-            if (dropTarget === index) setDropTarget(null);
+            clearPaneDropTarget(index);
           },
           onDrop: function (event) {
             event.preventDefault();
             event.stopPropagation();
-            handlePaneDrop(event.dataTransfer, index, null);
+            handlePaneDrop(event.dataTransfer, index, sideOfDrop(event));
           },
         },
+        paneDropLine(paneDrop),
         h(
           "div",
           { className: "wsr-paneBar" },
@@ -9469,6 +9757,11 @@
           onOpenExternal: openExternalPath,
           onTortoise: runTortoise,
           onViewChanges: openChangesFor,
+          narrowFiles: narrowFiles,
+          narrowTreeVisible: narrowTreeVisible,
+          narrowCanShowFile: activeRow !== null,
+          onNarrowToggle: onNarrowToggle,
+          onNarrowShowTree: onNarrowShowTree,
           content: h(
           "section",
           { className: "wsr-contentPane" },
@@ -9589,16 +9882,16 @@
                 {
                   className: "wsr-contentArea",
                   "data-pane-index": 0,
-                  "data-drop": dropTarget === 0 ? "true" : undefined,
+                  "data-drop": paneDropAttr(paneDropOf(0)),
                   tabIndex: 0,
                   onDragOver: function (event) {
                     event.preventDefault();
                     try { event.dataTransfer.dropEffect = "move"; } catch (_unavailable) { /* ignore */ }
-                    if (dropTarget !== 0) setDropTarget(0);
+                    updatePaneDropTarget(0, sideOfDrop(event));
                   },
                   onDragLeave: function (event) {
                     if (event.currentTarget.contains(event.relatedTarget)) return;
-                    if (dropTarget === 0) setDropTarget(null);
+                    clearPaneDropTarget(0);
                   },
                   onDrop: function (event) {
                     event.preventDefault();
@@ -9606,6 +9899,7 @@
                     handlePaneDrop(event.dataTransfer, 0, sideOfDrop(event));
                   },
                 },
+                paneDropLine(paneDropOf(0)),
                 activeRow !== null
                   ? h(FileViewer, viewerProps(activeRow, 0, activeRow.key))
                   : h(
