@@ -1,8 +1,11 @@
 :root {
   color-scheme: light;
-  --bg: #f4f6f9;
-  --panel: #ffffff;
-  --panel-subtle: #eef2f6;
+  --bg-solid: #f4f6f9;
+  --bg: var(--bg-solid);
+  --panel-solid: #ffffff;
+  --panel: var(--panel-solid);
+  --panel-subtle-solid: #eef2f6;
+  --panel-subtle: var(--panel-subtle-solid);
   --border: #d8dee6;
   --text: #1b2430;
   --muted: #667586;
@@ -25,9 +28,11 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #14171c;
-    --panel: #1c2027;
-    --panel-subtle: #232832;
+    --bg-solid: #14171c;
+    --panel-solid: #1c2027;
+    --panel: var(--panel-solid);
+    --panel-subtle-solid: #232832;
+    --panel-subtle: var(--panel-subtle-solid);
     --border: #313844;
     --text: #e6ebf2;
     --muted: #97a3b4;
@@ -50,9 +55,11 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #14171c;
-  --panel: #1c2027;
-  --panel-subtle: #232832;
+  --bg-solid: #14171c;
+  --panel-solid: #1c2027;
+  --panel: var(--panel-solid);
+  --panel-subtle-solid: #232832;
+  --panel-subtle: var(--panel-subtle-solid);
   --border: #313844;
   --text: #e6ebf2;
   --muted: #97a3b4;
@@ -70,6 +77,23 @@
   --tooltip-bg: #e6ebf2;
   --tooltip-text: #111827;
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+}
+
+/* Wallpaper reveal: the embedding page reports an active page-level wallpaper
+   (shell `wallpaper.active` context → `data-wsr-wallpaper`). The workbench's
+   own base surfaces go translucent so the wallpaper shows through the
+   cross-origin iframe; cards/panels keep their own opaque tokens. */
+:root[data-wsr-wallpaper="on"] {
+  --bg: color-mix(in srgb, var(--bg-solid) 62%, transparent);
+  --panel: color-mix(in srgb, var(--panel-solid) 62%, transparent);
+  --panel-subtle: color-mix(in srgb, var(--panel-subtle-solid) 55%, transparent);
+}
+
+/* The app root itself carries no extra wash in wallpaper mode: the guest body
+   paints the wallpaper slice, so an additional translucent layer here would
+   just stack with the panes and mute the wallpaper further. */
+:root[data-wsr-wallpaper="on"] .wsr-app {
+  background: transparent;
 }
 
 * {
@@ -760,10 +784,27 @@ textarea {
 }
 
 .wsr-searchProgress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   padding: 4px 2px;
   color: var(--muted);
   font-size: 11px;
   line-height: 15px;
+}
+
+.wsr-searchProgressText {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wsr-searchStop,
+.wsr-searchLoadMore {
+  flex: none;
+}
+
+.wsr-searchStop svg {
+  flex: none;
 }
 
 .wsr-searchRow {

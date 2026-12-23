@@ -29,6 +29,7 @@
   var useMemo = React.useMemo;
   var useLayoutEffect = typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : React.useEffect;
   var SEARCH_BATCH = 200;
+  var SEARCH_AUTO_ROWS = 600;
   var CONTENT_HUNKS_PER_FILE = 50;
   // Narrow-column topbar: the brand folds to its icon, the status becomes a
   // dot plus a slim status bar below the header, and the action buttons fold
@@ -659,6 +660,8 @@
         h("circle", { cx: "5.6", cy: "6.2", r: "1.1", fill: "currentColor" }),
         h("path", { d: "m3 12 3.4-3.2 2.2 2 1.9-1.8L13 12", fill: "none", stroke: "currentColor", strokeWidth: "1.2", strokeLinejoin: "round" })
       );
+    } else if (name === "stop") {
+      children = h("rect", { x: "3.5", y: "3.5", width: "9", height: "9", rx: "1", fill: "currentColor" });
     }
     return h("svg", { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": "true", focusable: "false", className: props.className || undefined }, children);
   }
@@ -5416,54 +5419,75 @@
     var matches = Array.isArray(search.matches) ? search.matches : [];
     var groups = Array.isArray(search.groups) ? search.groups : [];
 
-    // Flatten the current result shape into renderable row descriptors so a
-    // very large result set mounts in batches instead of one giant paint.
+    // Build only the rows that are actually mounted and count the rest in the
+    // same pass. A big content search can hold hundreds of thousands of hits;
+    // flattening every hit into row descriptors on each stream flush was both
+    // O(total hits) allocation churn and an unbounded DOM mount that froze
+    // the whole workbench while the user was editing or clicking.
+    var visibleLimit = Math.max(SEARCH_BATCH, visibleCount);
     var rowList = [];
+    var totalRows = 0;
     if (search.state !== "error") {
       if (search.mode === "name") {
-        for (var matchIndex = 0; matchIndex < matches.length; matchIndex += 1) {
+        totalRows = matches.length;
+        var nameLimit = Math.min(matches.length, visibleLimit);
+        for (var matchIndex = 0; matchIndex < nameLimit; matchIndex += 1) {
           rowList.push({ kind: "name", key: "name:" + matches[matchIndex].path, match: matches[matchIndex] });
         }
       } else {
         for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
           var group = groups[groupIndex];
-          rowList.push({ kind: "group", key: "group:" + group.path, group: group });
+          totalRows += 1;
+          if (rowList.length < visibleLimit) {
+            rowList.push({ kind: "group", key: "group:" + group.path, group: group });
+          }
           if (collapsed[group.path] === true) continue;
           var items = Array.isArray(group.items) ? group.items : [];
           var showAll = expanded[group.path] === true;
-          var shownItems = showAll ? items : items.slice(0, CONTENT_HUNKS_PER_FILE);
-          for (var itemIndex = 0; itemIndex < shownItems.length; itemIndex += 1) {
+          var shownCount = showAll ? items.length : Math.min(items.length, CONTENT_HUNKS_PER_FILE);
+          totalRows += shownCount;
+          for (var itemIndex = 0; itemIndex < shownCount && rowList.length < visibleLimit; itemIndex += 1) {
             rowList.push({
               kind: "hit",
               key: "hit:" + group.path + ":" + String(itemIndex),
               group: group,
-              item: shownItems[itemIndex],
-              line: typeof shownItems[itemIndex].line === "number" && shownItems[itemIndex].line > 0 ? shownItems[itemIndex].line : 1,
+              item: items[itemIndex],
+              line: typeof items[itemIndex].line === "number" && items[itemIndex].line > 0 ? items[itemIndex].line : 1,
             });
           }
           if (items.length > CONTENT_HUNKS_PER_FILE) {
-            rowList.push({
-              kind: "more",
-              key: "more:" + group.path,
-              group: group,
-              hiddenCount: items.length - shownItems.length,
-              showAll: showAll,
-            });
+            totalRows += 1;
+            if (rowList.length < visibleLimit) {
+              rowList.push({
+                kind: "more",
+                key: "more:" + group.path,
+                group: group,
+                hiddenCount: items.length - shownCount,
+                showAll: showAll,
+              });
+            }
           }
         }
       }
     }
+    // Selectable paths are one per file/group (hits belong to their group), so
+    // this is linear instead of the old per-row indexOf scan (quadratic in the
+    // number of result files).
     var selectablePaths = [];
-    for (var rowScan = 0; rowScan < rowList.length; rowScan += 1) {
-      var scan = rowList[rowScan];
-      if (scan.kind !== "name" && scan.kind !== "group" && scan.kind !== "hit") continue;
-      var scanPath = scan.kind === "name" ? scan.match.path : scan.group.path;
-      if (typeof scanPath === "string" && scanPath !== "" && selectablePaths.indexOf(scanPath) === -1) {
-        selectablePaths.push(scanPath);
+    var selectableSeen = new Set();
+    function addSelectablePath(path) {
+      if (typeof path !== "string" || path === "" || selectableSeen.has(path)) return;
+      selectableSeen.add(path);
+      selectablePaths.push(path);
+    }
+    if (search.state !== "error") {
+      if (search.mode === "name") {
+        for (var pathIndex = 0; pathIndex < matches.length; pathIndex += 1) addSelectablePath(matches[pathIndex].path);
+      } else {
+        for (var groupPathIndex = 0; groupPathIndex < groups.length; groupPathIndex += 1) addSelectablePath(groups[groupPathIndex].path);
       }
     }
-    var totalRows = rowList.length;
-    var visibleRows = rowList.slice(0, Math.max(SEARCH_BATCH, visibleCount));
+    var visibleRows = rowList;
 
     useEffect(function () {
       setVisibleCount(SEARCH_BATCH);
@@ -5474,8 +5498,12 @@
 
     useEffect(function () {
       if (visibleCount >= totalRows) return undefined;
+      // Auto-mount in small batches only up to a bounded ceiling; larger
+      // results stay in memory and are revealed by the explicit "show more"
+      // control, keeping DOM size and per-flush render cost constant.
+      if (visibleCount >= SEARCH_AUTO_ROWS) return undefined;
       var timer = window.setTimeout(function () {
-        setVisibleCount(function (count) { return Math.min(count + SEARCH_BATCH, totalRows); });
+        setVisibleCount(function (count) { return Math.min(Math.max(SEARCH_BATCH, count) + SEARCH_BATCH, totalRows); });
       }, 0);
       return function () { window.clearTimeout(timer); };
     }, [visibleCount, totalRows]);
@@ -5617,9 +5645,13 @@
     } else if (search.state === "error") {
       summary = tf(t, "search.error", { message: search.error || "" });
     } else if (search.mode === "content") {
-      summary = tf(t, "search.hits", { count: String(search.totalHits || 0) });
+      summary = search.stopped === true
+        ? tf(t, "search.stoppedHits", { count: String(search.totalHits || 0) })
+        : tf(t, "search.hits", { count: String(search.totalHits || 0) });
     } else {
-      summary = tf(t, "search.count", { count: String(matches.length) });
+      summary = search.stopped === true
+        ? tf(t, "search.stoppedCount", { count: String(matches.length) })
+        : tf(t, "search.count", { count: String(matches.length) });
     }
 
     var blocks = [];
@@ -5645,7 +5677,7 @@
         list = h(
           "div",
           { className: "wsr-empty" },
-          search.running === true ? t("search.working") : t("search.empty"),
+          search.running === true ? t("search.working") : search.stopped === true ? t("search.stoppedEmpty") : t("search.empty"),
         );
       } else {
         list = h(
@@ -5700,7 +5732,7 @@
       list = h(
         "div",
         { className: "wsr-empty" },
-        search.running === true ? t("search.working") : t("search.emptyContent"),
+        search.running === true ? t("search.working") : search.stopped === true ? t("search.stoppedEmpty") : t("search.emptyContent"),
       );
     } else {
       list = h(
@@ -5932,14 +5964,34 @@
 
     var progressRow = null;
     if (search.state !== "error" && (search.running === true || visibleRows.length < totalRows)) {
+      var moreRemaining = Math.max(0, totalRows - visibleRows.length);
+      var canLoadMore = moreRemaining > 0 && visibleCount >= SEARCH_AUTO_ROWS;
       progressRow = h(
         "div",
         { className: "wsr-searchProgress", role: "status" },
-        search.running === true
-          ? tf(t, "search.streaming", {
-              count: String(search.mode === "content" ? search.totalHits || 0 : matches.length),
-            })
-          : tf(t, "search.progress", { shown: String(visibleRows.length), total: String(totalRows) }),
+        h(
+          "span",
+          { className: "wsr-searchProgressText" },
+          search.running === true
+            ? tf(t, "search.streaming", {
+                count: String(search.mode === "content" ? search.totalHits || 0 : matches.length),
+              })
+            : tf(t, "search.progress", { shown: String(visibleRows.length), total: String(totalRows) }),
+        ),
+        canLoadMore
+          ? h(
+              Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                className: "wsr-searchLoadMore",
+                onClick: function () {
+                  setVisibleCount(function (count) { return Math.min(Math.max(SEARCH_BATCH, count) + SEARCH_BATCH, totalRows); });
+                },
+              },
+              tf(t, "search.loadMore", { count: String(Math.min(SEARCH_BATCH, moreRemaining)) }),
+            )
+          : null,
       );
     }
 
@@ -5993,6 +6045,21 @@
             : search.partial === true
               ? h("span", { className: "wsr-searchWarn" }, t("search.partial"))
               : null,
+          search.running === true
+            ? h(
+                Button,
+                {
+                  variant: "subtle",
+                  size: "sm",
+                  className: "wsr-searchStop",
+                  onClick: props.onStop,
+                  title: t("search.stop"),
+                  "aria-label": t("search.stop"),
+                },
+                h(Icon, { name: "stop", size: 10 }),
+                t("search.stop"),
+              )
+            : null,
           h(
             Button,
             { variant: "ghost", size: "sm", onClick: props.onClear, "aria-label": t("search.clear") },
@@ -6034,6 +6101,16 @@
     var commitPrefs = props.commitPrefs;
     var search = props.search;
     var setSearch = props.setSearch;
+    // Streaming search results live in a TreePane-local state so each flush
+    // only re-renders this pane (the content pane element is passed in as a
+    // stable prop and bails out). Workbench's `search` state is updated only
+    // on run transitions (start / done / stop / error / clear) for persistence.
+    var viewSearchPair = useState(function () { return search; });
+    var viewSearch = viewSearchPair[0];
+    var setViewSearch = viewSearchPair[1];
+    var viewSearchRef = useRef(viewSearch);
+    viewSearchRef.current = viewSearch;
+    var searchRunRef = useRef(null);
     var narrowFiles = props.narrowFiles === true;
     var narrowTreeVisible = narrowFiles === true && props.narrowTreeVisible === true;
     var narrowCanShowFile = props.narrowCanShowFile === true;
@@ -6171,6 +6248,11 @@
     var autoKey = autoKeyFor(query, prefs.search);
 
     function abortSearch() {
+      var run = searchRunRef.current;
+      if (run !== null) {
+        searchRunRef.current = null;
+        try { run.cancel(); } catch (_ignored) { /* already cancelled */ }
+      }
       if (searchAbortRef.current !== null) {
         try { searchAbortRef.current.abort(); } catch (_ignored) { /* already aborted */ }
         searchAbortRef.current = null;
@@ -6180,6 +6262,24 @@
         searchFlushRef.current = null;
       }
     }
+
+    function commitSearch(next) {
+      viewSearchRef.current = next;
+      setViewSearch(next);
+      setSearch(next);
+    }
+
+    function stopSearch() {
+      var run = searchRunRef.current;
+      if (run === null) return;
+      run.stop();
+    }
+
+    useEffect(function () {
+      if (search === viewSearchRef.current) return;
+      viewSearchRef.current = search;
+      setViewSearch(search);
+    }, [search]);
 
     useEffect(function () {
       void loadVcsTools(client);
@@ -6232,6 +6332,7 @@
         partial: false,
         truncated: false,
         running: false,
+        stopped: false,
         matchCase: false,
         useRegex: false,
       };
@@ -6239,11 +6340,11 @@
 
     function clearSearch() {
       clearDebounce();
-      abortSearch();
       searchSeqRef.current += 1;
+      abortSearch();
       lastTriggeredKeyRef.current = autoKeyFor("", prefsRef.current.search);
       setQuery("");
-      setSearch(idleSearch());
+      commitSearch(idleSearch());
     }
 
     async function runSearch(rawQuery, modeOverride, prefsOverride) {
@@ -6290,6 +6391,8 @@
         followSymlinks: prefsNow.noFollowSymlinks === false ? "1" : "0",
         dotIgnore: prefsNow.respectDotIgnore !== false ? "1" : "0",
       };
+      var matchCase = prefsNow.caseSensitive === true;
+      var useRegex = prefsNow.regex === true;
       var nextState = {
         version: 1,
         query: trimmed,
@@ -6302,26 +6405,56 @@
         partial: false,
         truncated: false,
         running: true,
-        matchCase: prefsNow.caseSensitive === true,
-        useRegex: prefsNow.regex === true,
+        stopped: false,
+        matchCase: matchCase,
+        useRegex: useRegex,
       };
-      setSearch(nextState);
+      commitSearch(nextState);
+
+      var run = null;
+      function detachRun() {
+        if (run !== null && searchRunRef.current === run) searchRunRef.current = null;
+        if (searchAbortRef.current === controller) searchAbortRef.current = null;
+      }
+      function errorState(message) {
+        return {
+          version: 1,
+          query: trimmed,
+          mode: mode,
+          state: "error",
+          error: message,
+          matches: [],
+          groups: [],
+          totalHits: 0,
+          partial: false,
+          truncated: false,
+          running: false,
+          stopped: false,
+          matchCase: matchCase,
+          useRegex: useRegex,
+        };
+      }
 
       if (mode === "name") {
         var nameMatches = [];
         var nameSeen = new Set();
         var nameFailure = "";
-        var nameDone = false;
+        var namePartial = false;
+        var nameTruncated = false;
         var nameFlushTimer = null;
-        function flushNames() {
+        var nameCancelled = false;
+        function clearNameTimer() {
           if (nameFlushTimer !== null) {
             window.clearTimeout(nameFlushTimer);
             nameFlushTimer = null;
           }
-          if (searchSeqRef.current !== requestId) return;
-          setSearch(function (prev) {
+        }
+        function flushNames() {
+          clearNameTimer();
+          if (nameCancelled || searchSeqRef.current !== requestId) return;
+          setViewSearch(function (prev) {
             if (prev.query !== trimmed || prev.mode !== "name") return prev;
-            return Object.assign({}, prev, { matches: nameMatches.slice() });
+            return Object.assign({}, prev, { matches: nameMatches });
           });
         }
         function scheduleNames() {
@@ -6331,9 +6464,44 @@
             flushNames();
           }, 120);
         }
+        function nameDoneState(stopped) {
+          return {
+            version: 1,
+            query: trimmed,
+            mode: "name",
+            state: "done",
+            error: "",
+            matches: nameMatches,
+            groups: [],
+            totalHits: 0,
+            partial: namePartial === true || nameTruncated === true,
+            truncated: nameTruncated === true,
+            running: false,
+            stopped: stopped === true,
+            matchCase: matchCase,
+            useRegex: useRegex,
+          };
+        }
+        run = {
+          cancel: function () {
+            nameCancelled = true;
+            clearNameTimer();
+            try { controller.abort(); } catch (_ignored) { /* already aborted */ }
+          },
+          stop: function () {
+            if (nameCancelled || searchSeqRef.current !== requestId) return;
+            nameCancelled = true;
+            clearNameTimer();
+            try { controller.abort(); } catch (_ignored) { /* already aborted */ }
+            if (searchSeqRef.current === requestId) searchSeqRef.current += 1;
+            detachRun();
+            commitSearch(nameDoneState(true));
+          },
+        };
+        searchRunRef.current = run;
         try {
           await client.resNames(base, function (frame) {
-            if (searchSeqRef.current !== requestId) return;
+            if (nameCancelled || searchSeqRef.current !== requestId) return;
             if (frame.type === "batch" && Array.isArray(frame.matches)) {
               for (var index = 0; index < frame.matches.length; index += 1) {
                 var match = frame.matches[index];
@@ -6344,39 +6512,25 @@
               }
               scheduleNames();
             } else if (frame.type === "done") {
-              nameDone = true;
-              nextState.truncated = frame.truncated === true;
-              nextState.partial = frame.partial === true || frame.truncated === true;
+              nameTruncated = frame.truncated === true;
+              namePartial = frame.partial === true || nameTruncated === true;
             } else if (frame.type === "error") {
               nameFailure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
             }
           }, controller.signal);
-          if (searchSeqRef.current !== requestId) return;
-          flushNames();
+          if (nameCancelled || searchSeqRef.current !== requestId) return;
+          clearNameTimer();
+          detachRun();
           if (nameFailure !== "") {
-            setSearch(function (prev) {
-              if (prev.query !== trimmed || prev.mode !== "name") return prev;
-              return { version: 1, query: trimmed, mode: "name", state: "error", error: nameFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
-            });
+            commitSearch(errorState(nameFailure));
             return;
           }
-          setSearch(function (prev) {
-            if (prev.query !== trimmed || prev.mode !== "name") return prev;
-            return Object.assign({}, prev, {
-              matches: nameMatches.slice(),
-              state: "done",
-              partial: nextState.partial === true,
-              truncated: nextState.truncated === true,
-              running: false,
-              error: "",
-            });
-          });
+          commitSearch(nameDoneState(false));
         } catch (error) {
-          if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
-          setSearch(function (prev) {
-            if (prev.query !== trimmed || prev.mode !== "name") return prev;
-            return { version: 1, query: trimmed, mode: "name", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
-          });
+          if (nameCancelled || controller.signal.aborted || searchSeqRef.current !== requestId) return;
+          clearNameTimer();
+          detachRun();
+          commitSearch(errorState(Api.errorMessage(error)));
         }
         return;
       }
@@ -6388,34 +6542,74 @@
       var contentFailure = "";
       var contentPartial = false;
       var contentTruncated = false;
-      var contentDone = false;
       var contentFlushTimer = null;
-      function flushContent(force) {
+      var contentCancelled = false;
+      function clearContentTimer() {
         if (contentFlushTimer !== null) {
           window.clearTimeout(contentFlushTimer);
           contentFlushTimer = null;
         }
-        if (searchSeqRef.current !== requestId) return;
-        setSearch(function (prev) {
+      }
+      function flushContent() {
+        clearContentTimer();
+        if (contentCancelled || searchSeqRef.current !== requestId) return;
+        // Share the live group objects/arrays instead of deep-copying every
+        // hit on every tick; after the run settles nothing mutates them.
+        var groupsSnapshot = groupList.slice();
+        var hitsSnapshot = totalHits;
+        setViewSearch(function (prev) {
           if (prev.query !== trimmed || prev.mode !== "content") return prev;
-          return Object.assign({}, prev, {
-            groups: groupList.map(function (group) {
-              return { path: group.path, hits: group.hits, items: group.items.slice() };
-            }),
-            totalHits: totalHits,
-          });
+          return Object.assign({}, prev, { groups: groupsSnapshot, totalHits: hitsSnapshot });
         });
       }
       function scheduleContent() {
         if (contentFlushTimer !== null) return;
+        // Slow down the paint cadence once a scan turns huge; the data keeps
+        // streaming into the buffers, only the UI snapshot interval grows.
+        var delay = totalHits > 4000 || groupList.length > 400 ? 300 : 120;
         contentFlushTimer = window.setTimeout(function () {
           contentFlushTimer = null;
-          flushContent(false);
-        }, 120);
+          flushContent();
+        }, delay);
       }
+      function contentDoneState(stopped) {
+        return {
+          version: 1,
+          query: trimmed,
+          mode: "content",
+          state: "done",
+          error: "",
+          matches: groupList.map(function (item) { return { path: item.path, type: "file" }; }),
+          groups: groupList.slice(),
+          totalHits: totalHits,
+          partial: contentPartial === true || contentTruncated === true,
+          truncated: contentTruncated === true,
+          running: false,
+          stopped: stopped === true,
+          matchCase: matchCase,
+          useRegex: useRegex,
+        };
+      }
+      run = {
+        cancel: function () {
+          contentCancelled = true;
+          clearContentTimer();
+          try { controller.abort(); } catch (_ignored) { /* already aborted */ }
+        },
+        stop: function () {
+          if (contentCancelled || searchSeqRef.current !== requestId) return;
+          contentCancelled = true;
+          clearContentTimer();
+          try { controller.abort(); } catch (_ignored) { /* already aborted */ }
+          if (searchSeqRef.current === requestId) searchSeqRef.current += 1;
+          detachRun();
+          commitSearch(contentDoneState(true));
+        },
+      };
+      searchRunRef.current = run;
       try {
         await client.resContent(base, function (frame) {
-          if (searchSeqRef.current !== requestId) return;
+          if (contentCancelled || searchSeqRef.current !== requestId) return;
           if (frame.type === "match") {
             var path = typeof frame.path === "string" ? frame.path : "";
             if (path === "") return;
@@ -6434,43 +6628,25 @@
             totalHits += 1;
             scheduleContent();
           } else if (frame.type === "done") {
-            contentDone = true;
             contentPartial = frame.partial === true;
             contentTruncated = frame.truncated === true;
           } else if (frame.type === "error") {
             contentFailure = typeof frame.message === "string" && frame.message !== "" ? frame.message : "search failed";
           }
         }, controller.signal);
-        if (searchSeqRef.current !== requestId) return;
-        flushContent(true);
+        if (contentCancelled || searchSeqRef.current !== requestId) return;
+        clearContentTimer();
+        detachRun();
         if (contentFailure !== "") {
-          setSearch(function (prev) {
-            if (prev.query !== trimmed || prev.mode !== "content") return prev;
-            return { version: 1, query: trimmed, mode: "content", state: "error", error: contentFailure, matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
-          });
+          commitSearch(errorState(contentFailure));
           return;
         }
-        setSearch(function (prev) {
-          if (prev.query !== trimmed || prev.mode !== "content") return prev;
-          return Object.assign({}, prev, {
-            groups: groupList.map(function (item) {
-              return { path: item.path, hits: item.hits, items: item.items.slice() };
-            }),
-            totalHits: totalHits,
-            matches: groupList.map(function (item) { return { path: item.path, type: "file" }; }),
-            state: "done",
-            partial: contentPartial === true || contentTruncated === true,
-            truncated: contentTruncated === true,
-            running: false,
-            error: "",
-          });
-        });
+        commitSearch(contentDoneState(false));
       } catch (error) {
-        if (controller.signal.aborted || searchSeqRef.current !== requestId) return;
-        setSearch(function (prev) {
-          if (prev.query !== trimmed || prev.mode !== "content") return prev;
-          return { version: 1, query: trimmed, mode: "content", state: "error", error: Api.errorMessage(error), matches: [], groups: [], totalHits: 0, partial: false, truncated: false, running: false };
-        });
+        if (contentCancelled || controller.signal.aborted || searchSeqRef.current !== requestId) return;
+        clearContentTimer();
+        detachRun();
+        commitSearch(errorState(Api.errorMessage(error)));
       }
     }
 
@@ -6490,7 +6666,8 @@
     function changeQuery(next) {
       setQuery(next);
       if (next.trim() === "") {
-        if (search.query !== "" || search.state !== "idle") clearSearch();
+        var current = viewSearchRef.current;
+        if (current.query !== "" || current.state !== "idle") clearSearch();
       }
     }
 
@@ -6501,7 +6678,8 @@
       if (autoKey === lastTriggeredKeyRef.current) return undefined;
       var term = query.trim();
       if (term === "") {
-        if (search.query !== "" || search.state !== "idle") clearSearch();
+        var current = viewSearchRef.current;
+        if (current.query !== "" || current.state !== "idle") clearSearch();
         else lastTriggeredKeyRef.current = autoKey;
         return undefined;
       }
@@ -6564,7 +6742,7 @@
       } else {
         clearDebounce();
         lastTriggeredKeyRef.current = autoKeyFor(query, nextSearchPrefs);
-        setSearch(function (prev) { return Object.assign({}, prev, { mode: mode }); });
+        commitSearch(Object.assign({}, viewSearchRef.current, { mode: mode }));
       }
     }
 
@@ -6583,7 +6761,7 @@
       } else {
         clearDebounce();
         lastTriggeredKeyRef.current = autoKeyFor(query, nextSearchPrefs);
-        setSearch(idleSearch());
+        commitSearch(idleSearch());
       }
       if (typeof doneMessage === "string" && doneMessage !== "") {
         setStatus({ text: doneMessage, tone: "" });
@@ -6701,16 +6879,17 @@
     }
 
     function askReplace() {
-      if (search.query.trim() === "" || (search.groups || []).length === 0) {
+      var current = viewSearchRef.current;
+      if (current.query.trim() === "" || (current.groups || []).length === 0) {
         setStatus({ text: t("search.replaceEmpty"), tone: "error" });
         return;
       }
-      var sample = search.groups.slice(0, 3).map(function (group) { return group.path; }).join(", ");
-      setReplaceConfirm({ files: search.groups.length, count: search.totalHits || 0, sample: sample });
+      var sample = current.groups.slice(0, 3).map(function (group) { return group.path; }).join(", ");
+      setReplaceConfirm({ files: current.groups.length, count: current.totalHits || 0, sample: sample });
     }
 
     function revealActiveFileInTree() {
-      var revealPath = typeof activeFilePath === "string" && activeFilePath !== "" && search.state === "idle";
+      var revealPath = typeof activeFilePath === "string" && activeFilePath !== "" && viewSearchRef.current.state === "idle";
       if (revealPath !== true) return null;
       var nextExpanded = null;
       var parts = activeFilePath.split("/").filter(function (part) { return part !== ""; });
@@ -6782,8 +6961,9 @@
     async function runWorkspaceReplace() {
       setReplaceConfirm(null);
       if (replaceBusy === true) return;
-      var trimmed = search.query.trim();
-      if (trimmed === "" || (search.groups || []).length === 0) return;
+      var currentSearch = viewSearchRef.current;
+      var trimmed = currentSearch.query.trim();
+      if (trimmed === "" || (currentSearch.groups || []).length === 0) return;
       setReplaceBusy(true);
       setReplaceProgress(t("search.replaceRunning"));
       setReplaceReport(null);
@@ -7020,9 +7200,14 @@
       }
     }
 
+    var showSearch = viewSearch.state !== "idle";
+    // While results are showing the tree is hidden, so skip building the
+    // whole tree VDOM on every streaming flush of the search pane.
+    var treeNodes = [];
+    if (showSearch !== true) {
     var treeRows = visibleTreeRows();
     if (prefs.treeCompact !== false) treeRows = compactTreeRows(treeRows);
-    var treeNodes = treeRows.map(function (row) {
+    treeNodes = treeRows.map(function (row) {
       var basePad = 8 + row.depth * 14;
       if (row.kind === "notice") {
         return h(
@@ -7086,10 +7271,11 @@
         h("span", { className: "wsr-treeName" }, row.name),
       );
     });
+    }
 
     useEffect(function () {
       if (revealTarget === null) return undefined;
-      if (search.state !== "idle") return undefined;
+      if (viewSearch.state !== "idle") return undefined;
       var node = rowNodesRef.current.get(revealTarget.path);
       if (node === undefined || node === null) return undefined;
       var box = treeBoxRef.current;
@@ -7102,7 +7288,7 @@
       setRevealedPath(revealTarget.path);
       setRevealTarget(null);
       return undefined;
-    }, [revealTarget, search.state, treeNodes]);
+    }, [revealTarget, viewSearch.state, treeNodes]);
 
     useEffect(function () {
       if (revealedPath === null) return undefined;
@@ -7110,11 +7296,10 @@
       return function () { window.clearTimeout(timer); };
     }, [revealedPath]);
 
-    var showSearch = search.state !== "idle";
     var treeBody;
     if (showSearch === true) {
       treeBody = h(SearchResults, {
-        search: search,
+        search: viewSearch,
         t: t,
         replaceValue: replaceValue,
         onReplaceValueChange: setReplaceValue,
@@ -7126,6 +7311,7 @@
         onOpenFile: onOpenFile,
         onRevealDir: revealDirectory,
         onClear: clearSearch,
+        onStop: stopSearch,
         onStatus: setStatus,
       });
     } else {
@@ -10321,6 +10507,42 @@
       State.commitPrefs(patch);
     }, [shellContext && shellContext.theme, shellContext && shellContext.lang]);
 
+    // Wallpaper reveal follows the embedding page. Cross-origin frames and
+    // <webview> composite with an opaque backdrop, so the parent wallpaper can
+    // never show through this document directly: when the shell reports an
+    // active wallpaper we flip `data-wsr-wallpaper` (translucent base surfaces
+    // via `--bg`) AND paint the same wallpaper on this document's body using
+    // the geometry the shell measured — `background-size` equals the parent
+    // viewport and `background-position` negates the column offset, so the
+    // column shows the exact continuation of the page-level wallpaper.
+    useEffect(function () {
+      if (!shellContext) return;
+      var wp = shellContext.wallpaper;
+      var bodyStyle = document.body.style;
+      if (!wp || !wp.active) {
+        document.documentElement.removeAttribute("data-wsr-wallpaper");
+        bodyStyle.backgroundImage = "";
+        bodyStyle.backgroundAttachment = "";
+        bodyStyle.backgroundRepeat = "";
+        bodyStyle.backgroundSize = "";
+        bodyStyle.backgroundPosition = "";
+        return;
+      }
+      document.documentElement.setAttribute("data-wsr-wallpaper", "on");
+      if (wp.image !== "") {
+        bodyStyle.backgroundImage = wp.image;
+        bodyStyle.backgroundAttachment = "fixed";
+        bodyStyle.backgroundRepeat = "no-repeat";
+        if (wp.width > 0 && wp.height > 0) {
+          bodyStyle.backgroundSize = wp.width + "px " + wp.height + "px";
+          bodyStyle.backgroundPosition = "-" + wp.x + "px -" + wp.y + "px";
+        } else {
+          bodyStyle.backgroundSize = "cover";
+          bodyStyle.backgroundPosition = "center";
+        }
+      }
+    }, [shellContext && shellContext.wallpaper]);
+
     useEffect(function () {
       if (!shellContext || typeof shellContext.workspaceId !== "string" || shellContext.workspaceId === "") return;
       if (workspaces.length === 0) return;
@@ -10525,6 +10747,18 @@
     return { prefs: prefs, workspaceId: workspaceId, workspace: workspace };
   }
 
+  function normalizeWallpaperContext(raw) {
+    if (raw === null || raw === undefined || typeof raw !== "object") return null;
+    return {
+      active: raw.active === true,
+      image: typeof raw.image === "string" && raw.image !== "" ? raw.image : "",
+      x: typeof raw.x === "number" && isFinite(raw.x) ? raw.x : 0,
+      y: typeof raw.y === "number" && isFinite(raw.y) ? raw.y : 0,
+      width: typeof raw.width === "number" && isFinite(raw.width) ? raw.width : 0,
+      height: typeof raw.height === "number" && isFinite(raw.height) ? raw.height : 0,
+    };
+  }
+
   function normalizeShellContext(raw) {
     if (raw === null || raw === undefined || typeof raw !== "object") return null;
     return {
@@ -10540,6 +10774,7 @@
       preference: typeof raw.preference === "number" && isFinite(raw.preference) ? raw.preference : null,
       shown: raw.shown === true,
       canShow: raw.canShow === true,
+      wallpaper: normalizeWallpaperContext(raw.wallpaper),
       openPath: typeof raw.openPath === "string" ? raw.openPath : "",
       legacy: normalizeLegacy(raw.legacy),
     };

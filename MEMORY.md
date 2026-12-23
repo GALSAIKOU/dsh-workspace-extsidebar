@@ -21,7 +21,7 @@
 ## 仓库事实
 
 - 主插件版本 `0.9.0`；fork `0.3.0-rc.4.4col.1`（版本规则 `<宿主版本>.4col.N`；0.3.0-rc.4 上游 ui-layout 与 rc.2 字节一致，无新增移植项；workspacebar 偏好仍归插件；含 inertProps、拖拽守卫、宽度持久化、ThemePresenter、转移式拖拽）
-- 壁纸透出小插件 `dsh-wallpaper` 0.1.0：独立第三 bundle（纯 client CSS 注入；`--dsw-alias-bg-base`/`--dsw-specific-sidebar-fill` 置 transparent 两行透出，可选 image/veil 配置存 localStorage `dsh.wallpaper.v1`，Console API `__dshWallpaper`）；`tools/install.ps1` 不覆盖它，手动安装见其 README；只依赖主题 token 公共面，不碰构建哈希类名
+- 壁纸透出小插件 `dsh-wallpaper` 0.1.0：独立第三 bundle（纯 client CSS 注入；`--dsw-alias-bg-base`/`--dsw-specific-sidebar-fill` 置 transparent 两行透出，可选 image/veil 配置存 localStorage `dsh.wallpaper.v1`，Console API `__dshWallpaper`，每次渲染派发 `dsh-wallpaper-change`）；`tools/install.ps1` 不覆盖它，手动安装见其 README；只依赖主题 token 公共面，不碰构建哈希类名。第四栏（跨源 iframe/webview 合成面不透明）壁纸由主插件 guest 自绘续接：shell 经 context 传 `wallpaper{active,image,x,y,width,height}`（检测主 body token transparent + 读计算 background-image，回退 `.dsw-skil-bg`），独立 UI `data-wsr-wallpaper` 使 `--bg/--panel/--panel-subtle` 62% 半透明（`--*-solid` 实色派生）并在 body 按 `size=父视口/position=负栏偏移` 画切片
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`shown`/`width`/`tabs`）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`；薄壳经 `legacy` 把旧 DSH-origin 数据一次性幂等导入独立 origin，UI 经 `wsr:persist-*` 同步回原键域（daemon 换端口后重导入）
 - 页签条行数：`prefs.instRows`（1 / 2，默认 1）；设置页「页签条」下拉与页签条「▾（更多）」底部快捷按钮共用；两行时 `.wsr-instbar[data-rows='2']` 换行并在条内纵向滚动；打开 / 切换 / 恢复页签后 `revealInScrollBox()` 自动把当前页签滚入可视区（单行横向 / 两行纵向，不滚动祖先）

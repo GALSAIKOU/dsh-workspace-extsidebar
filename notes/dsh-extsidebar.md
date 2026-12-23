@@ -2759,3 +2759,12 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
 - 落地：`packages/dsh-wallpaper` 独立第三 bundle（package/index/client/cordis.patch/locale zh+en/README）；client.js 经 `__ModuleLoader__.load` 装 cordis 插件，注入 `<style id="dsh-wallpaper-style">`（token 透明 + 主题跟随兜底底色 + 可选壁纸图）与 `#dsh-wallpaper-veil`（z-index:-1 静态暗纱层，只压暗壁纸）；配置存 `dsh.wallpaper.v1`，Console API `__dshWallpaper.{set,get,refresh}`；MutationObserver 跟随主题翻转；卸载 `ctx.effect` 全量清理。
 - 验证：`check-static` 纳入第三 bundle（97 项 0 失败）、`check-pii` 0 命中、`run-all.ps1` 9 步全过（daemon 18 / standalone-ui 33 / phase3 13 / shell-ui 9 / phase4 6 / 组合 6）；隔离 verify home（AItmp junction 装 bundle）真机 CDP 10/10——挂载、token 透明、壁纸图采样点 4/5 可见（唯一遮挡=欢迎弹窗，符合预期）、暗纱 0.45 生效、enabled:false 完整恢复、刷新持久化重放、零 console 异常；`--dump-config` 见 `# == dsh-wallpaper`。证据 `tmp/evidence/wallpaper-bundle/`（3 截图 + verify-result.json）。
 - 文档：AGENTS（引言/目录地图/路由表/2.5/2.6）、README、MEMORY、CHANGELOG Unreleased、本笔记。遗留：`tools/install.ps1`/离线打包未覆盖该 bundle（有意，试用后再定）；目标设备装机由用户按 README 手动执行。
+
+## 2026-12-23 第四栏壁纸续接（OOPIF 不透明底的 guest 自绘方案）
+
+- 用户指正：被挡的是**第四栏**——此前所有验证都没开第四栏，等于没测到真正的遮挡面。第四栏是跨源 iframe（OOPIF）/Desktop webview，独立合成表面**带不透明底**，主文档 token 透明化穿不进去。
+- 取证（五 bundle 隔离实例 + headless Edge/CDP + PNG 像素采样，`AItmp/2026-12-23-skilbg/`）：抽层实验（`.wsr-shellFrame` 隐藏后第四栏区域出现壁纸）证明主文档侧链路（shellRoot/shellFrame/fork 轨道）已全透明；iframe 可见时第四栏恒为 (14,16,19)——恰为 62% 面板色在合成面黑色底上的结果；guest 内红 div 可见（被弹窗 50% 遮罩压暗）而负 z/绝对定位/html 背景各画法均被盖 → 结论：跨源 frame 不透底，需 guest 自绘。
+- 顺带抓出两个测量假象：欢迎弹窗 50% 黑遮罩压暗一切（验证须先关弹窗）；采样点落在树面板上，而树面板用 `--panel`（不透明 token），首版只透明化 `--bg` 盖不住。
+- 实现：shell `readWallpaperContext()`（检测主 body `--dsw-alias-bg-base===transparent`，读计算 background-image 回退 `.dsw-skil-bg`，量 iframe rect）→ context `wallpaper{active,image,x,y,width=innerWidth,height=innerHeight}`；独立 UI `normalizeWallpaperContext` + effect 置 `data-wsr-wallpaper` 并在 body 按 `size=父视口/position=负栏偏移` 自绘切片（`--bg/--panel/--panel-subtle` 62% 半透明、`.wsr-app` 去色层；`--*-solid` 实色 + 派生重构）；bundle render 派发 `dsh-wallpaper-change`，shell 监听重发 context → 第四栏实时跟随开关。中途修过一个自伤 bug：曾把 iframe rect 宽高当父视口发给 guest，切片被画到视口外（全黑）。
+- 验证：三态（开/关/再开）OOPIF 直读 `data-wsr-wallpaper` + computed `color(srgb … /0.62)` + 像素采样随开关变化（on: 35,30,39 / off: 28,32,39）+ 截图（`tmp/evidence/wallpaper-4col/`）；`run-all.ps1` 9 步全过（含 standalone-ui 33 项不受默认态影响）。
+- 遗留：远程 Web 同源代理路径与 Desktop webview 容器未真机复验（同一 guest 代码，理论一致）；切片随窗口 resize 由 width 变化触发的 context 重发覆盖，高度突变依赖 resize 事件未监听（下一轮可补）。

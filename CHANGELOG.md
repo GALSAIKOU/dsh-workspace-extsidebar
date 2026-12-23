@@ -5,6 +5,13 @@
 
 ## [Unreleased] — 0.9.0
 
+### 第四栏壁纸续接（2026-12-23）
+
+- **问题**：第四栏是跨源 iframe（OOPIF）/ Desktop webview——独立合成表面**带不透明底**，主文档的 token 透明化穿不进去，壁纸在第四栏区域依旧被盖。抽层实验（iframe 隐藏后壁纸就在主文档侧）+ 像素采样证实这是渲染器层面的合成行为，不是 CSS 可解。
+- **方案（guest 自绘切片）**：shell 在 `wsr:init`/`wsr:context` 新增 `wallpaper` 字段——检测主文档 `--dsw-alias-bg-base` 是否已被置 transparent（dsh-wallpaper bundle 或皮肤插件 CSS 均可触发），并把解析后的壁纸 `background-image`（读主 body 计算，回退 `.dsw-skil-bg` 层）与几何参数一起传给独立 UI；guest 在自己 body 上按「`background-size` = 父视口、`background-position` = 负栏偏移」绘制同一张图的对应切片，跨源边界下实现**无缝续接**，同时 `data-wsr-wallpaper` 让独立 UI 的 `--bg`/`--panel`/`--panel-subtle` 转为 62% 半透明（`--bg-solid`/`--panel-solid`/`--panel-subtle-solid` 实色 + 派生重构），`.wsr-app` 不再叠加额外色层。
+- **实时性**：dsh-wallpaper 每次渲染派发 `dsh-wallpaper-change`，shell 监听后重发 context——开关壁纸/暗纱第四栏即时跟随，无需刷新；独立直开（无 shell context）保持默认不透明不受影响。
+- **验证**：五 bundle 隔离实例（base/web-app/fork/extsidebar/wallpaper junction）真机 CDP 三态——开：OOPIF 内 `data-wsr-wallpaper=on`、body computed `color(srgb … / 0.62)`、像素随壁纸切片着色；关：主文档 token 复原 + iframe 属性摘除 + 像素回到纯面板色；全程零 console 异常；`run-all.ps1` 9 步全过。证据 `tmp/evidence/wallpaper-4col/`（3 截图 + tri-state.json）。
+
 ### 新增 dsh-wallpaper 壁纸透出 bundle（2026-12-23）
 
 - **第三个 bundle** `packages/dsh-wallpaper`（独立小插件，与主插件/fork 完全解耦）：把加在 `body` 层的壁纸从主题不透明表面下透出来。实测遮挡层共三个——应用框架层、左侧栏列（含内根）、聊天主面板根——全部引用主题 token 上色，故只需两行声明式 CSS（`--dsw-alias-bg-base` / `--dsw-specific-sidebar-fill` 置 transparent + `!important` 压过主题内联副本）即可一次透出；弹窗/输入卡/菜单等内容表面用独立 token，保持原色。

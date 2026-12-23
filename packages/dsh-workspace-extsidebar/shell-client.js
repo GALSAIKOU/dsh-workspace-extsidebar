@@ -946,6 +946,14 @@ window.__ModuleLoader__.load({
         } catch {
           observer = null;
         }
+        // dsh-wallpaper (or any equivalent) re-renders: re-read the wallpaper
+        // state so the fourth column follows enable/disable without a reload.
+        const onWallpaperChange = () => sendContext();
+        try {
+          window.addEventListener("dsh-wallpaper-change", onWallpaperChange);
+        } catch {
+          /* custom events unavailable — wallpaper state updates on next context send */
+        }
         return () => {
           try {
             if (typeof offTheme === "function") offTheme();
@@ -953,9 +961,60 @@ window.__ModuleLoader__.load({
           } catch {
             /* ignore */
           }
+          try {
+            window.removeEventListener("dsh-wallpaper-change", onWallpaperChange);
+          } catch {
+            /* ignore */
+          }
           if (observer) observer.disconnect();
         };
       }, []);
+
+      /**
+       * Page-level wallpaper reveal state: active when the embedding page's
+       * base surface token has been made transparent — by the dsh-wallpaper
+       * bundle or by any equivalent CSS (e.g. a skin plugin's override).
+       *
+       * Cross-origin frames (OOPIF) and <webview> render in their own
+       * compositor surface with an opaque backdrop, so the parent wallpaper
+       * cannot show through the fourth column no matter how translucent the
+       * guest document is. Instead the guest paints the same wallpaper itself:
+       * we hand it the resolved `background-image` of the page wallpaper plus
+       * the frame geometry, and it draws the exact slice of the parent image
+       * (`background-size` = parent viewport, `background-position` = minus
+       * the frame offset). Panels inside the guest stay translucent via
+       * `wallpaper.active` so the guest-side wallpaper shows through them.
+       */
+      function readWallpaperContext() {
+        try {
+          const body = document.body;
+          if (!body) return { active: false };
+          if (getComputedStyle(body).getPropertyValue("--dsw-alias-bg-base").trim() !== "transparent") {
+            return { active: false };
+          }
+          let image = getComputedStyle(body).backgroundImage;
+          if (image === "none") {
+            const layer = document.querySelector(".dsw-skil-bg");
+            image = layer ? getComputedStyle(layer).backgroundImage : "none";
+          }
+          if (image === "none" || image === "") return { active: true, image: "", x: 0, width: 0, height: 0 };
+          const frame = iframeRef.current || webviewRef.current;
+          const rect = frame && typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
+          return {
+            active: true,
+            image,
+            // The guest paints the parent-viewport-sized image and negates the
+            // column offset, so `width`/`height` must be the parent viewport
+            // and `x`/`y` the frame origin inside it.
+            x: rect ? Math.round(rect.left) : 0,
+            y: rect ? Math.round(rect.top) : 0,
+            width: window.innerWidth,
+            height: window.innerHeight,
+          };
+        } catch {
+          return { active: false };
+        }
+      }
 
       function buildContext() {
         const currentRegion = regionRef.current;
@@ -986,6 +1045,7 @@ window.__ModuleLoader__.load({
           preference: typeof preferenceRef.current === "number" ? preferenceRef.current : null,
           shown: currentRegion.shown === true,
           canShow: canShowRef.current === true,
+          wallpaper: readWallpaperContext(),
           legacy,
         };
       }
