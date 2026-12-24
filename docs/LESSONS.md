@@ -29,6 +29,9 @@
 - **仓库形态**：同一份 `install.ps1` 从 `packages/`、`forks/`、`vendor/` 取源；
   `-Dev` 用 junction 把 `profile\bundles\<name>` 指到仓库，改代码重启即生效。
 - profile 里始终写 `link:./bundles/<name>`，DSH 只认这一种本地依赖形态。
+- **DSH 安装器别从 Git Bash 直接跑**：MSYS 路径改写会把 NSIS 的 `/S`、`/D=E:\work\dsh`
+  变成 `S:/ /D=E:workdsh`，安装器进入交互态长时间无输出。必须把
+  `"<installer>" /S /currentuser /D=E:\work\dsh` 写成 `.cmd` 再 `cmd /c <script>` 执行。
 
 ## PowerShell 5.1 的编码坑（实锤）
 

@@ -5,12 +5,53 @@
 
 ## [Unreleased] — 0.9.0
 
+### 宿主适配（DSH Desktop 0.3.0-rc.5，2026-12-24）
+
+- 宿主升级 0.3.0-rc.4 → 0.3.0-rc.5。逐文件对比 rc.4 与 rc.5 的 `app.asar`：
+  **`@deepseek-ai/dsh-client-ui-layout` 的 `lib/client.js` 字节一致**（仅 `package.json`
+  版本号变化），`dsh-client-modules` / `dsh-client-ui-sidebar` / `dsh-client-ui-settings-*` /
+  `dsh-client-ui-connectors` / `dsh-timeline` / `dsh-exec-host` 等的变化均为版本号与
+  commit hash 字符串（`63fc956` → `2166715`）；唯一实质改动在 `dsh-client-ui-tool` 的
+  后台 shell 卡片判定（promoted 工具输出识别），与第四栏插件无关。无破坏性 API 变化。
+- 布局 fork 版本随宿主同步为 `0.3.0-rc.5.4col.1`（`lib/client.js` 代码零改动，
+  upstream ui-layout 在 rc.2→rc.5 间字节一致，无新增移植项）；README / DESIGN /
+  `tests/verify-composition.ps1` 版本钉 / `tools/install.ps1` / `tools/build-offline.ps1` /
+  install-offline / ACCEPTANCE 同步到 rc.5。
+- 门禁：`run-all.ps1 -WithInstallTempProfile` 10 步全过（静态 / PII / 宿主半 / daemon 19 /
+  standalone-ui 41 / phase3 15 / shell-ui 11 / phase4 7 / 组合校验 rc.5 / 隔离安装 20 项）。
+- 真机复验（隔离 DSH Web 实例 + 真实 headless Edge/CDP，12/12 PASS，证据
+  `tmp/evidence/host-upgrade-rc5/`）：干净启动 diag 零错误、页脚开关打开四轨 Grid +
+  `workspacebar` 座、OOPIF 独立 UI 挂载并显示夹具树、点击树行预览 README.md、
+  名称搜索命中 `src/app.ts`、Host `daemon/status` 生命周期路由、daemon 侧 xterm chunk、
+  「改动」页 Git 列表与分支、600px 窄窗让位（琥珀入口 + 栏体不渲染）与恢复、全程
+  `diag.errors` 与运行时异常均为零；主 DSH Desktop 以 rc.5 原参数重启并截图确认第四栏
+  正常恢复渲染（`desktop-boot.png`）。
+
 ### 第四栏背景与壁纸自持（与壁纸插件解耦，2026-12-24）
 
 - **问题**：此前第四栏的半透明与壁纸续接依赖 `dsh-wallpaper` 插件配合（派发 `dsh-wallpaper-change`、暴露 `__dshWallpaper.set`），且只在主页面 token 已被改成 `transparent` 时才生效；不修改/不启用该插件的环境（隔离设备、皮肤插件、纯 CSS 背景）下第四栏无法半透明或显示壁纸，不符合「第四栏自身状态与主页面解耦」的要求。
 - **背景与壁纸自持**：设置页「背景与壁纸」组重写——`第四栏透明度` 直接控制独立 UI 自身面板（不透明 / 半透明 62% / 透明），与页面是否存在壁纸、token 是否变化无关；`壁纸来源` 支持「跟随页面」（shell 直接读取主文档 body / html / `.dsw-skil-bg` 的计算 `background-image`，不检查 `--dsw-alias-bg-base`、不调用任何插件 API/事件，DOM/style 变更观察 + 窗口 resize 防抖刷新）、「自定义图片」（填写图片 URL/data URL 或从本地选图，经 canvas 压缩后存入 `prefs.appearance.image`，页面无壁纸或未开透出也可显示）与「无」；`暗纱浓度` 仍为 0–100%（guest 内 body 固定暗纱层）。壁纸与透明度互相独立，`prefs.appearance {opacity,wallpaper,image,veil}` 经薄壳 `writePrefsMerge` 同步回 DSH-origin。
 - **壁纸插件恢复独立**：`dsh-wallpaper` 撤掉为第四栏新增的 `dsh-wallpaper-change` 事件与相关 README 段落，仅保留自身的 CSS 透出 / Console API；薄壳删除 `wsr:wallpaper` 桥与 `__dshWallpaper` 读取，`wallpaper` context 仅保留通用读取的 `{active,image,imageLen,x,y,width,height}`（legacy 数据只在 init/工作区切换时附带，避免大壁纸随 resize 重复传输）。
 - **验证**：`phase4-smoke` 7/7（appearance 归一化/上限/解耦标记断言）、`standalone-ui-smoke` 41/41（本地选图/URL/透明度/暗纱/恢复默认自持设置）、`shell-ui-smoke` 11/11（页面壁纸切片几何、缓存 elision 与透明度独立）、`run-all.ps1` 9 步全过；隔离 DSH Web（`test-home` verify profile，无 wallpaper 插件）+ headless Edge/CDP 真机 11/11：无插件时设置组自持、半透明/透明即时生效且页面无壁纸也生效、自定义图片在无页面壁纸时绘制、向主页面注入 `body` 背景图（不改 token/不改插件）第四栏按父视口切片跟随、移除后仅清壁纸保留透明度、刷新后外观持久化、恢复不透明、diag/运行时零错误；证据 `tmp/evidence/appearance-real/{shots/*.png,real-result.json}`。
+
+### 第四栏半透明/透明真正透出主页面（修复，2026-12-24）
+
+- **问题**：设置「第四栏透明度」为半透明/透明、壁纸来源选「跟随页面」后看不到任何变化。根因有二：
+  独立 UI 的 `html, body` 始终绘制实色 `--bg-solid`，透明度只改了 `--bg` / `--panel` 变量，面板下仍是同一块实色；
+  薄壳容器 `.wsr-shellRoot` / `.wsr-shellFrame` / `.wsr-shellWebview` 又各自画了一层不透明 `--dsw-alias-bg-base`。
+  跨源 iframe / Desktop `<webview>` 本身支持透明合成（对照实验：父页红底 + 子页 `html/body` 透明 → 采样 `(255,0,0)`），
+  是插件自己把底画实了。
+- **修复**：`standalone/style.css` 在 `data-wsr-opacity`（半透明 / 透明）时将 `html`、`body` 基色置为 `transparent`，
+  面板继续使用 62% / 全透明变量；`shell-client.js` 的 `wsr-shellRoot` / `wsr-shellFrame` / `wsr-shellWebview` 背景改为
+  `transparent`（不透明模式由独立 UI 自绘实色底，加载期透出宿主页面底色）。主页面有壁纸时（`body` 背景图 / 皮肤层 /
+  `dsh-wallpaper` 透出）第四栏直接透出同一张壁纸并按父视口切片对齐，无壁纸时透出主页面底色；移除壁纸只清壁纸、
+  保留所选透明度。页面侧仅设背景图但不改 token 时，仍由 guest 自绘切片兜底显示。
+- **验证**：`standalone-ui-smoke` 41/41（新增 semi/transparent 下 `html/body` 透明、opaque 恢复实色断言）、
+  `phase3-smoke` 15/15（新增壳容器透明 CSS 守卫）、`phase4-smoke` 7/7、`shell-ui-smoke` 11/11、`check-static` 97、
+  `check-pii` 0 命中；真实 DSH Desktop `0.3.0-rc.5`（webview 容器，CDP 实测）与隔离 DSH Web 实例（iframe OOPIF 实测）
+  均验证半透明/透明即时生效、跟随页面壁纸透出且切片几何对齐（Desktop `1280px 822px / -681px -40px`、
+  Web `1570px 905px / -1100px 0px`）、无 token 透明化时 guest 自绘正常、恢复不透明与零运行时异常；证据
+  `tmp/evidence/appearance-transparent-real/`。
 
 ### 文件树与搜索结果文件可拖入分屏窗格（2026-12-23）
 

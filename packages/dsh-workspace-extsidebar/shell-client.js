@@ -1068,9 +1068,12 @@ window.__ModuleLoader__.load({
 
     function shellStyle() {
       return [
-        ".wsr-shellRoot{position:absolute;top:0;bottom:0;right:0;display:flex;flex-direction:column;box-sizing:border-box;border-left:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-base);overflow:hidden}",
-        ".wsr-shellFrame{display:block;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base)}",
-        ".wsr-shellWebview{display:flex;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base)}",
+        // Transparent containers: the standalone UI paints its own opaque base
+        // in opaque mode, while translucent modes let the embedding page (or
+        // its wallpaper) show through the cross-origin frame/webview surface.
+        ".wsr-shellRoot{position:absolute;top:0;bottom:0;right:0;display:flex;flex-direction:column;box-sizing:border-box;border-left:.5px solid var(--dsw-alias-border-l3);background:transparent;overflow:hidden}",
+        ".wsr-shellFrame{display:block;width:100%;height:100%;border:0;background:transparent}",
+        ".wsr-shellWebview{display:flex;width:100%;height:100%;border:0;background:transparent}",
         ".wsr-shellStatus{flex:1;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}",
         ".wsr-shellCard{max-width:360px;display:flex;flex-direction:column;gap:10px;padding:14px;border:.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-subtle,var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);box-shadow:0 8px 24px rgba(0,0,0,.16)}",
         ".wsr-shellCardTitle{font-size:13px;font-weight:600;line-height:18px}",

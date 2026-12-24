@@ -4,7 +4,7 @@
 
 ## 宿主环境（本机）
 
-- DSH Desktop 安装目录：`E:\work\dsh\`（`DeepSeek Harness.exe`；2026-12-21 升级并实测 CLI `--version` = `0.3.0-rc.4`；NSIS 静默 `/S /D=` 不变，profile 与 junction 升级后保留；静默装失败看 `%LOCALAPPDATA%\@deepseek-aidsh-desktop-updater\installer-logs\`，多为目录被占用）
+- DSH Desktop 安装目录：`E:\work\dsh\`（`DeepSeek Harness.exe`；2026-12-24 升级并实测 CLI `--version` = `0.3.0-rc.5`；NSIS 静默 `/S /currentuser /D=E:\work\dsh` 不变，profile 与 junction 升级后保留；Git Bash 直跑安装器会把 `/S`、`/D=` 当路径改写，须写成 `.cmd` 经 `cmd /c` 执行；静默装失败看 `%LOCALAPPDATA%\@deepseek-aidsh-desktop-updater\installer-logs\`，多为目录被占用）
 - DSH home：`%USERPROFILE%\.dsh`；使用中的 profile：`profiles\desktop`（另有 `profiles\web` 空壳）
 - DSH CLI：`F:\AI\dsh\resources\runtime\cli\bin\dsh.cmd`（`--version` / `--profile <p> --dump-config`；Web 服务直接 `dsh --profile <p> --no-open --port 0`，无 `web` 子命令）
 - DSH 升级渠道：官方滚动链接 `https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe`（GitHub release 无安装包资产）；`resources/app-update.yml` 的 feed 目录对本机返回 404
@@ -20,8 +20,8 @@
 
 ## 仓库事实
 
-- 主插件版本 `0.9.0`；fork `0.3.0-rc.4.4col.1`（版本规则 `<宿主版本>.4col.N`；0.3.0-rc.4 上游 ui-layout 与 rc.2 字节一致，无新增移植项；workspacebar 偏好仍归插件；含 inertProps、拖拽守卫、宽度持久化、ThemePresenter、转移式拖拽）
-- 壁纸透出小插件 `dsh-wallpaper` 0.1.0：独立第三 bundle（纯 client CSS 注入；`--dsw-alias-bg-base`/`--dsw-specific-sidebar-fill` 置 transparent 两行透出，可选 image/veil 配置存 localStorage `dsh.wallpaper.v1`，Console API `__dshWallpaper`）；`tools/install.ps1` 不覆盖它，手动安装见其 README；只依赖主题 token 公共面，不碰构建哈希类名；与第四栏**完全解耦**（不派发事件/不被调用）。第四栏外观由主插件自身负责：`prefs.appearance {opacity:opaque|semi|transparent, wallpaper:page|custom|none, image, veil}`（经 `writePrefsMerge` 同步回 DSH-origin），`data-wsr-opacity` 直接控制自身面板透明度（不看页面 token/壁纸），壁纸来源=自定义图片或跟随页面（shell 通用读主文档 body/html/`.dsw-skil-bg` 计算 background-image，DOM/style 观察+resize 防抖，context `wallpaper{active,image,imageLen,x,y,width,height}` 按帧 elision；legacy 仅在 init/工作区切换时附带）；guest 自绘页面切片（size=父视口/position=负栏偏移）或自定义图 cover，暗纱走 body 固定层
+- 主插件版本 `0.9.0`；fork `0.3.0-rc.5.4col.1`（版本规则 `<宿主版本>.4col.N`；0.3.0-rc.5 上游 ui-layout `lib/client.js` 与 rc.2 字节一致，无新增移植项；workspacebar 偏好仍归插件；含 inertProps、拖拽守卫、宽度持久化、ThemePresenter、转移式拖拽）
+- 壁纸透出小插件 `dsh-wallpaper` 0.1.0：独立第三 bundle（纯 client CSS 注入；`--dsw-alias-bg-base`/`--dsw-specific-sidebar-fill` 置 transparent 两行透出，可选 image/veil 配置存 localStorage `dsh.wallpaper.v1`，Console API `__dshWallpaper`）；`tools/install.ps1` 不覆盖它，手动安装见其 README；只依赖主题 token 公共面，不碰构建哈希类名；与第四栏**完全解耦**（不派发事件/不被调用）。第四栏外观由主插件自身负责：`prefs.appearance {opacity:opaque|semi|transparent, wallpaper:page|custom|none, image, veil}`（经 `writePrefsMerge` 同步回 DSH-origin），`data-wsr-opacity` 直接控制自身面板透明度（不看页面 token/壁纸），壁纸来源=自定义图片或跟随页面（shell 通用读主文档 body/html/`.dsw-skil-bg` 计算 background-image，DOM/style 观察+resize 防抖，context `wallpaper{active,image,imageLen,x,y,width,height}` 按帧 elision；legacy 仅在 init/工作区切换时附带）；guest 自绘页面切片（size=父视口/position=负栏偏移）或自定义图 cover，暗纱走 body 固定层；semi/transparent 时 `html/body` 基色与壳容器（`wsr-shellRoot`/`wsr-shellFrame`/`wsr-shellWebview`）背景均 transparent，跨源 iframe / Desktop webview 透明合成直接透出主页面底色或壁纸
 - 插件显示名：「工作区扩展侧边栏」/「Workspace Ext Sidebar」；locale 命名空间 `workspaceRegion`
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`width`/`tabs`；旧 `shown` 仅作一次性迁移）、`dsh.workspace-region.v1.global`（全局 `shown` 开关，首次出现时按当前工作区旧 `shown` 播种）、`dsh.workspace-region.v1.prefs.v2`、`dsh.workspace-region.diag.v1`；开关全局生效（切换工作区不收起），宽度仍按工作区记忆；薄壳经 `legacy` 把旧 DSH-origin 数据一次性幂等导入独立 origin，UI 经 `wsr:persist-*` 同步回原键域（daemon 换端口后重导入）
 - 页签条行数：`prefs.instRows`（1 / 2，默认 1）；设置页「页签条」下拉与页签条「▾（更多）」底部快捷按钮共用；两行时 `.wsr-instbar[data-rows='2']` 换行并在条内纵向滚动；打开 / 切换 / 恢复页签后 `revealInScrollBox()` 自动把当前页签滚入可视区（单行横向 / 两行纵向，不滚动祖先）

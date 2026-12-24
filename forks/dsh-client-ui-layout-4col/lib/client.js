@@ -1,7 +1,7 @@
 /**
  * dsh-client-ui-layout-4col — four-column AppFrame fork of
  * @deepseek-ai/dsh-client-ui-layout (upstream 0.3.0-rc.2; upstream
- * lib/client.js unchanged through 0.3.0-rc.4).
+ * lib/client.js unchanged through 0.3.0-rc.5).
  *
  * Divergence from upstream is additive; the three shipped tracks keep their
  * exact semantics and solve order:
@@ -31,8 +31,8 @@
  * width persistence through the shell's `dsh.layout.widths` snapshot store
  * (the workspacebar preference stays with the workspace-region plugin), the
  * ThemePresenter style observer, and module-level `meta.stylesheets` CSS
- * delivery. Upstream ui-layout is unchanged in 0.3.0-rc.3 and 0.3.0-rc.4,
- * so the fork version tracks 0.3.0-rc.4.4col.1. The fork keeps its own
+ * delivery. Upstream ui-layout is unchanged in 0.3.0-rc.3 through 0.3.0-rc.5,
+ * so the fork version tracks 0.3.0-rc.5.4col.1. The fork keeps its own
  * inline <style> injection: it is a third-party classic-script package whose
  * classes are global anyway, and the loader's scoped-stylesheet isolation is
  * per-package opt-in.

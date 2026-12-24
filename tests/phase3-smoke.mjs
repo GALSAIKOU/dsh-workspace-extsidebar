@@ -177,6 +177,15 @@ try {
     }
     const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
     if (shell.length > 112 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
+    // Containers must not paint an opaque backdrop: translucent modes rely on
+    // the cross-origin frame/webview compositing over the embedding page.
+    for (const transparent of [
+      ".wsr-shellRoot{position:absolute;top:0;bottom:0;right:0;display:flex;flex-direction:column;box-sizing:border-box;border-left:.5px solid var(--dsw-alias-border-l3);background:transparent;overflow:hidden}",
+      ".wsr-shellFrame{display:block;width:100%;height:100%;border:0;background:transparent}",
+      ".wsr-shellWebview{display:flex;width:100%;height:100%;border:0;background:transparent}",
+    ]) {
+      if (!shell.includes(transparent)) throw new Error(`shell container must stay transparent: missing ${transparent.slice(0, 40)}`);
+    }
     for (const needed of [
       "wsr:init",
       "wsr:ui-ready",

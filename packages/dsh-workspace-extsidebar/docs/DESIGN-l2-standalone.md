@@ -122,7 +122,7 @@
 
 ### Phase 0：容器路线验证（已完成，实测结论见下）
 
-- [x] 隔离 Web 实例（DSH `0.3.0-rc.4`，temp home + verify profile + 独立端口，headless Edge/CDP）：
+- [x] 隔离 Web 实例（DSH `0.3.0-rc.4` 首验，`0.3.0-rc.5` 复验；temp home + verify profile + 独立端口，headless Edge/CDP）：
   - 认证后的 `http://<IPv4-loopback>:<dshPort>/` 响应无 `Content-Security-Policy` 头、页面无 CSP meta；
     未认证 401 页有 `frame-ancestors 'none'`，不影响登录后的应用页。
   - 同站 IPv4 loopback 不同端口 iframe 可加载独立 UI，但 `Target.getTargets` 无 iframe 目标
@@ -396,6 +396,8 @@
 - [x] 设置页新增「背景与壁纸」自持组：`prefs.appearance {opacity: opaque|semi|transparent, wallpaper: page|custom|none, image, veil}`（薄壳 `writePrefsMerge` 白名单/校验，同步回 DSH-origin）；透明度通过 `data-wsr-opacity` 直接作用于独立 UI 面板（semi 62% / transparent 全透明），与页面 token/壁纸无关；自定义图片支持 URL/data URL 或本地选图（FileReader + canvas 压缩），无页面壁纸时也绘制；暗纱浓度 0–100%（guest 内 body 固定层）。
 - [x] 与 `dsh-wallpaper` 完全解耦：该 bundle 移除 `dsh-wallpaper-change` 事件与 README 第四栏段；薄壳删除 `wsr:wallpaper`/`__dshWallpaper` 桥，`readWallpaperContext` 改为直接读 body/html/`.dsw-skil-bg` 计算 `background-image`（不看 token，不做透明检测），观察 DOM/style 变更 + resize 防抖刷新；context `wallpaper{active,image,imageLen,x,y,width,height}` 保留按帧 elision；legacy 仅在 init/工作区切换时附带，避免大壁纸随 resize 重复传输。
 - [x] 验证：`phase4-smoke` 7/7、`standalone-ui-smoke` 41/41、`shell-ui-smoke` 11/11、`run-all.ps1` 9 步全过；隔离 DSH Web 真机（`test-home` verify profile，无 wallpaper 插件）11/11，证据 `tmp/evidence/appearance-real/`。
+- [x] 修复（2026-12-24）：半透明/透明真正透出主页面——`standalone/style.css` 在 `data-wsr-opacity` 下把 `html, body` 背景置为 `transparent`（面板继续用半透明/透明变量），薄壳 `.wsr-shellRoot` / `.wsr-shellFrame` / `.wsr-shellWebview` 背景改为 `transparent`；此前两处实色底让透明度在无壁纸或页面未改 token 时完全看不出变化（跨源 iframe / Desktop webview 本身支持透明合成，已用红底对照实测）。页面有壁纸时直接透出并按父视口切片对齐；页面仅设背景图不改 token 时 guest 自绘切片兜底；移除壁纸只清壁纸、保留透明度。验证：`standalone-ui-smoke` 41/41（新增 `html/body` 透明/恢复实色断言）、`phase3-smoke` 15/15（壳容器透明 CSS 守卫）、其余冒烟全过；真实 Desktop（webview）与隔离 Web（iframe）CDP 实测均生效，证据 `tmp/evidence/appearance-transparent-real/`。
+- [x] 通用性核对（2026-12-24，参考第三方插件 `dsh-ui-appearance` v0.2.1，仅作参考不针对适配）：该插件把壁纸画在 `body` 内 `position:fixed; inset:-48px; z-index:-1` 的 `#dsw-appearance-bg` 的 `::before` 上（`background-image: var(--dsw-appearance-bg-image)`，`blob:` URL 写于 body 内联变量），并把 `--dsw-alias-bg-base` 打孔为 transparent；`pageWallpaperImage()`（body/html/`.dsw-skil-bg`）读不到这种实现（`data-wsr-wallpaper` 为 null），但跨源透明合成直接透出其渲染结果——隔离 DSH Web 实例经插件自身设置 UI 上传 4 色块 PNG 后，第四栏半透明/透明时透出同一张壁纸（像素采样：opaque 第四栏 `(14,16,19)`，semi/transparent 与主页面同位置一致 `(127,127,0)` / `(127,64,0)`），未新增任何插件专属选择器/事件/变量；证据 `tmp/evidence/appearance-plugin-generic/`。
 
 ## 5. 风险与边界
 

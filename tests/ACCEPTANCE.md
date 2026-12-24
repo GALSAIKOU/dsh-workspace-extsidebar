@@ -3,7 +3,7 @@
 本手册分三层：**自动门禁**（可重复、无副作用）、**隔离安装验收**（临时 DSH home）、
 **真机 UI 验收**（人工按表执行并留证）。发布前三层必须全过。
 
-- 目标宿主：DSH Desktop `0.3.0-rc.4`（win32-x64），profile `desktop`。
+- 目标宿主：DSH Desktop `0.3.0-rc.5`（win32-x64），profile `desktop`。
 - 被测对象：`packages/dsh-workspace-extsidebar` + `forks/dsh-client-ui-layout-4col`。
 
 ---
@@ -22,7 +22,7 @@
 | Daemon 冒烟 | `tests/daemon-smoke.mjs` | daemon 独立进程生命周期/token 围栏/bootstrap/list/read/save/search/replace/git/watch（含多路径 POST）/静态壳 |
 | 独立 UI 冒烟 | `tests/standalone-ui-smoke.mjs` | headless Edge/CDP：文件树/搜索/替换/编辑保存/图片/Markdown TOC+Mermaid/HTML 沙箱/JSONL/文件查找/行跳转/替换/搜索预设/紧凑目录链/分屏/页签菜单/批量关闭/代理挂载/零异常（无浏览器时 SKIP） |
 | 薄壳/桥冒烟 | `tests/phase3-smoke.mjs`、`tests/shell-ui-smoke.mjs`、`tests/phase4-smoke.mjs` | 生命周期/围栏/代理策略/跨源 iframe OOPIF/postMessage+终端桥/旧数据迁移/可选 Desktop webview 与独立窗口标记/旧文件已删除 |
-| 组合校验 | `tests/verify-composition.ps1` | 临时 home 指向真实 profile 跑 `dsh --dump-config`：两个 `# ==` bundle 均进入组合、loader 行 `workspace-extsidebar` 存在、无 `cannot resolve`、宿主版本为 0.3.0-rc.4 |
+| 组合校验 | `tests/verify-composition.ps1` | 临时 home 指向真实 profile 跑 `dsh --dump-config`：两个 `# ==` bundle 均进入组合、loader 行 `workspace-extsidebar` 存在、无 `cannot resolve`、宿主版本为 0.3.0-rc.5 |
 
 预期总耗时约 30–60s（含真实 headless Edge/CDP 浏览器冒烟与一次 DSH 组合校验）。
 
@@ -276,6 +276,8 @@
 | AC3 | 壁纸来源选「自定义图片」，填写图片 URL/data URL 或点「选择图片…」本地选图，保持半透明 | 第四栏显示该壁纸（`cover` 铺满），面板透出壁纸；本地图片压缩后保存并在下次打开保留（`选择图片…` 提示「已选择本地图片」，「清除」移除）；页面自身无壁纸/未开透出也生效；刷新后仍保留 |
 | AC4 | 壁纸来源选「跟随页面」；仅在主页面 `body`（或 `.dsw-skil-bg`）设置背景图，不安装/修改任何壁纸插件、不改 token | 第四栏自动出现与主页面同图的无缝切片（`background-size` = 父视口、`background-position` = 负栏偏移）；透明度独立生效；移除主页面背景图后仅清除壁纸（`data-wsr-wallpaper` 摘除），第四栏透明度保持不变 |
 | AC5 | 半透明关闭（切回不透明） | 第四栏恢复不透明主题表面；背景与壁纸设置中的壁纸图/来源配置保留，切回半透明或透明即可显示；刷新页面不丢失 |
+| AC6 | 无壁纸页面依次切半透明 → 透明，检查 `html/body` 与宿主容器 | 独立 UI `html`/`body` 计算背景为 `rgba(0,0,0,0)`，壳 `.wsr-shellRoot` / `.wsr-shellFrame`（或 webview）背景透明，第四栏真实透出主页面底色；切回不透明恢复实色底 |
+| AC7 | 隔离 DSH Web（iframe）与 DSH Desktop（webview）分别按 AC2/AC4 操作 | 两种容器均能看到透明/半透明面板下透出的主页面壁纸或底色；页面仅设背景图不改 token 时由 guest 自绘切片显示；切换即时生效、零运行时异常 |
 
 ## 四、签收
 
@@ -284,7 +286,7 @@
 | 自动门禁 | | | |
 | 隔离安装 | | | |
 | 真机 UI | | | |
-| 宿主版本 | DSH `0.3.0-rc.4` | | |
+| 宿主版本 | DSH `0.3.0-rc.5` | | |
 
 > 宿主升级到新版本后，**必须重跑全部三层**；fork 可能需要按
 > `docs/LESSONS.md`「fork 重基线」重做。

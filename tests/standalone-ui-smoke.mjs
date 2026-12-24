@@ -4100,10 +4100,28 @@ async function run() {
       })()`);
       if (!/0\.62/.test(semi.top)) throw new Error(`semi opacity not applied to panels: ${JSON.stringify(semi)}`);
       if (semi.app !== "rgba(0, 0, 0, 0)") throw new Error(`app root should be transparent when translucent: ${semi.app}`);
+      const semiBase = await evaluate(`(function(){
+        return {
+          html: getComputedStyle(document.documentElement).backgroundColor,
+          body: getComputedStyle(document.body).backgroundColor
+        };
+      })()`);
+      if (semiBase.html !== "rgba(0, 0, 0, 0)" || semiBase.body !== "rgba(0, 0, 0, 0)") {
+        throw new Error(`translucent mode must leave the base document transparent so the page shows through: ${JSON.stringify(semiBase)}`);
+      }
       await click('[data-opacity-choice="transparent"]');
       await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "transparent"`, "transparent opacity");
       const clearTop = await evaluate(`getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor`);
       if (clearTop !== "rgba(0, 0, 0, 0)") throw new Error(`transparent opacity should clear panel background: ${clearTop}`);
+      const clearBase = await evaluate(`(function(){
+        return {
+          html: getComputedStyle(document.documentElement).backgroundColor,
+          body: getComputedStyle(document.body).backgroundColor
+        };
+      })()`);
+      if (clearBase.html !== "rgba(0, 0, 0, 0)" || clearBase.body !== "rgba(0, 0, 0, 0)") {
+        throw new Error(`transparent mode must leave the base document transparent: ${JSON.stringify(clearBase)}`);
+      }
 
       await setSelectValue("[data-wallpaper-source]", "custom");
       await waitFor(`document.querySelector(".wsr-wallpaperUrl") !== null`, "custom wallpaper controls");
@@ -4167,6 +4185,15 @@ async function run() {
       await waitFor(`document.querySelector('[data-wallpaper-source]').value === "page"`, "page source");
       await click('[data-opacity-choice="opaque"]');
       await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === null`, "opaque opacity");
+      const opaqueBase = await evaluate(`(function(){
+        return {
+          html: getComputedStyle(document.documentElement).backgroundColor,
+          body: getComputedStyle(document.body).backgroundColor
+        };
+      })()`);
+      if (opaqueBase.html === "rgba(0, 0, 0, 0)" || opaqueBase.body === "rgba(0, 0, 0, 0)") {
+        throw new Error(`opaque mode must restore the solid base document: ${JSON.stringify(opaqueBase)}`);
+      }
       const saved = await readPrefs();
       if (saved.appearance.opacity !== "opaque" || saved.appearance.wallpaper !== "page") {
         throw new Error(`appearance prefs mismatch: ${JSON.stringify(saved.appearance)}`);

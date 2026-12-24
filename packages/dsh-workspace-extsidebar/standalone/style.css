@@ -81,8 +81,11 @@
 
 /* Fourth-column appearance (owned by this plugin): opacity applies directly to
    the workbench's own surfaces, independent of any page wallpaper or theme
-   color change. The guest paints its own wallpaper/backdrop on body; panels go
-   translucent so it shows through. */
+   color change. The cross-origin frame composites transparently over the host
+   page, so in translucent modes the guest base document itself must stay
+   transparent (the page background/wallpaper then shows through everywhere the
+   panels leave gaps); the guest may still paint its own wallpaper slice on
+   body for the page/custom sources. Panels use the translucent variables. */
 :root[data-wsr-opacity="semi"] {
   --bg: color-mix(in srgb, var(--bg-solid) 62%, transparent);
   --panel: color-mix(in srgb, var(--panel-solid) 62%, transparent);
@@ -93,6 +96,12 @@
   --bg: transparent;
   --panel: transparent;
   --panel-subtle: transparent;
+}
+
+/* Do not paint the opaque solid base behind translucent panels. */
+:root[data-wsr-opacity],
+:root[data-wsr-opacity] body {
+  background: transparent;
 }
 
 /* The app root carries no extra wash when translucent: the guest body paints
