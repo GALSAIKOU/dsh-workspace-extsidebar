@@ -23,6 +23,8 @@
   --tooltip-bg: #1f2937;
   --tooltip-text: #f9fafb;
   --shadow: 0 12px 36px rgba(15, 23, 42, 0.2);
+  --menu-bg: rgba(250, 251, 253, 0.82);
+  --menu-blur: blur(24px) saturate(1.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -50,6 +52,7 @@
     --tooltip-bg: #e6ebf2;
     --tooltip-text: #111827;
     --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+    --menu-bg: rgba(30, 34, 42, 0.82);
   }
 }
 
@@ -77,6 +80,7 @@
   --tooltip-bg: #e6ebf2;
   --tooltip-text: #111827;
   --shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+  --menu-bg: rgba(30, 34, 42, 0.82);
 }
 
 /* Fourth-column appearance (owned by this plugin): opacity applies directly to
@@ -2610,11 +2614,27 @@ textarea {
   padding: 4px;
   overflow: auto;
   color: var(--text);
-  background: var(--panel);
+  background: transparent;
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: var(--shadow);
   font-size: 12px;
+}
+
+/* The frosted surface lives on ::before: backdrop-filter on the menu root
+   would become the containing block of the fixed-position submenu and break
+   its viewport coordinates. --menu-bg is independent of --panel so translucent
+   fourth-column modes never make menus fully transparent over underlying text. */
+.wsr-menu::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--menu-bg);
+  -webkit-backdrop-filter: var(--menu-blur);
+  backdrop-filter: var(--menu-blur);
 }
 
 .wsr-menuRow {

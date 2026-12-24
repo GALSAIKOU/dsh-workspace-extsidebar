@@ -5,6 +5,12 @@
 
 ## [Unreleased] — 0.9.0
 
+### 透明模式下右键菜单改为独立磨砂表面（修复，2026-12-24）
+
+- **问题**：第四栏透明度选「透明」时，文件树右键、文件页签右键与「更多」等下拉菜单变成全透明，菜单项与下方树/编辑器文字重叠，难以辨认。根因是 `standalone/style.css` 的 `.wsr-menu` 直接使用 `background: var(--panel)`，而 `[data-wsr-opacity="transparent"]` 把 `--panel` 设为 `transparent`（半透明模式也会把菜单底色压到 62%）。
+- **修复**：为菜单增加独立于面板透明度的表面变量 `--menu-bg`（浅色 `rgba(250,251,253,0.82)` / 深色 `rgba(30,34,42,0.82)`）与 `--menu-blur`（`blur(24px) saturate(1.5)`）；`.wsr-menu` 根节点背景置透明，磨砂层放到 `::before`（`z-index:-1`、`border-radius:inherit`、`pointer-events:none`），避免 `backdrop-filter` 成为嵌套固定定位子菜单的包含块而破坏子菜单视口坐标。覆盖文件树右键菜单、文件页签右键菜单及所有复用 `ContextMenu` 的「更多」下拉；`--panel` 的面板透明度语义不变。
+- **验证**：`standalone-ui-smoke` 41/41（在透明模式断言树下拉与页签菜单根节点透明、`::before` 为半透明 `rgba(30,34,42,0.82)` 且含 `blur(24px)`；新增截图 `standalone-ui-smoke-menu-frost-transparent.png`）；`run-all.ps1` 9 步全过（静态 97 / PII 0 命中 / host / daemon 19 / standalone-ui 41 / phase3 15 / shell-ui 11 / phase4 7 / 组合 6）；隔离 DSH Web 真机（`test-home` verify profile + headless Edge/CDP）7/7 PASS：透明/半透明/不透明三种模式菜单表面均为 `rgba(30,34,42,0.82)` + `blur(24px) saturate(1.5)`，TortoiseGit 嵌套子菜单保持视口坐标（左侧翻转到 `x=4` 仍在 470×905 视口内），零运行时与 diag 错误；证据 `tmp/evidence/menu-frost/{01-tree-menu-transparent.png,02-tab-menu-transparent.png,03-tree-menu-semi.png,04-tree-menu-opaque.png,run.json}`。
+
 ### 宿主适配（DSH Desktop 0.3.0-rc.5，2026-12-24）
 
 - 宿主升级 0.3.0-rc.4 → 0.3.0-rc.5。逐文件对比 rc.4 与 rc.5 的 `app.asar`：

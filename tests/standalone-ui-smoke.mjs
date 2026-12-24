@@ -4122,6 +4122,62 @@ async function run() {
       if (clearBase.html !== "rgba(0, 0, 0, 0)" || clearBase.body !== "rgba(0, 0, 0, 0)") {
         throw new Error(`transparent mode must leave the base document transparent: ${JSON.stringify(clearBase)}`);
       }
+      await click('button[aria-label="关闭设置"]');
+      await waitFor(`document.querySelector(".wsr-settings") === null`, "settings closed for frosted menu check");
+      const readMenuSurface = async (openMenu, label, shotName) => {
+        const opened = await evaluate(openMenu);
+        if (opened !== true) throw new Error(`failed to open ${label} menu`);
+        await waitFor(`document.querySelector(".wsr-menu") !== null`, `${label} menu visible`);
+        const surface = await evaluate(`(function(){
+          var menu = document.querySelector(".wsr-menu");
+          if (!menu) return null;
+          var style = getComputedStyle(menu);
+          var before = getComputedStyle(menu, "::before");
+          return {
+            rootBg: style.backgroundColor,
+            surfaceBg: before.backgroundColor,
+            backdrop: before.backdropFilter || before.webkitBackdropFilter || "",
+          };
+        })()`);
+        if (shotName) await screenshot(shotName);
+        await evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); true`);
+        await waitFor(`document.querySelector(".wsr-menu") === null`, `${label} menu dismissed`);
+        return surface;
+      };
+      const assertMenuSurface = (surface, label) => {
+        if (!surface) throw new Error(`${label} menu surface missing`);
+        if (surface.rootBg !== "rgba(0, 0, 0, 0)") {
+          throw new Error(`${label} menu root must delegate its surface to ::before: ${JSON.stringify(surface)}`);
+        }
+        const rgba = /rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/.exec(surface.surfaceBg);
+        if (!rgba || Number(rgba[4]) < 0.6 || Number(rgba[4]) >= 1) {
+          throw new Error(`${label} menu surface must stay semi-transparent in transparent mode: ${JSON.stringify(surface)}`);
+        }
+        if (!/blur\(/.test(surface.backdrop)) {
+          throw new Error(`${label} menu surface must blur its backdrop: ${JSON.stringify(surface)}`);
+        }
+      };
+      const treeMenuSurface = await readMenuSurface(`(function(){
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(item){ return item.textContent.includes("hello.txt"); });
+        if (!row) return false;
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 70, clientY: 130 }));
+        return true;
+      })()`, "tree context", "standalone-ui-smoke-menu-frost-transparent.png");
+      assertMenuSurface(treeMenuSurface, "tree context");
+      const tabMenuSurface = await readMenuSurface(`(function(){
+        var tab = Array.from(document.querySelectorAll(".wsr-tab")).find(function(item){ return item.textContent.includes("hello.txt"); });
+        var btn = tab && tab.querySelector(".wsr-tabMenuBtn");
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`, "tab context");
+      assertMenuSurface(tabMenuSurface, "tab context");
+
+      await click("#openSettings");
+      await waitFor(
+        `document.querySelector(".wsr-settings") !== null && document.documentElement.getAttribute("data-wsr-opacity") === "transparent"`,
+        "settings reopened for appearance",
+      );
 
       await setSelectValue("[data-wallpaper-source]", "custom");
       await waitFor(`document.querySelector(".wsr-wallpaperUrl") !== null`, "custom wallpaper controls");

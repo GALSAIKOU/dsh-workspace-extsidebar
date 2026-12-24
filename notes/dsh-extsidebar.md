@@ -2956,3 +2956,20 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - 打开第四栏（隔离 Web 为跨源 iframe OOPIF）切半透明/透明（壁纸来源保持「跟随页面」）：guest `html/body` 为 `rgba(0,0,0,0)`，`data-wsr-wallpaper` 为 null（`pageWallpaperImage()` 读不到 `::before`+CSS 变量+blob 这种实现，未做插件适配）；但页面截图第四栏直接透出插件壁纸，像素采样：opaque 第四栏 `(1200,300)=(14,16,19)`、`(1400,600)=(14,16,19)`；semi 与 transparent 第四栏 `(1200,300)=(127,127,0)`、`(1400,600)=(127,64,0)`，与主页面同位置 `(800,300)=(127,127,0)` 一致（欢迎弹窗 50% 遮罩下的色块色）；零运行时/console 异常。
   - 结论：**可行，纯通用机制**——靠已落地的跨源透明合成直接透出宿主页面渲染结果（对固定定位层/伪元素/CSS 变量/`blob:` 等任意页面背景实现无感），无需读取其图片，也没有为该插件加任何选择器/事件/变量；Desktop webview 透明合成已在真实 Desktop 上用红底与模拟壁纸验证过，同一合成路径。
 - 文档：`USAGE.md` 壁纸来源说明补「透明合成直接透出主页面实际渲染结果、body/html/.dsw-skil-bg 读取作兜底」；`DESIGN-l2-standalone.md` 增量节补通用性核对一条；`NOTES.md` 加待办记录；本笔记。证据 `tmp/evidence/appearance-plugin-generic/{01-main-with-plugin-wallpaper.png,02-fourth-column-opaque.png,03-fourth-column-semi.png,03-fourth-column-transparent.png,result.json}`。收尾已停隔离实例/Edge、删除临时 home 与任务目录，主 DSH 进程与 `~/.dsh` 未触碰。未提交未发版。
+
+## 2026-12-24 透明模式下右键菜单独立磨砂表面（修复）
+
+- 用户反馈：右键文件树、文件页签时的菜单现在是全透明的，与底层文字重叠看不清功能，要求改为半透明或磨砂背景。
+- 根因：`packages/dsh-workspace-extsidebar/standalone/style.css` 的 `.wsr-menu` 背景取 `var(--panel)`；外观透明度 `[data-wsr-opacity="transparent"]` 会把 `--panel` 设为 `transparent`（半透明模式也会降到 62%），因此所有复用 `ContextMenu` 的右键菜单与「更多」下拉随面板一起变透明。
+- 修复（`standalone/style.css`）：
+  - `:root` / 两个暗色块新增 `--menu-bg`（浅色 `rgba(250,251,253,0.82)`、暗色 `rgba(30,34,42,0.82)`）与 `--menu-blur: blur(24px) saturate(1.5)`，独立于 `--panel` / `data-wsr-opacity`。
+  - `.wsr-menu` 根背景改 `transparent`，新增 `.wsr-menu::before` 作为磨砂表面：`position:absolute; inset:0; z-index:-1; border-radius:inherit; pointer-events:none; background:var(--menu-bg); -webkit-backdrop-filter/backdrop-filter:var(--menu-blur)`。磨砂层不放在根节点，避免 `backdrop-filter` 成为嵌套 fixed 子菜单的包含块而破坏子菜单视口坐标（沿用旧实现经验）。
+  - 覆盖文件树右键、文件页签右键、页签栏/工具栏/顶栏「更多」等全部 `.wsr-menu`；不改 `--panel` 与半透明/透明面板语义。
+- 自动验证：`node --check`；`standalone-ui-smoke.mjs` 41/41（新增透明模式下右击树行与点击页签菜单按钮断言：根背景 `rgba(0,0,0,0)`、`::before` 为 `rgba(30,34,42,0.82)`、`backdrop-filter` 含 `blur(24px)`；截图 `standalone-ui-smoke-menu-frost-transparent.png`）；`run-all.ps1` 9 步全过（静态 97 / PII 0 命中 / host / daemon 19 / standalone-ui 41 / phase3 15 / shell-ui 11 / phase4 7 / 组合 6）。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`，独立端口；headless Edge/CDP；探针与 Edge profile 在 `AItmp/2026-12-24-menu-frost/`，证据 `tmp/evidence/menu-frost/`）7/7 PASS：
+  - 进入独立 UI 打开 `README.md` 与 `notes.txt` 两页签，设置切「透明」：`data-wsr-opacity=transparent`、`html/body` 计算背景 `rgba(0,0,0,0)`。
+  - 文件树右键菜单（视口 470×905，菜单 200×345 叠在树/内容文字上）与页签菜单（200×457）计算样式：根 `rgba(0,0,0,0)`、`::before` `rgba(30,34,42,0.82)`、`backdrop-filter: blur(24px) saturate(1.5)`、圆角 8px；半透明、不透明模式下表面一致。
+  - 嵌套子菜单回归：树菜单中悬停 `TortoiseGit` 行打开 fixed 子菜单，父菜单位于 `left:80,right:280,top:80`，子菜单翻转到左侧 `left:4, top:323, 200×392` 完全落在 470×905 视口内（未被父菜单包含块吞掉）。
+  - 全程 `diag.errors=[]`、页面与 OOPIF 运行时/console 错误 0。截图：`01-tree-menu-transparent.png`、`02-tab-menu-transparent.png`、`03-tree-menu-semi.png`、`04-tree-menu-opaque.png`，结果 `run.json`。
+  - 记录：headless CDP 对 OOPIF 的右键 `Input.dispatchMouseEvent` 未触发 `contextmenu`，树菜单改由页面内合成 `contextmenu` 事件打开（同一 React 处理器与渲染）；页签菜单按钮为真实 CDP 左键点击。主 DSH 与 `~/.dsh` 未触碰。
+- 文档：`CHANGELOG.md`、`USAGE.md`（背景与壁纸段新增一句）、`DESIGN-l2-standalone.md`（增量节）、`NOTES.md` 与本笔记。未提交未发版。
