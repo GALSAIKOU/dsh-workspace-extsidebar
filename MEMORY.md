@@ -44,7 +44,7 @@
 ## 测试与验收
 
 - 一键：`.\tests\run-all.ps1`；加隔离安装：`-WithInstallTempProfile`
-- 冒烟：`node .\tests\daemon-smoke.mjs`（19 项）/ `standalone-ui-smoke.mjs`（35 项）/ `phase3-smoke.mjs`（14 项）/ `shell-ui-smoke.mjs`（9 项）/ `phase4-smoke.mjs`（6 项）；真实浏览器项无 Edge/Chrome 或 IPv6 时 SKIP；全量 `run-all.ps1`（默认 9 步，带 `-WithInstallTempProfile` 10 步）
+- 冒烟：`node .\tests\daemon-smoke.mjs`（19 项）/ `standalone-ui-smoke.mjs`（42 项）/ `phase3-smoke.mjs`（14 项）/ `shell-ui-smoke.mjs`（9 项）/ `phase4-smoke.mjs`（6 项）；真实浏览器项无 Edge/Chrome 或 IPv6 时 SKIP；全量 `run-all.ps1`（默认 9 步，带 `-WithInstallTempProfile` 10 步）
 - 组合校验：临时 DSH home + junction 指向真实 profile，跑 `--dump-config`，断言 `# == <bundle>` 与 loader 行
 - 真机 UI 清单：`tests/ACCEPTANCE.md`；取证 `.\tests\capture-screen.ps1`
 - `.ps1` 一律 UTF-8 BOM（PS 5.1 编码坑，`check-static.ps1` 有断言）

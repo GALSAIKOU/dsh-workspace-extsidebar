@@ -564,6 +564,30 @@ textarea {
   display: none;
 }
 
+.wsr-treeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  height: 30px;
+  padding: 0 3px 0 10px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.wsr-treeHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.wsr-treeHead .wsr-iconBtn {
+  width: 22px;
+  height: 22px;
+}
+
 .wsr-paneHead {
   display: flex;
   align-items: center;

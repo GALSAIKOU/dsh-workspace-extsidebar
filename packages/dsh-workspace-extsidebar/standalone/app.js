@@ -664,6 +664,11 @@
       children = h("path", { d: "m3.5 6 4.5 4.5L12.5 6", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" });
     } else if (name === "chevronUp") {
       children = h("path", { d: "m3.5 10 4.5-4.5L12.5 10", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" });
+    } else if (name === "chevronsLeft") {
+      children = h(React.Fragment, null,
+        h("path", { d: "m10.5 3.5-4.5 4.5 4.5 4.5", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" }),
+        h("path", { d: "m6 3.5-4.5 4.5L6 12.5", fill: "none", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round", strokeLinejoin: "round" })
+      );
     } else if (name === "split") {
       children = h(React.Fragment, null,
         h("rect", { x: "2", y: "2.5", width: "12", height: "11", rx: "1.2", fill: "none", stroke: "currentColor", strokeWidth: "1.2" }),
@@ -8626,9 +8631,6 @@
 
     function moreItems() {
       return [
-        { id: "more:new-file", label: t("file.new.file") },
-        { id: "more:new-folder", label: t("file.new.folder") },
-        { id: "more:refresh", label: t("tree.refresh") },
         { id: "more:collapse", label: t("file.bar.collapse") },
         { id: "more:sep", separator: true },
         { id: "more:case", label: t("search.case"), checked: prefs.search.caseSensitive === true },
@@ -8638,18 +8640,6 @@
 
     function onMoreSelect(id) {
       setMoreMenu(null);
-      if (id === "more:new-file") {
-        promptCreate("file", targetDir);
-        return;
-      }
-      if (id === "more:new-folder") {
-        promptCreate("folder", targetDir);
-        return;
-      }
-      if (id === "more:refresh") {
-        void refreshTree();
-        return;
-      }
       if (id === "more:collapse") {
         setTabs(function (prev) { return State.setFileBarCollapsed(prev, true); });
         return;
@@ -8784,17 +8774,6 @@
           "button",
           {
             type: "button",
-            className: "wsr-iconBtn",
-            "aria-label": t("file.new.file"),
-            title: t("file.new.file"),
-            onClick: function () { promptCreate("file", targetDir); },
-          },
-          h(Icon, { name: "plus", size: 13 }),
-        ),
-        h(
-          "button",
-          {
-            type: "button",
             ref: treeToggleRef,
             className: "wsr-iconBtn wsr-filebarTreeToggle",
             "data-pressed": treeShown === true ? "true" : undefined,
@@ -8809,29 +8788,6 @@
         h(
           "div",
           { className: "wsr-filebarSecondary" },
-          h(
-            "button",
-            {
-              type: "button",
-              className: "wsr-iconBtn",
-              "aria-label": t("file.new.folder"),
-              title: t("file.new.folder"),
-              onClick: function () { promptCreate("folder", targetDir); },
-            },
-            h(Icon, { name: "folder", size: 13 }),
-          ),
-          h(
-            "button",
-            {
-              type: "button",
-              className: "wsr-iconBtn",
-              "aria-label": t("tree.refresh"),
-              title: t("tree.refresh"),
-              disabled: refreshing === true,
-              onClick: function () { void refreshTree(); },
-            },
-            h(Icon, { name: "refresh", size: 13 }),
-          ),
           h(
             "button",
             {
@@ -8879,6 +8835,61 @@
       h("span", null, t("file.bar.expandShort")),
     );
 
+    var treeHead = showSearch === true ? null : h(
+      "div",
+      { className: "wsr-treeHead" },
+      h("div", { className: "wsr-paneTitle" }, h(Icon, { name: "folder", size: 12 }), t("tree.title")),
+      h(
+        "div",
+        { className: "wsr-treeHeadActions" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.new.file"),
+            title: t("file.new.file"),
+            onClick: function () { promptCreate("file", targetDir); },
+          },
+          h(Icon, { name: "plus", size: 13 }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("file.new.folder"),
+            title: t("file.new.folder"),
+            onClick: function () { promptCreate("folder", targetDir); },
+          },
+          h(Icon, { name: "folder", size: 13 }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("tree.collapseAll"),
+            title: t("tree.collapseAll"),
+            onClick: function () { setTabs(function (prev) { return State.setExpanded(prev, []); }); },
+          },
+          h(Icon, { name: "chevronsLeft", size: 13 }),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "wsr-iconBtn",
+            "aria-label": t("tree.refresh"),
+            title: t("tree.refresh"),
+            disabled: refreshing === true,
+            onClick: function () { void refreshTree(); },
+          },
+          h(Icon, { name: "refresh", size: 13 }),
+        ),
+      ),
+    );
+
     return h(
       React.Fragment,
       null,
@@ -8897,6 +8908,7 @@
             ref: treePaneRef,
             "data-hidden": treeShown === true ? undefined : "true",
           },
+          treeHead,
           treeBody,
         ),
         props.content || null,

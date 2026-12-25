@@ -675,6 +675,45 @@ async function run() {
       }
     });
 
+    await check("tree header: create/collapse/refresh actions + collapse all folders", async () => {
+      const head = await evaluate(`({
+        title: (document.querySelector(".wsr-treeHead .wsr-paneTitle") || {}).textContent || "",
+        buttons: Array.from(document.querySelectorAll(".wsr-treeHeadActions button")).map(function(b){ return b.getAttribute("aria-label"); }),
+        filebarCreate: document.querySelector('.wsr-filebar button[aria-label="新建文件"]') !== null,
+        filebarFolder: document.querySelector('.wsr-filebar button[aria-label="新建目录"]') !== null,
+        filebarRefresh: document.querySelector('.wsr-filebar button[aria-label="刷新文件树"]') !== null
+      })`);
+      if (head.title !== "文件树") throw new Error(`tree header title mismatch: ${head.title}`);
+      for (const label of ["新建文件", "新建目录", "全部折叠目录", "刷新文件树"]) {
+        if (!head.buttons.includes(label)) throw new Error(`tree header missing ${label}: ${JSON.stringify(head.buttons)}`);
+      }
+      if (head.filebarCreate === true || head.filebarFolder === true || head.filebarRefresh === true) {
+        throw new Error(`filebar still hosts tree actions: ${JSON.stringify(head)}`);
+      }
+      await clickText(".treeRow", "alpha");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".treeRow")).some(function(b){ return b.textContent.includes("beta"); })`,
+        "alpha expand",
+      );
+      await clickText(".treeRow", "beta");
+      await waitFor(
+        `Array.from(document.querySelectorAll(".treeRow")).some(function(b){ return b.textContent.includes("gamma"); })`,
+        "beta expand",
+      );
+      await click('button[aria-label="全部折叠目录"]');
+      await waitFor(
+        `Array.from(document.querySelectorAll(".treeRow")).every(function(b){ return b.getAttribute("aria-expanded") !== "true"; })`
+        + ` && !Array.from(document.querySelectorAll(".treeRow")).some(function(b){ return b.textContent.includes("beta"); })`
+        + ` && !Array.from(document.querySelectorAll(".treeRow")).some(function(b){ return b.textContent.includes("gamma"); })`,
+        "collapse all folds nested dirs",
+      );
+      await waitFor(
+        `JSON.stringify(((JSON.parse(localStorage.getItem("dsh.workspace-region.v1.ui") || "{}").tabs || {}).tree || {}).expanded || []) === "[]"`,
+        "collapse all persisted",
+        4000,
+      );
+    });
+
     await check("editor: auto-save hides save, writes disk, cancel returns to refreshed preview", async () => {
       await clickText(".treeRow", "hello.txt");
       await waitFor(`document.getElementById("preview")?.textContent.includes("alpha needle") === true`, "hello preview");
@@ -2226,7 +2265,7 @@ async function run() {
       await clickText(".wsr-menuRow", "清除");
       await waitFor(`document.querySelectorAll('.treeRow[data-selected="true"]').length === 0`, "tree selection cleared");
 
-      // New folder via toolbar, new file via tree menu, rename, delete.
+      // New folder via tree header, new file via tree menu, rename, delete.
       await click('button[aria-label="新建目录"]');
       await waitFor(`document.querySelector(".wsr-dialog input") !== null`, "new folder prompt");
       await setValue(".wsr-dialog input", "menu-test");
@@ -2544,8 +2583,11 @@ async function run() {
       await waitFor(`document.querySelector(".wsr-menu") !== null`, "narrow more menu");
       await screenshot("standalone-ui-smoke-narrow-more.png");
       const moreText = await evaluate(`document.querySelector(".wsr-menu").textContent`);
-      for (const label of ["新建文件", "新建目录", "刷新文件树", "收起文件工具栏", "区分大小写", "使用正则表达式"]) {
+      for (const label of ["收起文件工具栏", "区分大小写", "使用正则表达式"]) {
         if (!moreText.includes(label)) throw new Error(`more menu missing: ${label} :: ${moreText}`);
+      }
+      for (const moved of ["新建文件", "新建目录", "刷新文件树"]) {
+        if (moreText.includes(moved)) throw new Error(`more menu should not host tree actions: ${moved} :: ${moreText}`);
       }
       await clickText(".wsr-menuRow", "区分大小写");
       const prefsAfterCase = await evaluate(`JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}")`);
@@ -3686,14 +3728,23 @@ async function run() {
         await click(".wsr-filebarHandle");
         await waitFor(`document.querySelector(".wsr-filebar") !== null`, "filebar restored for status test");
       }
-      await click(".wsr-filebarMore");
-      await waitFor(`document.querySelector(".wsr-menu") !== null`, "filebar more menu at 300");
-      await clickText(".wsr-menuRow", "刷新文件树");
+      // At 300 the refresh action lives in the tree header; make sure the
+      // narrow tree view is shown, refresh from there, then restore the view.
+      const wasTreeView = await evaluate(`document.querySelector('.wsr-main[data-narrow-view="tree"]') !== null`);
+      if (wasTreeView !== true) {
+        await click(".wsr-filebarTreeToggle");
+        await waitFor(`document.querySelector('.wsr-main[data-narrow-view="tree"]') !== null`, "narrow tree view for header refresh");
+      }
+      await click('button[aria-label="刷新文件树"]');
       await waitFor(
         `document.querySelector(".wsr-statusBar") !== null && document.querySelector(".wsr-statusBar").textContent.includes("已刷新") === true`,
         "transient refresh status bar",
         6000,
       );
+      if (wasTreeView !== true) {
+        await click(".wsr-filebarTreeToggle");
+        await waitFor(`document.querySelector('.wsr-main[data-narrow-view="tree"]') === null`, "narrow content view restored");
+      }
       const transientState = await readTopbar();
       if (transientState.statusBar === null || transientState.statusBar.tone !== null || transientState.statusBar.box.width > 301) {
         throw new Error(`transient status bar mismatch: ${JSON.stringify(transientState.statusBar)}`);

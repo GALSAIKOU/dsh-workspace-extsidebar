@@ -3028,3 +3028,20 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
     - 临时环境踩坑：isolated profile 必须带 `compatibility.json` 精确豁免（否则 rc.5 组合跳过 `dsh-recent-sessions`）；会话目录名编码须把 `/\\:` 连续段折成单个 `-`；fixture 的 cache 非空/标题只在打开对应会话前有效，探针一次启动后不重载已打开的 fixture 会话（重载会把缓存重算为 blank）；隔离进程清理前先关闭并确认进程树，`fs.rmSync` 遇文件占用/junction 需重试。
   - 真实 `~/.dsh/profiles/desktop` 已安装 dsh-recent-sessions 1.0.2；主实例（重启前 PID 46932，原参数 `"E:\work\dsh\DeepSeek Harness.exe"` 无参，窗口 1942×1243）已按原参数重启，新主 PID 21908、无 `--remote-debugging-port`；`tmp/evidence/recent-sessions/real-desktop-after-pin.png`（1942×1243）确认「最近会话」列表与第四栏（desktoppet 文件树/README）正常加载新 shell。全量 `tests/run-all.ps1` 最终 9 步全过（首次 standalone-ui 单步失败，单跑 41/41 与二次 run-all 均通过，判断为并行测试/环境瞬态）。
 - 文档：`CHANGELOG.md` Unreleased、`DESIGN-l2-standalone.md`、`DETAIL.md`、`DESIGN.md`、`MEMORY.md`、`NOTES.md`、本笔记。并发提示：`standalone/style.css` 与 `CHANGELOG.md` 的浮层磨砂条目另有并行任务改动，本次未动 `style.css`，仅在共享文档追加本修复段落。
+
+## 2026-12-25 文件树小顶栏：树级操作归位 + 全部折叠目录
+
+- 需求：支持「工作树全折叠/收起」；用户否决了文件工具栏落点（太拥挤），选定方案 A——树面板新增小顶栏，标题「文件树」+ 新建文件 / 新建目录 / 全部折叠 / 刷新四个图标按钮，文件工具栏同步减负（搜索框 + 树开关 + 收起工具栏 + ⋯）。
+- 实现（全部在独立 UI）：
+  - `standalone/app.js`：`TreePane` 新增 `treeHead`（`showSearch===true` 时不渲染，挂 `aside.wsr-treePane` 内、`#tree` 滚动区之上，随面板 `data-hidden` 一起隐藏）；新建落点沿用 `promptCreate(kind, targetDir)`；「全部折叠目录」= `State.setExpanded(prev, [])`（树从 `visit("",0)` 渲染根子项、无根行，清空即全收起；随 `tabs.tree` 持久化；已开页签与 `targetDir` 不动，reveal 按需重展祖先）；`Icon` 新增 `chevronsLeft`（双左 chevron，复用既有 1.4 描边风格）；`moreItems()`/`onMoreSelect()` 删去 `more:new-file/new-folder/refresh` 三项与分支，保留 收起文件工具栏 / Aa / .﹡；文件工具栏删除 新建文件 / 新建目录 / 刷新 三个按钮，`wsr-filebarSecondary` 只剩收起工具栏按钮（窄栏容器查询行为不变）。
+  - `standalone/style.css`：`.wsr-treeHead`（30px、space-between、下边框、`--muted`）+ `.wsr-treeHeadActions` + 顶栏内 `.wsr-iconBtn` 22×22；标题复用既有 `.wsr-paneTitle`。
+  - `standalone/i18n.js`：新增 `tree.collapseAll`（zh「全部折叠目录」/ en "Collapse all folders"），命名带「目录」以区别于 `treeCollapsed`（收起文件树）与 `fileBarCollapsed`（收起文件工具栏）。
+- 测试：`tests/standalone-ui-smoke.mjs` 新增「tree header: create/collapse/refresh actions + collapse all folders」（顶栏四按钮 + 工具栏无树级按钮断言；展开 alpha/beta/gamma → 全部折叠 → `aria-expanded` 全 false 且 beta/gamma 行消失；轮询断言 guest 持久化 `tabs.tree.expanded === []`）；⋯ 菜单断言改为三项（收起文件工具栏/区分大小写/使用正则表达式）并加「不得再含新建文件/新建目录/刷新文件树」反向断言；300px 刷新路径从 ⋯ 菜单改为「切树视图 → 点顶栏刷新 → 状态条已刷新 → 还原内容视图」；2229 注释同步。42/42 PASS。
+- 门禁：`node --check`（app/i18n/smoke）、`check-static.ps1` 97 项、`run-all.ps1` 9 步全过（静态 / PII 0 命中 / host / daemon / standalone-ui 42 / phase3 / shell-ui / phase4 / 组合 6）。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`，headless Edge/CDP OOPIF guest，探针 `AItmp/2026-12-25-tree-header/probe-tree-header.mjs`，fixtures-basic 工作区）5/5 PASS：
+  - 顶栏渲染四动作（guest 端断言 title=文件树、buttons=[新建文件,新建目录,全部折叠目录,刷新文件树]）且文件工具栏只剩 收起文件树/收起文件工具栏/更多文件操作；展开 src（`aria-expanded=true` ×1）→ 点全部折叠 → 行收起、app.ts 行消失、guest localStorage `tabs.tree.expanded=[]`（工作区键 `dsh.workspace-region.v1.<uuid>`）。
+  - ⋯ 菜单只含 收起文件工具栏/区分大小写/使用正则表达式；点「收起文件工具栏」→ handle 出现 → 展开还原。顶栏「新建文件」弹创建对话框、取消关闭；顶栏「刷新」后树行仍在。搜索视图顶栏隐藏、清除后恢复。`diag.errors=[]`、CDP 运行时异常 0。
+  - 截图 `tmp/evidence/tree-header/01-tree-header.png`（顶栏+减负后工具栏）、`02-expanded-src.png`、`03-collapse-all.png`（src 收起）、`04-more-menu.png`、`05-create-prompt.png`、`06-search-no-header.png`，结果 `run.json`。
+  - 探针踩坑：Node 侧对 CDP `returnByValue` 返回的数组 `Array.includes("更多")` 反常返回 false（同数组 `[2]==="更多文件操作"` 为 true、`indexOf("更")===0`、UTF-16 hex 与字面量逐字节一致；guest 端等价 `indexOf` 手写断言全真）。原因未查明、只影响探针进程；结论以 guest 端断言为准。OOPIF 发现仍走 `Target.setAutoAttach` + `/json/list` 兜底（沿用 dialog-frost 经验）。
+- 范围说明：主 DSH 与真实 `~/.dsh` 未触碰；test-home fixture 未改动（探针只展开/收起 src）；隔离实例 / Edge / edge-profile 已清理，探针与日志留 `AItmp/2026-12-25-tree-header/`。未提交未发版。
+- 文档：`CHANGELOG.md` Unreleased、`USAGE.md`（文件树小顶栏段 + 工具栏折叠与窄栏段重写）、`DESIGN-files-interaction.md`（v22 修订 + §4.4 现行实现 + §6.1 刷新/全部折叠行 + §6.3 新建入口）、`MEMORY.md`（冒烟计数 42）、`NOTES.md`、本笔记。
