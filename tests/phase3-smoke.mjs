@@ -201,8 +201,18 @@ try {
       "contextMenus",
       "wsr:open-file",
       "menu.openInWorkspace",
+      "DESKTOP_WEBVIEW_STORAGE_KEY",
+      "bridge.acquire(DESKTOP_WEBVIEW_STORAGE_KEY)",
     ]) {
       if (!shell.includes(needed)) throw new Error(`shell client missing ${needed}`);
+    }
+    // Workspace switches only deliver wsr:context to the Desktop webview; the
+    // shell-lifetime lease must not be re-acquired per workspace.
+    if (shell.includes("bridge.acquire(workspaceId)")) {
+      throw new Error("webview lease must use the stable shell storage key, not the active workspaceId");
+    }
+    if (shell.includes("frameReload, region.workspaceId]")) {
+      throw new Error("webview lifecycle must not depend on region.workspaceId");
     }
     for (const forbidden of [
       "@deepseek-ai/dsh-client-ui-primitives",

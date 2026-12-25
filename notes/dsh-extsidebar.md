@@ -2973,3 +2973,22 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - 全程 `diag.errors=[]`、页面与 OOPIF 运行时/console 错误 0。截图：`01-tree-menu-transparent.png`、`02-tab-menu-transparent.png`、`03-tree-menu-semi.png`、`04-tree-menu-opaque.png`，结果 `run.json`。
   - 记录：headless CDP 对 OOPIF 的右键 `Input.dispatchMouseEvent` 未触发 `contextmenu`，树菜单改由页面内合成 `contextmenu` 事件打开（同一 React 处理器与渲染）；页签菜单按钮为真实 CDP 左键点击。主 DSH 与 `~/.dsh` 未触碰。
 - 文档：`CHANGELOG.md`、`USAGE.md`（背景与壁纸段新增一句）、`DESIGN-l2-standalone.md`（增量节）、`NOTES.md` 与本笔记。未提交未发版。
+
+## 2026-12-25 最近会话列表跨工作区切换不刷新第四栏 + 安装 dsh-recent-sessions 1.0.2
+
+- 需求：给本机 DSH 安装 `dsh-recent-sessions` 1.0.2（GitHub release tarball），并检查其「最近会话」列表切换会话时不刷新第四栏（Desktop `<webview>` 容器）。
+- 安装（用户明确要求，真实 `~/.dsh/profiles/desktop`；安装前备份 `package.json/pnpm-lock.yaml/pnpm-workspace.yaml` 到 `AItmp/2026-12-25-dsh-recent-sessions/backup-profile/`）：
+  - 完全退出 DSH Desktop 后执行 `dsh plugin --profile desktop add https://github.com/ustcwzyu/dsh-recent-sessions/releases/download/v1.0.2/dsh-recent-sessions-1.0.2.tgz`；首次遇 `ERR_PNPM_UNEXPECTED_STORE`（现有 profile 链接自 `C:\.pnpm-store\v11`，CLI 内置 pnpm 11 默认 AppData），加 `--store-dir C:\.pnpm-store\v11` 通过依赖解析。
+  - 插件声明 `engines.dsh: "0.3.0-rc.4"`，rc.5 被兼容性门禁拒绝并回滚 `package.json/lock`；按提示执行 `dsh plugin --profile desktop allow-version dsh-recent-sessions@1.0.2 --dsh-version 0.3.0-rc.5 --accept-risk` 写入 `compatibility.json` 精确豁免后重跑 add 成功；profile `dependencies` 与 `dsh.profile.bundles` 已含 `dsh-recent-sessions`，`node_modules/dsh-recent-sessions` 与 `@deepseek-ai/schemastery` 就位。
+- 根因：最近会话插件把原生工作区行包进 `.drs-list`，行点击走 DSH 原生 `open` → `uiWorkspace.openSession` → `replaceMain`；插件列表跨工作区显示会话，切到另一工作区会话会改变 `region.workspaceId`。`shell-client.js` 的 Desktop webview `useEffect` 依赖 `region.workspaceId` 且 `bridge.acquire(workspaceId)` 按当前工作区取租约，导致整块 `<webview>` cleanup（release lease + remove element）后重建、重新 acquire、`about:blank#lease` 冷启动加载 guest；Web 容器 iframe 未绑定 workspaceId（仅 frameKey/frameReload），只经 `wsr:context` 由 guest 切工作区，因此不重载。
+- 修复（`packages/dsh-workspace-extsidebar/shell-client.js`）：
+  - 新增常量 `DESKTOP_WEBVIEW_STORAGE_KEY = "dsh-workspace-extsidebar:workspacebar"`；webview effect 仅按薄壳生命周期获取一次 `bridge.acquire(DESKTOP_WEBVIEW_STORAGE_KEY)`（稳定分区，不随当前工作区变化），cleanup/fallback/unmount 时照旧 release。
+  - webview effect 依赖删去 `region.workspaceId`（保留 `[snapshot.phase, snapshot.container, snapshot.frameKey, frameReload]`）；挂载检查仍要求当前有工作区，工作区切换由 `sendContext()`（依赖含 `region.workspaceId/title/path`）发 `wsr:context` 给同一 webview，guest `Workbench` 按新 `workspace.id` 切工作区（与 Web iframe 同路径，页签按工作区持久化）。
+  - `tests/phase3-smoke.mjs` 增加静态回归守卫：shell 必须含 `DESKTOP_WEBVIEW_STORAGE_KEY` / `bridge.acquire(DESKTOP_WEBVIEW_STORAGE_KEY)`，禁止 `bridge.acquire(workspaceId)` 与 webview 依赖 `frameReload, region.workspaceId]`。
+- 验证：
+  - 自动门禁：`node --check packages/dsh-workspace-extsidebar/shell-client.js`；`node tests/phase3-smoke.mjs` 15/15 PASS。
+  - 隔离 DSH Web（AItmp 临时 home + verify profile，iframe 容器 + headless Edge/CDP，`probe-switch.mjs`）：最近会话 4 行（alpha/beta 各 2）；同工作区与跨工作区点击后同一 iframe target/mark/load 计数 0、guest token 不变、`#workspace` 切到目标工作区并加载目标树；`diag.errors=[]`、零运行时异常。
+  - 隔离 DSH Desktop（AItmp 临时 home + 独立 `--user-data-dir` + CDP，真实 `<webview>` 容器，`probe-desktop.mjs`）：初始 lease `7a13e5a5…` / partition `dsh-sidebar-browser-dffb104f…` / guest target `46D7E7F4…`；点击同工作区行与跨工作区行（alpha-two）后 webview DOM 标记、lease、partition、guest token、target id **均保持不变**，`dom-ready`/`did-navigate` 计数 0，guest `#workspace` 从 ws-beta 切到 ws-alpha 且树显示 `alpha.txt`，`diag.errors=[]`、页面/guest 零异常；截图 `tmp/evidence/recent-sessions/desktop-main.png`（CDP 主页面截图；`<webview>` 为原生 guest 表面不进入页面截图）与 `desktop-switch.json` 结构化结果。
+  - 修复前对照（同隔离 Desktop 临时 home）：同/跨工作区点击后 lease 从 `d4db7977…` 变为 `0213aad9…` / `c17d01a3…`、webview DOM 标记丢失、旧 guest target 超时，确认根因与修复有效。
+  - 真实 `~/.dsh/profiles/desktop` 重启后主实例 PID 46932（原参数 `"E:\work\dsh\DeepSeek Harness.exe"`，无调试端口），`capture-window` 截图 `tmp/evidence/recent-sessions/real-desktop.png` 可见侧栏顶部「最近会话」列表与第四栏正常工作，未改动其它插件。
+- 文档：`CHANGELOG.md` Unreleased、`DESIGN-l2-standalone.md`、`DETAIL.md`、`MEMORY.md`、`NOTES.md`、本笔记。真实 `~/.dsh` 安装已完成，主 DSH 已按原参数（无调试端口）重启；隔离实例/临时 home/Edge profile 已清理。未提交未发版。

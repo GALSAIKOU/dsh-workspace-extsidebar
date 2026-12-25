@@ -5,6 +5,12 @@
 
 ## [Unreleased] — 0.9.0
 
+### 最近会话跨工作区切换不刷新第四栏（修复，2026-12-25）
+
+- **问题**：在 `dsh-recent-sessions`（最近会话列表）中切换到另一个工作区的会话时，DSH Desktop 第四栏的 `<webview>` 会被销毁并重新申请租约、冷启动重载；根因是薄壳 webview effect 依赖 `region.workspaceId` 且 `bridge.acquire(workspaceId)` 按当前工作区取租约。
+- **修复**：`shell-client.js` 将 Desktop webview 租约改为薄壳生命周期固定存储键 `dsh-workspace-extsidebar:workspacebar`，仅挂载/重载/回退时获取与释放；`region.workspaceId` 不再进入 webview effect 依赖，工作区切换只经 `wsr:context` 通知 guest 切换工作区（与 Web 跨源 iframe 行为一致，Tab/前端状态按工作区持久化）。同工作区/跨工作区切换均复用同一 `<webview>`、lease、partition 与 bridge id，不重载 guest。
+- **验证**：`phase3-smoke` 15/15（新增静态回归守卫：禁止 `bridge.acquire(workspaceId)` 与 webview 依赖 `region.workspaceId`）；`run-all.ps1` 全绿；隔离 DSH Web（iframe）与隔离 DSH Desktop（webview，临时 home/user-data + CDP）实测：最近会话列表中同工作区、跨工作区切换均保持同一 iframe/webview 元素、租约与 guest token（dom-ready/did-navigate 计数 0），guest 上下文切到目标工作区且 `diag.errors=[]`，证据 `tmp/evidence/recent-sessions/`。
+
 ### 透明模式下右键菜单改为独立磨砂表面（修复，2026-12-24）
 
 - **问题**：第四栏透明度选「透明」时，文件树右键、文件页签右键与「更多」等下拉菜单变成全透明，菜单项与下方树/编辑器文字重叠，难以辨认。根因是 `standalone/style.css` 的 `.wsr-menu` 直接使用 `background: var(--panel)`，而 `[data-wsr-opacity="transparent"]` 把 `--panel` 设为 `transparent`（半透明模式也会把菜单底色压到 62%）。

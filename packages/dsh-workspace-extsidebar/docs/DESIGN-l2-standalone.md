@@ -312,12 +312,14 @@
   容器 URL（远程为同源代理根，本地为 daemon 根）+ `#access_token` fragment；顶层 standalone 读取
   fragment 后立即 `history.replaceState` 清除并改用 Bearer/sessionStorage（独立代理页实测通过）。
 - [x] Desktop webview 可选增强：`shell-client.js` 检测到 `window.dshDesktop.browser.acquire/release` 且为
-  direct/本地页面时，按工作区 `acquire` lease，在容器内创建 `<webview name partition src=about:blank#lease>`，
+  direct/本地页面时，按薄壳生命周期固定存储键（`dsh-workspace-extsidebar:workspacebar`）`acquire` 一次
+  lease（不绑定当前工作区），在容器内创建 `<webview name partition src=about:blank#lease>`，
   `dom-ready`（一次性）后 `loadURL(daemon/?wsr_embed=desktop)`；guest 以 `wsr_embed=desktop` 进入嵌入式
   模式，等待 `dsh-app://app` 来源的 `wsr:init`（token 不经 URL），宿主→guest 用
   `webview.contentWindow.postMessage`，guest→宿主用 `console-message` 前缀 `__WSR_WEBVIEW__:` + 每租约
   随机 bridge id（拒绝伪造消息与 HTML 预览等子内容冒泡，限制 4MB；`%` 转 `\u0025` 防止 console 格式化）；
-  退出/切换工作区/重载释放 lease，`webviewFallback` 自动回退 iframe（acquire 失败、加载失败、异常导航、
+  工作区切换（含最近会话列表跨工作区切换）只发 `wsr:context`，复用同一 `<webview>`/lease（不重建、不冷启动）；
+  退出/隐藏/重载/回退时释放 lease，`webviewFallback` 自动回退 iframe（acquire 失败、加载失败、异常导航、
   guest 崩溃/销毁、启动超时）；shell 的 `shown=true` 合并写入修复启动竞态。
 - [x] 验证与证据：
   - 自动门禁：`tests/phase3-smoke.mjs` 12 项（含代理策略/认证/NDJSON/308/405）、`tests/phase4-smoke.mjs`

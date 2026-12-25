@@ -47,6 +47,10 @@ window.__ModuleLoader__.load({
     const SHELL_VERSION = "0.9.0";
     const LOOPBACK_V4 = [127, 0, 0, 1].join(".");
     const WEBVIEW_MSG_PREFIX = "__WSR_WEBVIEW__:";
+    // One shell-lifetime Desktop webview partition: workspace switches are
+    // delivered as wsr:context (guest state is keyed by workspaceId), so the
+    // lease must not be scoped to the initially active workspace.
+    const DESKTOP_WEBVIEW_STORAGE_KEY = "dsh-workspace-extsidebar:workspacebar";
 
     const zh = {
       "footer.label": "工作区侧边栏",
@@ -1947,8 +1951,10 @@ window.__ModuleLoader__.load({
         const info = snapshot.info;
         const host = containerHostRef.current;
         const bridge = desktopBrowserBridge();
-        const workspaceId = regionRef.current.workspaceId;
-        if (!info || !host || !bridge || typeof workspaceId !== "string" || workspaceId === "") {
+        // Do not recreate the webview on region.workspaceId changes: the
+        // guest switches workspaces from wsr:context, and a late workspace
+        // switch from the recent-sessions list must not reload the column.
+        if (!info || !host || !bridge || typeof regionRef.current.workspaceId !== "string" || regionRef.current.workspaceId === "") {
           fallbackWebview("webview-unavailable");
           return undefined;
         }
@@ -2009,7 +2015,7 @@ window.__ModuleLoader__.load({
         loadedRef.current = false;
         void (async () => {
           try {
-            const reservation = await bridge.acquire(workspaceId);
+            const reservation = await bridge.acquire(DESKTOP_WEBVIEW_STORAGE_KEY);
             if (disposed) {
               try {
                 Promise.resolve(bridge.release(reservation.lease)).catch(() => {});
@@ -2117,7 +2123,7 @@ window.__ModuleLoader__.load({
           }
         })();
         return cleanup;
-      }, [snapshot.phase, snapshot.container, snapshot.frameKey, frameReload, region.workspaceId]);
+      }, [snapshot.phase, snapshot.container, snapshot.frameKey, frameReload]);
 
       useEffect(() => {
         if (snapshot.phase !== "ready") return undefined;

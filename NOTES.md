@@ -128,6 +128,7 @@
 - [x] 2026-12-11 查找内核去重：抽 `useTextFinder` 供编辑器与代码预览共用（匹配 / 计数 / 导航 / 快捷键订阅，reveal 由调用方注入），Markdown 保留 DOM 查找器；工具栏切换与关闭语义保持不变。真机复验预览/编辑选中与滚动、Markdown 两条路径，证据 `tmp/evidence/find-refactor-*`
 - [ ] 真机 UI 剩余项补签（已验 U1/U2/U3/F1/F4/G1/T1/T2、内容搜索、路径开页签、文件内查找、自动保存、快捷键；证据 tmp/evidence/）：U4/U5、F2/F3/F5–F13、G2–G4、T3–T5、R1–R5
 - [x] 确认 GitHub 远程与推送：`origin` 已配置（公开仓库），main 与 v0.7.7–v0.8.1 已推送
+- [x] 2026-12-25 安装 `dsh-recent-sessions` 1.0.2（真实 desktop profile，精确版本豁免 rc.5）并修复最近会话跨工作区切换刷新第四栏：`shell-client.js` Desktop webview 改为薄壳生命周期固定存储键 `dsh-workspace-extsidebar:workspacebar` 单次 lease，webview effect 去掉 `region.workspaceId` 依赖，工作区切换仅发 `wsr:context`；`phase3-smoke` 15/15 + 隔离 Web/Desktop 双容器 CDP 实测同/跨工作区均保持同一 iframe/webview/lease/target/guest token，证据 `tmp/evidence/recent-sessions/`（见 `notes/dsh-extsidebar.md`）。
 - [ ] 按 `docs/RELEASE.md` 发 0.9.0：CHANGELOG 定版 → tag `v0.9.0` → 干净 worktree 构建离线包 → GitHub Release 附 zip（不发布 npm）
 - [ ] 视需要为 ZCode 会话设置定时任务：DSH 升级后提醒重跑验收
 

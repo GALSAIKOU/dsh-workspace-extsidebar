@@ -60,10 +60,13 @@
   （远程为代理根，本地为 daemon 根）+ `#access_token`；独立页启动后立即清理 fragment 并保留
   sessionStorage，不发送到服务器。
 - **Desktop webview 可选增强**：仅当 `window.dshDesktop.browser.acquire/release` 存在且为本地
-  Desktop 页面时启用；租约 `{lease, partition}` 绑定工作区，`<webview>` 以 `about:blank#<lease>`
-  引导，dom-ready 后 `loadURL(daemon/?wsr_embed=desktop)`；guest 用带 per-lease bridge id 的
-  `console-message` 回传、宿主用 `webview.contentWindow.postMessage` 下发；错误/崩溃/超时自动回退
-  跨源 iframe 并记录 `diag.webviewFallback`。默认仍保持跨源 iframe。
+  Desktop 页面时启用；薄壳生命周期只按固定存储键 `dsh-workspace-extsidebar:workspacebar` `acquire`
+  一次 `{lease, partition}`（不绑定当前工作区），`<webview>` 以 `about:blank#<lease>` 引导，
+  dom-ready 后 `loadURL(daemon/?wsr_embed=desktop)`；切换工作区（含最近会话列表跨工作区切换）只经
+  `wsr:context` 通知 guest 切工作区，同一 `<webview>`/lease 复用，不重建、不冷启动；
+  退出/隐藏/重载/回退时释放 lease；guest 用带 per-lease bridge id 的 `console-message` 回传、
+  宿主用 `webview.contentWindow.postMessage` 下发；错误/崩溃/超时自动回退跨源 iframe 并记录
+  `diag.webviewFallback`。默认仍保持跨源 iframe。
 
 ## 依赖与持久化
 
