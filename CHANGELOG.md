@@ -5,6 +5,35 @@
 
 ## [Unreleased] — 0.9.0
 
+### Markdown 预览列表层级（功能，2026-12-25）
+
+- **新增**：markdown 预览的列表支持「写法即层级」缩进渲染，最多 5 层（超出封顶第 5 层）：
+  多写一个 `- `（如 `- - 子项`）进一层、项目符号保持实心；前导空格 / Tab 缩进（如 ` - 子项`）同样进一层、
+  项目符号渲染为空心圆点；`- - - ` 等更长写法继续逐层递进。无父项的缩进行照常缩进显示。
+- **细节**：只有 `- ` 链参与层级（第二个 `-` 后无空格的负数内容如 `- -5` 仍为普通项）；有序列表与 `*` / `+`
+  项维持第一层平铺；每个 `<li>` 携带自身物理行号 `data-src-line`，行跳转定位更精确。
+- **验证**：`node --check`、`check-static` 97 项、`standalone-ui-smoke` 43/43（新增列表层级回归：`- - ` 实心、
+  ` - ` 空心、Tab 缩进空心、7 个 `-` 封顶第 5 层）；隔离 DSH Web 真机（`test-home` verify profile + headless
+  Edge/CDP，真实第四栏 OOPIF）17/17 PASS：各级缩进量、实心 disc / 空心 circle、封顶、孤儿缩进、有序与负数
+  不受影响、diag 无错误、零运行时异常，证据 `tmp/evidence/md-list-depth/`。
+
+### 编辑态支持 Tab 缩进（功能，2026-12-25）
+
+- **问题**：第四栏编辑态按 `Tab` 走浏览器默认焦点遍历——焦点跳出编辑框，在第四栏内顺序导航直至穿出
+  iframe 落到宿主页面的下一个区域，编辑器里无法输入缩进。
+- **实现**：编辑器文本框 `onKeyDown` 拦截 `Tab` / `Shift+Tab` 并 `preventDefault`：光标态 `Tab` 在光标处
+  插入一个制表符；跨行选区 `Tab` 对选区内所有行整块缩进；`Shift+Tab` 反缩进（移除一个制表符或最多
+  4 个前导空格），光标态只作用当前行、选区态整块作用并保持整块选中。插入经 `document.execCommand("insertText")`
+  走原生 input 路径（与手动输入同一 onChange 链路，自动保存、查找高亮、行号槽行为不变），保留 `Ctrl+Z`
+  原生逐步撤销；`execCommand` 不可用时回退直接改草稿并手工恢复选区。仅在编辑器文本框内生效，查找框 /
+  搜索框等单行输入框的 `Tab` 焦点遍历不变。
+- **验证**：`node --check`、`standalone-ui-smoke` 43/43（新增回归：光标 Tab 插入 + Shift+Tab 还原、跨行
+  选区整块缩进/反缩进、空格缩进行 Shift+Tab、无缩进行 Shift+Tab no-op、焦点保持编辑框、全部 Tab keydown
+  被 preventDefault）；`run-all.ps1` 9 步全过；隔离 DSH Web 真机（`test-home` verify profile + headless
+  Edge/CDP，真实第四栏 OOPIF，真实鼠标点击取焦 + `Input.dispatchKeyEvent` 真实按键）8/8 PASS：光标
+  `Tab` 插入 `\t` 且焦点留在编辑框、`Shift+Tab` 还原、两行选区整块缩进后整块还原、宿主主页面焦点未逃逸、
+  diag 无错误、零运行时异常，证据 `tmp/evidence/editor-tab/`。
+
 ### 文件树小顶栏：树级操作归位 + 全部折叠目录（功能，2026-12-25）
 
 - **新增**：文件树面板顶部新增小顶栏（`.wsr-treeHead`，标题「文件树」+ 图标按钮组）：**新建文件 / 新建目录 / 全部折叠 / 刷新**。只在目录树视图显示，搜索结果视图与树面板收起时随面板隐藏；新建落点仍为当前目标目录。

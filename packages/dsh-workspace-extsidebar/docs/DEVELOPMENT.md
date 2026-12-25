@@ -688,6 +688,15 @@ AbortController，卸载时取消。
   行号槽必须声明 `overflow:hidden`（成为可滚动容器），否则 `gutter.scrollTop =
   area.scrollTop` 会被静默忽略，大文件编辑态行号停在第一屏；render-smoke 的
   `gutter-scroll` 守卫该规则。
+- **编辑态 Tab 缩进（2026-12-25）**：编辑器文本框 `onKeyDown` 拦截 `Tab`/`Shift+Tab` 并
+  `preventDefault`（否则浏览器默认焦点遍历会把焦点跳出编辑框、穿出 iframe 落到宿主下一区域）。
+  光标态 `Tab` 插入一个制表符；跨行选区对选区内所有行整块缩进；`Shift+Tab` 反缩进（移除一个
+  制表符或最多 `EDITOR_OUTDENT_WIDTH`=4 个前导空格），光标态只作用当前行、选区态整块作用并保持
+  整块选中。插入走 `document.execCommand("insertText")`（触发原生 input → 既有 `changeDraft` 链路，
+  自动保存/查找高亮/行号槽不受影响，`Ctrl+Z` 保留原生撤销）；`execCommand` 返回 false 时回退
+  `setDraftValue` 直接改草稿并手工 `setSelectionRange` 恢复选区。块边界取「选中首字符所在行起，
+  至最后选中字符所在行止」（`blockProbe` 把恰好落在换行符上的选区端点归前一行）；无缩进可移除时
+  no-op 不改值。仅编辑器文本框生效，查找框/搜索框等单行输入的 Tab 焦点遍历不变。
 - **行号按物理行显示（2026-12-21）**：
   - 预览不再用「左列一串行号 + 右列整段文本」两列独立排版（软换行会让两列错位）：
     每个物理行渲染为 `.wsr-codeRow`（grid：`.wsr-codeNo` 固定宽度行号列 + `.wsr-codeText`
@@ -745,6 +754,23 @@ AbortController，卸载时取消。
 - **自动展开与待打开队列**：点击运行时 `requestOpenInWorkbench` 先入 15 秒 TTL 的 `pendingOpenRequest`，第四栏若 `shown !== true` 则调用 `toggleRegion(ctx, true)`（写全局 `dsh.workspace-region.v1.global` `{shown:true}` + `layout.openWorkspacebar(true)`），再尝试立即 flush；若 iframe/webview 尚未就绪（`phase !== "ready"`、无 `uiReady`、无 `contentWindow`），等 `wsr:ui-ready`、`wsr:init` 或 iframe `onLoad` 后 flush。flush 发送 `wsr:open-file` `{path, relativePath?, line?}`，发出即消费队列；工作区切换（`rebind`）与队列过期会清理，避免跨工作区误开。若第四栏已展开但窄窗让位（`shown && !canShow`），`WorkspaceShell` effect 调用 `cancelPendingOpen` 并经 `contextMenus.notify` 提示 `menu.openInWorkspaceConceded`。
 - **UI 处理**：`standalone/app.js` 的 `handleShellMessage` 校验并转发 `wsr:open-file` payload（`relativePath` 长度 ≤4096、`line` 仅正数）；`openShellFile` 先经 `safeWorkspaceRelativePath` 校验相对路径（拒绝绝对路径、盘符、`..`、控制字符），有 `relativePath` 时打开普通工作区页签并传 `line`，否则用绝对 `path` 调 `openPathAsTab`（内部 `POST /workspace-region/res/open` 铸造 token 外部页签，带 `line`）；`state.js` 的 `openFileInstance` / `openExternalInstance` 接受 `cursorLine`，预览/编辑器定位到该行。`safeWorkspaceRelativePath` 与薄壳 `joinWorkspaceRelativePath` 双重把关。
 - **验证**：`tests/phase3-smoke.mjs` 新增 VM 用例（菜单注册/目标解析/自动展开/队列/外部路径/根目录拒绝）、`tests/phase4-smoke.mjs` 新增 `cursorLine` 断言、`tests/shell-ui-smoke.mjs` 新增相对路径 + 行号滚动用例；隔离 DSH Web 真机两轮 18/18 PASS（首轮 `result.json` 10/10 菜单/自动展开/工作区普通页签；第二轮 `result-ext.json` 8/8 合成助手消息 Markdown 链接打开工作区外绝对路径外部页签并按 `#L35` 滚动到第 35 行）。
+
+### 3.10 Markdown 列表「写法即层级」渲染（2026-12-25）
+
+- **决策**：markdown 预览的无序列表支持写法分层，最多 5 层（超出封顶第 5 层）。`chunks/markdown.js`
+  的 `parseListItem` 解析行首：前导空白每字符（空格 / Tab）算一层，`- ` 标记串里每多写一个 `- ` 算一层；
+  **空格 / Tab 缩进出来的层级加 `wsr-mdLiHollow` 渲染空心圆点（`list-style-type: circle`），多写 `- `
+  的层级保持默认实心圆点（disc）**。缩进步长由 `standalone/style.css` 的 `wsr-mdLiD2..D5`（每层 1.5em）控制。
+- **边界**：`- ` 链要求每个 `-` 后必须跟空白——`- -5` 这类负数内容仍是普通第一层项；`*` / `+` 项与有序
+  列表维持第一层平铺（有序列表行永远 plain）；缩进行前方没有常规父项时照常缩进显示（无可见父项）。
+  每个 `<li>` 携带自身物理行号 `data-src-line`（块级属性保留在 `<ul>`/`<ol>` 上），行跳转
+  `scrollMarkdownToPhysicalLine` 按最近行匹配自然受益。列表块成员判定正则不变，只改单项解析与产物。
+- **不引入真嵌套 DOM**：保持单一扁平 `<ul>`/`<ol>` + 按 `li` 类名控缩进与符号，避免合成不可见父项的复杂度，
+  也让无父项缩进、混合写法（同块内 `- - ` 与 ` - `）自然成立；若未来需要真嵌套语义再重访。
+- **验证**：`standalone-ui-smoke` 43/43（README 夹具新增列表层级断言：`- - ` 实心 D2、` - ` 空心 D2、
+  Tab 空心、7 个 `-` 封顶 D5）；隔离 DSH Web 真机 17/17 PASS（真实第四栏 OOPIF 断言各级 class、
+  `list-style-type`、`margin-left`、封顶、孤儿缩进、负数内容、diag 无错误、零异常），证据
+  `tmp/evidence/md-list-depth/`。
 
 ## 4. 扩展点（给后续批次）
 

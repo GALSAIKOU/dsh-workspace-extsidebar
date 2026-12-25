@@ -1599,6 +1599,29 @@ textarea {
   background: transparent;
 }
 
+/* List depth (see markdown.js parseListItem): wsr-mdLiD2..D5 step one indent
+   level each (capped at 5); space-indented levels add wsr-mdLiHollow for the
+   hollow marker, extra "- " levels keep the default solid marker. */
+.wsr-markdownBody li.wsr-mdLiD2 {
+  margin-left: 1.5em;
+}
+
+.wsr-markdownBody li.wsr-mdLiD3 {
+  margin-left: 3em;
+}
+
+.wsr-markdownBody li.wsr-mdLiD4 {
+  margin-left: 4.5em;
+}
+
+.wsr-markdownBody li.wsr-mdLiD5 {
+  margin-left: 6em;
+}
+
+.wsr-markdownBody li.wsr-mdLiHollow {
+  list-style-type: circle;
+}
+
 .wsr-markdownBody blockquote {
   margin: 8px 0;
   padding: 2px 10px;

@@ -310,6 +310,12 @@ async function run() {
       "|---|---|",
       "| 1 | 2 |",
       "",
+      "- 甲",
+      "- - 乙",
+      " - 丙",
+      "\t- 丁",
+      "- - - - - - - 己",
+      "",
       "[safe](https://example.invalid/) and [bad](javascript:alert(1))",
       "",
     ].join("\n"),
@@ -739,6 +745,95 @@ async function run() {
       if (!meta.includes("行") || !meta.includes("已保存")) throw new Error(`saved metadata: ${meta}`);
     });
 
+    await check("editor: Tab indents, Shift+Tab outdents, focus stays in editor", async () => {
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(`document.getElementById("preview")?.textContent.includes("alpha edited needle") === true`, "hello preview");
+      await click("#editFile");
+      await waitFor(`document.getElementById("editor") !== null`, "editor textarea");
+      await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        window.__tabProbe = { prevented: 0, keys: 0 };
+        document.addEventListener("keydown", function (event) {
+          if (event.key !== "Tab") return;
+          var target = event.target;
+          if (!target || target.id !== "editor") return;
+          window.__tabProbe.keys += 1;
+          if (event.defaultPrevented) window.__tabProbe.prevented += 1;
+        });
+        area.focus();
+        area.setSelectionRange(0, 0);
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.getElementById("editor")?.value === "\\talpha edited needle\\nsecond line\\n"`
+        + ` && document.activeElement === document.getElementById("editor")`
+        + ` && window.__tabProbe.prevented === 1`,
+        "Tab inserts indent and keeps focus",
+      );
+      await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        area.focus();
+        area.setSelectionRange(0, 0);
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.getElementById("editor")?.value === "alpha edited needle\\nsecond line\\n"`
+        + ` && document.activeElement === document.getElementById("editor")`,
+        "Shift+Tab outdents and keeps focus",
+      );
+      const multi = await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        area.focus();
+        area.setSelectionRange(5, 21);
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", bubbles: true, cancelable: true }));
+        var afterTab = { value: area.value, start: area.selectionStart, end: area.selectionEnd, focused: document.activeElement === area };
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        var afterOutdent = { value: area.value, focused: document.activeElement === area };
+        return { afterTab: afterTab, afterOutdent: afterOutdent };
+      })()`);
+      if (multi.afterTab.value !== "\talpha edited needle\n\tsecond line\n") {
+        throw new Error(`multi-line indent mismatch: ${JSON.stringify(multi.afterTab)}`);
+      }
+      if (multi.afterTab.focused !== true || multi.afterTab.start !== 0 || multi.afterTab.end !== 33) {
+        throw new Error(`multi-line indent selection/focus mismatch: ${JSON.stringify(multi.afterTab)}`);
+      }
+      if (multi.afterOutdent.value !== "alpha edited needle\nsecond line\n" || multi.afterOutdent.focused !== true) {
+        throw new Error(`multi-line outdent mismatch: ${JSON.stringify(multi.afterOutdent)}`);
+      }
+      await setValue("#editor", "    alpha edited needle\nsecond line\n");
+      await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        area.focus();
+        area.setSelectionRange(10, 10);
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.getElementById("editor")?.value === "alpha edited needle\\nsecond line\\n"`
+        + ` && document.activeElement === document.getElementById("editor")`,
+        "space-indented line outdents via Shift+Tab",
+      );
+      await evaluate(`(function(){
+        var area = document.getElementById("editor");
+        area.focus();
+        area.setSelectionRange(4, 4);
+        area.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      await waitFor(
+        `document.getElementById("editor")?.value === "alpha edited needle\\nsecond line\\n"`
+        + ` && window.__tabProbe.keys === 6 && window.__tabProbe.prevented === 6`,
+        "no-op outdent keeps value, keydowns all captured and prevented",
+      );
+      await click("#cancelEdit");
+      await waitFor(
+        `document.getElementById("editFile") !== null && document.getElementById("preview")?.textContent.includes("alpha edited needle") === true`,
+        "editor exited with original content",
+      );
+    });
+
     if (hasRg) {
       await check("search: streamed content groups + highlighted hit opens file", async () => {
         await setSearchMode("content");
@@ -820,10 +915,16 @@ async function run() {
         codeBlock: document.querySelector(".wsr-markdownBody pre.wsr-codeBlock code")?.textContent || "",
         unsafeLinks: Array.from(document.querySelectorAll(".wsr-markdownBody a")).filter(function(a){
           return (a.getAttribute("href") || "").toLowerCase().startsWith("javascript:");
-        }).length
+        }).length,
+        listSolid: document.querySelector(".wsr-markdownBody li.wsr-mdLiD2:not(.wsr-mdLiHollow)")?.textContent || "",
+        listHollow: document.querySelector(".wsr-markdownBody li.wsr-mdLiD2.wsr-mdLiHollow")?.textContent || "",
+        listDepth5: Array.from(document.querySelectorAll(".wsr-markdownBody li.wsr-mdLiD5")).length
       })`);
       if (markdown.strong !== "markdown" || markdown.cell !== "1" || !markdown.codeBlock.includes("const x = 1")) {
         throw new Error(`markdown render mismatch: ${JSON.stringify(markdown)}`);
+      }
+      if (markdown.listSolid !== "乙" || markdown.listHollow !== "丙" || markdown.listDepth5 !== 1) {
+        throw new Error(`markdown list depth mismatch: ${JSON.stringify(markdown)}`);
       }
       if (markdown.unsafeLinks !== 0) throw new Error("markdown sanitizer left a javascript href");
       if (

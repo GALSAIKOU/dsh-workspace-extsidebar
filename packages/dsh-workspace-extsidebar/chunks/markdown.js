@@ -49,6 +49,35 @@
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
   }
 
+  // 列表层级行首解析。约定：前导空白每字符（空格/Tab）算一层，"- " 标记串里
+  // 每多写一个 "- " 算一层，封顶 5 层；空格缩出来的层级渲染成空心点
+  // （wsr-mdLiHollow），多写 "- " 的层级保持默认实心点，缩进量见 style.css
+  // 的 wsr-mdLiD2..D5。有序行与其它标记行维持第一层平铺。
+  function parseListItem(raw, srcLine) {
+    var cursor = 0;
+    var spaceLevels = 0;
+    while (cursor < raw.length && (raw.charAt(cursor) === " " || raw.charAt(cursor) === "\t")) {
+      spaceLevels += 1;
+      cursor += 1;
+    }
+    var markers = 0;
+    for (;;) {
+      var ch = raw.charAt(cursor);
+      if ((ch === "-" || ch === "*" || ch === "+") && /\s/.test(raw.charAt(cursor + 1))) {
+        markers += 1;
+        cursor += 1;
+        while (cursor < raw.length && (raw.charAt(cursor) === " " || raw.charAt(cursor) === "\t")) cursor += 1;
+        continue;
+      }
+      break;
+    }
+    if (markers === 0) {
+      return { depth: 1, hollow: false, text: raw.replace(/^\s*(?:[-*+]|\d+\.)\s+/, ""), srcLine: srcLine };
+    }
+    var depth = Math.min(1 + spaceLevels + markers - 1, 5);
+    return { depth: depth, hollow: spaceLevels > 0, text: raw.slice(cursor), srcLine: srcLine };
+  }
+
   function renderMarkdown(text) {
     var parsed = sourceLinesOf(text);
     var lines = parsed.lines;
@@ -108,8 +137,12 @@
         var ordered = /^\s*\d+\./.test(line);
         var tag = ordered ? "ol" : "ul";
         var items = [];
-        while (index < lines.length && /^\s*(?:[-*+]|\d+\.)\s+/.test(lines[index])) { items.push(lines[index].replace(/^\s*(?:[-*+]|\d+\.)\s+/, "")); index += 1; }
-        out.push("<" + tag + ' data-src-line="' + startLine + '">' + items.map(function (item) { return "<li>" + markdownInline(item) + "</li>"; }).join("") + "</" + tag + ">");
+        while (index < lines.length && /^\s*(?:[-*+]|\d+\.)\s+/.test(lines[index])) { items.push(parseListItem(lines[index], index + 1)); index += 1; }
+        out.push("<" + tag + ' data-src-line="' + startLine + '">' + items.map(function (item) {
+          var attrs = ' data-src-line="' + item.srcLine + '"';
+          if (item.depth > 1) attrs += ' class="wsr-mdLiD' + item.depth + (item.hollow ? " wsr-mdLiHollow" : "") + '"';
+          return "<li" + attrs + ">" + markdownInline(item.text) + "</li>";
+        }).join("") + "</" + tag + ">");
         continue;
       }
       var paragraph = [line];

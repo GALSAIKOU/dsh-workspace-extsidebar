@@ -4924,6 +4924,62 @@
       setDraftValue(event.target.value);
     }
 
+    var EDITOR_OUTDENT_WIDTH = 4;
+
+    function applyEditorTabEdit(area, outdent) {
+      if (!area) return;
+      var value = area.value;
+      var start = area.selectionStart;
+      var end = area.selectionEnd;
+      var hasRange = end > start;
+      var multiLine = hasRange === true && value.slice(start, end).indexOf("\n") !== -1;
+      if (outdent !== true && multiLine === false) {
+        if (document.execCommand("insertText", false, "\t") === true) return;
+        setDraftValue(value.slice(0, start) + "\t" + value.slice(end));
+        area.setSelectionRange(start + 1, start + 1);
+        return;
+      }
+      var lineStart = value.lastIndexOf("\n", start - 1) + 1;
+      var blockProbe = value.charAt(end - 1) === "\n" ? end - 1 : end;
+      var blockEnd = value.indexOf("\n", blockProbe);
+      if (blockEnd === -1) blockEnd = value.length;
+      var lines = value.slice(lineStart, blockEnd).split("\n");
+      var firstDelta = 0;
+      var changed = false;
+      var edited = lines.map(function (line, index) {
+        if (outdent === true) {
+          if (line.charAt(0) === "\t") {
+            if (index === 0) firstDelta = -1;
+            changed = true;
+            return line.slice(1);
+          }
+          var spaces = 0;
+          while (spaces < EDITOR_OUTDENT_WIDTH && line.charAt(spaces) === " ") spaces += 1;
+          if (spaces > 0) {
+            if (index === 0) firstDelta = -spaces;
+            changed = true;
+            return line.slice(spaces);
+          }
+          return line;
+        }
+        if (index === 0) firstDelta = 1;
+        changed = true;
+        return "\t" + line;
+      });
+      if (changed === false) return;
+      var blockText = edited.join("\n");
+      area.setSelectionRange(lineStart, blockEnd);
+      if (document.execCommand("insertText", false, blockText) !== true) {
+        setDraftValue(value.slice(0, lineStart) + blockText + value.slice(blockEnd));
+      }
+      if (hasRange === true) {
+        area.setSelectionRange(lineStart, lineStart + blockText.length);
+      } else {
+        var caret = Math.max(lineStart, start + firstDelta);
+        area.setSelectionRange(caret, caret);
+      }
+    }
+
     function cancelEdit() {
       draftStoreRef.current.delete(row.key);
       setEditing(false);
@@ -5227,7 +5283,11 @@
                 if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
                   event.preventDefault();
                   if (editing === true && editorReady === true) void saveLocal({ keepEditing: true });
+                  return;
                 }
+                if (String(event.key || "") !== "Tab" || event.ctrlKey === true || event.metaKey === true || event.altKey === true) return;
+                event.preventDefault();
+                applyEditorTabEdit(event.currentTarget, event.shiftKey === true);
               },
             }),
           ),

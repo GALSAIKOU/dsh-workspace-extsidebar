@@ -3045,3 +3045,35 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - 探针踩坑：Node 侧对 CDP `returnByValue` 返回的数组 `Array.includes("更多")` 反常返回 false（同数组 `[2]==="更多文件操作"` 为 true、`indexOf("更")===0`、UTF-16 hex 与字面量逐字节一致；guest 端等价 `indexOf` 手写断言全真）。原因未查明、只影响探针进程；结论以 guest 端断言为准。OOPIF 发现仍走 `Target.setAutoAttach` + `/json/list` 兜底（沿用 dialog-frost 经验）。
 - 范围说明：主 DSH 与真实 `~/.dsh` 未触碰；test-home fixture 未改动（探针只展开/收起 src）；隔离实例 / Edge / edge-profile 已清理，探针与日志留 `AItmp/2026-12-25-tree-header/`。未提交未发版。
 - 文档：`CHANGELOG.md` Unreleased、`USAGE.md`（文件树小顶栏段 + 工具栏折叠与窄栏段重写）、`DESIGN-files-interaction.md`（v22 修订 + §4.4 现行实现 + §6.1 刷新/全部折叠行 + §6.3 新建入口）、`MEMORY.md`（冒烟计数 42）、`NOTES.md`、本笔记。
+
+## 2026-12-25 编辑态支持 Tab 缩进
+
+- 需求：第四栏编辑态下 Tab 被浏览器默认焦点遍历吃掉（焦点跳出编辑框、穿出 OOPIF iframe 落到宿主下一区域），无法输入缩进；要求支持。
+- 实现（全部在独立 UI，`standalone/app.js`）：
+  - `SourceEditor` 的 textarea `onKeyDown` 在 Ctrl+S 分支后新增 Tab 分支：`key === "Tab"` 且无 Ctrl/Meta/Alt 时 `preventDefault` 并调 `applyEditorTabEdit(event.currentTarget, event.shiftKey === true)`。
+  - 新增 `applyEditorTabEdit(area, outdent)`（紧邻 `changeDraft`，复用 `setDraftValue`）：光标态 Tab 经 `document.execCommand("insertText", false, "\t")` 插入制表符（原生 input 事件走既有 `changeDraft` → 自动保存/查找高亮/行号槽不变，`Ctrl+Z` 保留原生撤销），`execCommand` 失败回退 `setDraftValue` + 手工 `setSelectionRange`；跨行选区（`value.slice(start,end)` 含 `\n`）Tab/Shift+Tab 走整块路径：行首 `lineStart = lastIndexOf("\n", start-1)+1`，行尾 `blockProbe = charAt(end-1)==="\n" ? end-1 : end` 再 `indexOf("\n", blockProbe)`（选区端点恰好落在换行符上归前一行，覆盖到「最后选中字符所在行」整行），逐行加/删缩进（Shift+Tab 删一个 `\t` 或最多 `EDITOR_OUTDENT_WIDTH`=4 个前导空格，删不动整体 no-op）后整块 `insertText` 替换并恢复整块选区；光标态 Shift+Tab 只作用当前行，caret = `max(lineStart, start + firstDelta)`。
+  - 仅编辑器文本框生效；查找框/搜索框/重命名等单行输入的 Tab 焦点遍历不变。无新增 UI 文案（i18n 不动）。
+- 测试：`tests/standalone-ui-smoke.mjs` 新增「editor: Tab indents, Shift+Tab outdents, focus stays in editor」（光标 Tab 插入 + prevented 计数 + 焦点断言、Shift+Tab 还原、跨行选区 (5,21) 整块缩进 → 选区变 [0,33] → Shift+Tab 整块还原、4 空格缩进行 Shift+Tab 删 4 空格、无缩进行 no-op 仍 preventDefault，收尾 cancelEdit 恢复 hello.txt 原文不污染后续用例）；43/43 PASS。
+- 门禁：`node --check`、`run-all.ps1` 9 步全过（首跑 standalone-ui 单步失败，单跑 43/43 与二次 run-all 均过，判断为 headless Edge 启动瞬态，与 recent-sessions 批次先例一致）。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`，headless Edge/CDP `--site-per-process` OOPIF guest，探针 `AItmp/2026-12-25-editor-tab/probe-editor-tab.mjs`，fixtures-basic 的 notes.txt）8/8 PASS：
+  - 种子 `dsh.workspace-region.v1.global={shown:true}` 挂第四栏 → 树点 notes.txt → 「编辑」进编辑态；**真实鼠标点击**（`Input.dispatchMouseEvent`）编辑框中心取系统焦点 + `Input.dispatchKeyEvent` 真实 Tab/Shift+Tab 按键。
+  - 光标 Tab：`value` 前插 `\t`、caret [1,1]、`activeElement` 仍是编辑框；Shift+Tab 还原且焦点保持；两行选区整块缩进（两行均 `\t` 前缀、第三行不动）→ 主页面截图取证 → 重新整块选中 Shift+Tab 整块还原；宿主主页面 `activeElement` 保持 IFRAME 未逃逸到其它区域；guest diag `boot:true/rev:0.9.0` 无错误条目；page+guest CDP `exceptionThrown` 0。
+  - 探针踩坑：evaluate 里 `area.focus()` 的跨进程焦点传播有落定延迟，立即派发按键会先跑默认遍历（首轮假阴性）——改真实鼠标点击取焦后稳定；OOPIF guest `Page.captureScreenshot` 报 "Command can only be executed on top-level targets"，取证走主页面截图；diag 键结构为 `{boot,standalone,embedded,rev,workspaceId}`，无错误时不带 `errors` 字段。
+  - 证据 `tmp/evidence/editor-tab/{01-page-editor-block-tab.png,02-page-with-editor.png,real-result.json}`。
+- 范围说明：主 DSH 与真实 `~/.dsh` 未触碰；test-home fixtures/basic/notes.txt 探针后已从快照还原；隔离实例 / Edge / edge-profile 已清理（9229/61577 端口已释放），探针与日志留 `AItmp/2026-12-25-editor-tab/`。未提交未发版。
+- 文档：`CHANGELOG.md` Unreleased、`USAGE.md`（文件操作段后新增「编辑态 Tab 缩进」条目）、`DEVELOPMENT.md` §3.8 新增 Tab 缩进决策段、`NOTES.md`、本笔记。
+
+### Markdown 列表「写法即层级」渲染（2026-12-25，未提交）
+
+- 需求：markdown 预览列表此前只支持扁平 `- `（缩进被拍平、字面 `- - ` 的第二个横线变正文、有序序号被拍乱）。用户定规范：`- - ` 渲染成比常规 `- ` 多缩进一层的实心圆点、` - `（前导空格）渲染成多缩进一层的空心圆点；深层写法封顶 5 层；无父项照常缩进。
+- 实现（独立 UI 查看器，无新依赖）：
+  - `chunks/markdown.js` 新增 `parseListItem(raw, srcLine)`：前导空白每字符（空格/Tab 各一层）计入空格层数，随后连续 `- `/`* `/`+ ` 标记串计数（标记后必须跟空白，因此 `- -5` 这类负数内容不会成链、仍是普通项）；`depth = min(1 + 空格层 + 标记数 - 1, 5)`；`hollow = 空格层 > 0`。列表块成员判定正则不变，仅替换单项解析与产物：`<li>` 按层级带 `wsr-mdLiD2..D5` 类（hollow 追加 `wsr-mdLiHollow`）并新增逐项 `data-src-line`（块级属性保留，`scrollMarkdownToPhysicalLine` 最近行匹配自然受益）；有序列表行与块内 `*`/`+`/有序行走 markers=0 兜底（旧正则剥前缀、第一层 plain）。
+  - `standalone/style.css` 在 markdownBody 段新增 `li.wsr-mdLiD2..D5 { margin-left: 1.5/3/4.5/6em }` 与 `li.wsr-mdLiHollow { list-style-type: circle }`（实心层保持默认 disc，不单独加类）。
+  - 刻意不引入真嵌套 DOM：扁平列表 + 按项类名控缩进，避免合成不可见父项，混合写法（同块 `- - ` 与 ` - `）与孤儿缩进自然成立。
+- 测试：`tests/standalone-ui-smoke.mjs` README 夹具新增列表行（`- 甲`/`- - 乙`/` - 丙`/`\t- 丁`/7 连 `-`），markdown preview 断言新增 `listSolid==="乙"`、`listHollow==="丙"`、`listDepth5===1`；43/43 PASS。门禁：`node --check`、`check-static` 97 项全过。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`（端口 53115），headless Edge/CDP `--site-per-process` OOPIF guest，探针 `AItmp/2026-12-25-md-list-depth/probe-md-lists.mjs`，临时夹具 `fixtures/basic/list-levels.md` 探后已删）17/17 PASS：
+  - 逐项断言（按 `data-src-line` 定位）：D2/D3/D4/D5 实心 disc 且 margin-left 逐级递增；7 个 `- ` 封顶 D5 与 5 个同层；空格缩进 D2/D3/D4 与 Tab 缩进 D2 均 `circle` 空心；孤儿 `- - `/` - ` 照常缩进（D2 实心/空心）；有序嵌套行 plain 不进 class、`list-style-type` 非 disc/circle；`- 今日 -1°C` 与 `- -5 又是负数` 内容完好（后者第一层 plain）；逐项 `data-src-line` 全量存在。
+  - diag `boot:true` 无错误条目；page+guest CDP `exceptionThrown` 0；主页面截图 `tmp/evidence/md-list-depth/{01-page-list-levels-preview.png,02-page-hollow-section.png}`（第四栏可见层级缩进与空心点），结构化结果 `real-result.json`。
+  - 探针踩坑：首版断言把 `- -5 又是负数` 误期望为 D2（`-` 后无空格不成链，正确行为是第一层 plain），修探针不改渲染器；guest iframe target 本轮 URL 为 `http://[::1]:58966/` 不含 `wsr_embed`，补充取证脚本按 `type==="iframe"` 匹配。
+- 收尾：本任务 headless Edge（按 user-data-dir 特征定位）与隔离实例（PID 47404，端口 53115）已停、端口释放；`fixtures/basic/list-levels.md` 已删；`git status` 无仓库遗留（`tmp/` 证据不入库）。主 DSH 与真实 `~/.dsh` 未触碰（主实例未运行；另有他人 verify 实例 PID 49372 未动）。探针/日志/harness 留 `AItmp/2026-12-25-md-list-depth/` 与 `AItmp/2026-12-25-md-list-preview/`。
+- 文档：`CHANGELOG.md` Unreleased、`DEVELOPMENT.md` §3.10（新）、`NOTES.md`、本笔记。未提交未发版。
