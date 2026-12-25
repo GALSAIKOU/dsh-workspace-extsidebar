@@ -2111,6 +2111,12 @@ textarea {
   background: rgba(15, 23, 42, 0.45);
 }
 
+/* Dialog surfaces use --menu-bg / --menu-blur instead of --panel (same frosted
+   treatment as .wsr-menu) so translucent fourth-column modes never leave a
+   dialog body fully transparent over underlying text; the look stays identical
+   across opaque / semi / transparent. Dialogs hold no fixed-position
+   descendants, so the frosted surface can live on the root itself — the
+   ::before indirection is only needed on menus with fixed submenus. */
 .wsr-dialog {
   display: flex;
   flex-direction: column;
@@ -2120,7 +2126,9 @@ textarea {
   padding: 16px;
   overflow: auto;
   color: var(--text);
-  background: var(--panel);
+  background: var(--menu-bg);
+  -webkit-backdrop-filter: var(--menu-blur);
+  backdrop-filter: var(--menu-blur);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: var(--shadow);
