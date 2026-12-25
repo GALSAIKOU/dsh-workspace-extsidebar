@@ -5,11 +5,23 @@
 
 ## [Unreleased] — 0.9.0
 
+### 浮层弹窗改为独立磨砂表面（修复，2026-12-25）
+
+- **问题**：第四栏透明度选「透明 / 半透明」时，搜索过滤弹窗（及叠在其上的「保存为配置…」命名弹窗等全部 `.wsr-dialog` 浮层）跟随 `--panel` 一起变透明（透明模式下全透），弹窗内容与下方文字/壁纸重叠难以辨认。
+- **修复**：`standalone/style.css` 的 `.wsr-dialog` 表面改用与右键菜单同一套独立变量——`--menu-bg`（约 82% 面板色）+ `--menu-blur`（`blur(24px) saturate(1.5)` 背景模糊），不再取 `--panel`；弹窗内没有固定定位子元素，磨砂面直接放根节点（无需菜单的 `::before` 间接层）。不透明/半透明/透明三种模式下弹窗外观一致，「面板透明度」语义不变。
+- **验证**：`check-static` 97 项、`standalone-ui-smoke` 41/41；隔离 DSH Web 真机（headless Edge/CDP，OOPIF 第四栏）9/9：透明/半透明/不透明三态下搜索过滤弹窗与叠层命名弹窗的计算表面均为 `rgba(30,34,42,0.82)` + `blur(24px) saturate(1.5)` 且三态一致，`diag.errors=[]`、零运行时异常，证据 `tmp/evidence/dialog-frost/`。
+
 ### 最近会话跨工作区切换不刷新第四栏（修复，2026-12-25）
 
 - **问题**：在 `dsh-recent-sessions`（最近会话列表）中切换到另一个工作区的会话时，DSH Desktop 第四栏的 `<webview>` 会被销毁并重新申请租约、冷启动重载；根因是薄壳 webview effect 依赖 `region.workspaceId` 且 `bridge.acquire(workspaceId)` 按当前工作区取租约。
 - **修复**：`shell-client.js` 将 Desktop webview 租约改为薄壳生命周期固定存储键 `dsh-workspace-extsidebar:workspacebar`，仅挂载/重载/回退时获取与释放；`region.workspaceId` 不再进入 webview effect 依赖，工作区切换只经 `wsr:context` 通知 guest 切换工作区（与 Web 跨源 iframe 行为一致，Tab/前端状态按工作区持久化）。同工作区/跨工作区切换均复用同一 `<webview>`、lease、partition 与 bridge id，不重载 guest。
 - **验证**：`phase3-smoke` 15/15（新增静态回归守卫：禁止 `bridge.acquire(workspaceId)` 与 webview 依赖 `region.workspaceId`）；`run-all.ps1` 全绿；隔离 DSH Web（iframe）与隔离 DSH Desktop（webview，临时 home/user-data + CDP）实测：最近会话列表中同工作区、跨工作区切换均保持同一 iframe/webview 元素、租约与 guest token（dom-ready/did-navigate 计数 0），guest 上下文切到目标工作区且 `diag.errors=[]`，证据 `tmp/evidence/recent-sessions/`。
+
+### 最近会话列表跨工作区点击不再切换第四栏（反馈修复，2026-12-25）
+
+- **问题**：上述修复只保证 Desktop `<webview>` 不重建，但跨工作区点击最近会话时 `rebind` 仍把第四栏绑定切到目标工作区：第四栏宽度随目标工作区的持久化宽度变化，guest 也切到目标工作区目录/树，用户直观感受仍是「第四栏刷新了」。
+- **修复**：`shell-client.js` 在主文档 capture 阶段识别 `dsh-recent-sessions` 的最近会话控件（`.drs-list [role='treeitem'], .drs-back` 的 click / Enter / 空格），记录短时窗口与 `recentForeignSession`；`rebind` 在该窗口或该会话仍激活、且目标工作区与当前 `region.workspaceId` 不同时，保持第四栏工作区、宽度、路径、`activeSessionId` 不变（不发 `wsr:context`、不改布局宽度）。下一次非最近会话的工作区导航（不同会话）会清除锁定并按普通工作区跟随切换；同工作区最近会话点击仍正常更新 `activeSessionId`，隐藏态不锁定。
+- **验证**：`phase3-smoke` 16/16（VM 行为回归：最近点击锁定同工作区/宽度，窗口过期后同会话仍锁定，退出锁定后普通切换恢复；静态守卫新增选择器与 `recentForeignSession`）；`run-all.ps1` 全绿；隔离 DSH Desktop（临时 home/独立 user-data/CDP）6/6 PASS：主窗口 1280 CSS 宽，beta 持久宽度 620、alpha 420；同工作区最近点击 beta-two 只切主会话；跨工作区点击 alpha-two 后主会话切到 alpha 的 alpha-two，但第四栏保持 ws-beta、599.33px、`beta.txt`，webview mark/lease/partition、guest token、`dom-ready`/`did-navigate`（0）全部不变；再经原生工作区树点击 ws-alpha 的 alpha-one，第四栏正常切到 ws-alpha、419.33px、`alpha.txt`；全程 `diag.errors=[]`、页面/guest 零异常。证据 `tmp/evidence/recent-sessions/{pin-result.json,pin-recent-cross.png,pin-desktop-main.png}`。
 
 ### 透明模式下右键菜单改为独立磨砂表面（修复，2026-12-24）
 

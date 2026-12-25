@@ -433,6 +433,8 @@ window.__ModuleLoader__.load({
     let pendingOpenRequest = null;
     let pendingOpenTimer = null;
     let shellOpenFlush = null;
+    let recentClickAt = 0;
+    let recentForeignSession = null;
 
     function clearPendingOpen() {
       if (pendingOpenTimer !== null) {
@@ -2359,6 +2361,19 @@ window.__ModuleLoader__.load({
       const nextWorkspaceId = workspace ? workspace.workspaceId : undefined;
       const phase = nextWorkspaceId !== undefined ? "ready" : sessionId === undefined ? "waiting" : "none";
       if (pendingOpenRequest && pendingOpenRequest.workspaceId !== nextWorkspaceId) clearPendingOpen();
+      // Recent-sessions rows must not switch the fourth region to another workspace.
+      const recent = Date.now() - recentClickAt <= 1500;
+      if (
+        region.workspaceId !== undefined && region.shown === true &&
+        nextWorkspaceId !== region.workspaceId &&
+        (recent || (recentForeignSession !== null && sessionId === recentForeignSession))
+      ) {
+        if (recent && typeof sessionId === "string" && sessionId !== "") recentForeignSession = sessionId;
+        return;
+      }
+      if (nextWorkspaceId === region.workspaceId ||
+          (recentForeignSession !== null && typeof sessionId === "string" && sessionId !== "" &&
+            sessionId !== recentForeignSession)) recentForeignSession = null;
       if (
         nextWorkspaceId !== region.workspaceId ||
         (workspace !== undefined &&
@@ -2439,6 +2454,30 @@ window.__ModuleLoader__.load({
       activeCtx = ctx;
       diagWrite({ boot: true, bootAt: Date.now(), shell: true, version: SHELL_VERSION });
       installGlobals();
+      try {
+        const isRecentControl = (event) =>
+          Boolean(event?.target?.closest?.(".drs-list [role='treeitem'], .drs-back"));
+        const onRecentClick = (event) => {
+          recentClickAt = isRecentControl(event) ? Date.now() : 0;
+        };
+        const onRecentKey = (event) => {
+          const recent = (event?.key === "Enter" || event?.key === " ") && isRecentControl(event);
+          recentClickAt = recent ? Date.now() : 0;
+        };
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+          document.addEventListener("click", onRecentClick, true);
+          document.addEventListener("keydown", onRecentKey, true);
+          ctx.effect(
+            () => () => {
+              document.removeEventListener("click", onRecentClick, true);
+              document.removeEventListener("keydown", onRecentKey, true);
+            },
+            "dsh-workspace-extsidebar: recent switch guard",
+          );
+        }
+      } catch {
+        /* non-browser host */
+      }
       try {
         let localeRegistered = false;
         const locale = service(ctx, "locale");

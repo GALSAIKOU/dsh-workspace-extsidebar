@@ -176,7 +176,7 @@ try {
       throw new Error("retired render-smoke harness still exists");
     }
     const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
-    if (shell.length > 112 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
+    if (shell.length > 120 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
     // Containers must not paint an opaque backdrop: translucent modes rely on
     // the cross-origin frame/webview compositing over the embedding page.
     for (const transparent of [
@@ -203,6 +203,8 @@ try {
       "menu.openInWorkspace",
       "DESKTOP_WEBVIEW_STORAGE_KEY",
       "bridge.acquire(DESKTOP_WEBVIEW_STORAGE_KEY)",
+      ".drs-list [role='treeitem'], .drs-back",
+      "recentForeignSession",
     ]) {
       if (!shell.includes(needed)) throw new Error(`shell client missing ${needed}`);
     }
@@ -725,6 +727,164 @@ try {
     shell2.rebind(second.ctx);
     if (shell2.regionSource.getSnapshot().shown !== false || second.calls.some((call) => call[0] === "open")) {
       throw new Error(`existing global off must win over legacy workspace shown: ${JSON.stringify(second.calls)}`);
+    }
+  });
+
+  await check("recent-sessions switches pin the fourth region to its current workspace", async () => {
+    const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    const makeStorage = (initial) => {
+      const map = new Map(Object.entries(initial || {}));
+      return {
+        getItem(key) { return map.has(key) ? map.get(key) : null; },
+        setItem(key, value) { map.set(key, String(value)); },
+        removeItem(key) { map.delete(key); },
+      };
+    };
+    const storage = makeStorage({
+      "dsh.workspace-region.v1.global": JSON.stringify({ shown: true }),
+      "dsh.workspace-region.v1.ws-a": JSON.stringify({ width: 600, tabs: { instances: [] } }),
+      "dsh.workspace-region.v1.ws-b": JSON.stringify({ width: 480, tabs: { instances: [] } }),
+    });
+    const listeners = new Map();
+    const document = {
+      addEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        listeners.set(type, list.filter((item) => item !== fn));
+      },
+      dispatch(type, event) {
+        for (const fn of (listeners.get(type) || []).slice()) fn(event);
+      },
+    };
+    const rowEvent = (key) => ({
+      key,
+      target: { closest: (selector) => (selector.includes(".drs-list [role='treeitem']") ? {} : null) },
+    });
+    const blankEvent = { target: { closest: () => null } };
+    let definition = null;
+    const fakeReact = {
+      createElement() { return null; },
+      useEffect() {},
+      useRef(value) { return { current: value }; },
+      useState(value) { return [value, () => {}]; },
+      Component: class FakeComponent { constructor(props) { this.props = props; this.state = {}; } },
+      Fragment: "Fragment",
+    };
+    vm.runInNewContext(
+      source,
+      {
+        window: {
+          __ModuleLoader__: { load(def) { definition = def; } },
+          addEventListener() {},
+          removeEventListener() {},
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          innerWidth: 1280,
+          innerHeight: 800,
+          matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+        },
+        document,
+        navigator: {},
+        location: { href: "http://" + loopbackV4 + "/" },
+        localStorage: storage,
+        console,
+        URL,
+        Promise,
+        Date,
+        Math,
+        JSON,
+      },
+      { filename: "shell-client.js" },
+    );
+    if (!definition || typeof definition.factory !== "function") throw new Error("shell module definition missing");
+    const mod = definition.factory(() => fakeReact);
+    const shell = mod.__test;
+    const apply = mod.apply;
+    const workspaces = [
+      { workspaceId: "ws-a", title: "Alpha", path: "C:/ws/a", sessionIds: ["s-a"] },
+      { workspaceId: "ws-b", title: "Beta", path: "C:/ws/b", sessionIds: ["s-b"] },
+      { workspaceId: "ws-c", title: "Gamma", path: "C:/ws/c", sessionIds: ["s-c"] },
+    ];
+    const state = { sessionId: "s-a" };
+    const calls = [];
+    const disposers = [];
+    const ctx = {
+      slots: { inject() {} },
+      effect(fn) {
+        const dispose = fn();
+        if (typeof dispose === "function") disposers.push(dispose);
+      },
+      get(name) {
+        if (name === "uiSession") {
+          return { adapter: { current: { getSnapshot: () => ({ key: state.sessionId }), subscribe: () => () => {} } } };
+        }
+        if (name === "workspaces") {
+          return { list: { getSnapshot: () => ({ items: workspaces }), subscribe: () => () => {} } };
+        }
+        if (name === "layout") {
+          return {
+            openWorkspacebar(value) { calls.push(["open", value]); },
+            closeWorkspacebar() { calls.push(["close"]); },
+            setWorkspacebar(width) { calls.push(["width", width]); },
+          };
+        }
+        return undefined;
+      },
+    };
+    apply(ctx);
+    const initial = shell.regionSource.getSnapshot();
+    if (initial.workspaceId !== "ws-a" || initial.width !== 600 || shell.regionSource.getSnapshot().shown !== true) {
+      throw new Error(`initial region wrong: ${JSON.stringify(initial)}`);
+    }
+    calls.length = 0;
+
+    document.dispatch("click", rowEvent(undefined));
+    state.sessionId = "s-b";
+    shell.rebind(ctx);
+    const pinned = shell.regionSource.getSnapshot();
+    if (pinned.workspaceId !== "ws-a" || pinned.workspacePath !== "C:/ws/a" || pinned.width !== 600 ||
+        pinned.activeSessionId !== "s-a") {
+      throw new Error(`recent click switched fourth region: ${JSON.stringify(pinned)}`);
+    }
+    if (calls.some((call) => call[0] !== "width" || call[1] !== 600)) {
+      throw new Error(`recent click changed layout: ${JSON.stringify(calls)}`);
+    }
+
+    // The foreign pin survives unrelated activity (recentClickAt expires/resets),
+    // and keyboard activation of recent rows follows the same rule.
+    document.dispatch("click", blankEvent);
+    shell.rebind(ctx);
+    if (shell.regionSource.getSnapshot().workspaceId !== "ws-a") {
+      throw new Error("recent-session pin dropped after unrelated rebind");
+    }
+    document.dispatch("keydown", rowEvent("Enter"));
+    state.sessionId = "s-c";
+    shell.rebind(ctx);
+    if (shell.regionSource.getSnapshot().workspaceId !== "ws-a") {
+      throw new Error("keyboard recent switch switched fourth region");
+    }
+
+    // Normal workspace navigation still updates the fourth region and width.
+    calls.length = 0;
+    document.dispatch("click", blankEvent);
+    state.sessionId = "s-b";
+    shell.rebind(ctx);
+    const switched = shell.regionSource.getSnapshot();
+    if (switched.workspaceId !== "ws-b" || switched.workspacePath !== "C:/ws/b" || switched.width !== 480) {
+      throw new Error(`normal workspace switch blocked: ${JSON.stringify(switched)}`);
+    }
+    if (!calls.some((call) => call[0] === "width" && call[1] === 480)) {
+      throw new Error(`normal workspace width not applied: ${JSON.stringify(calls)}`);
+    }
+    while (disposers.length > 0) disposers.pop()();
+    if ((listeners.get("click") || []).length !== 0 || (listeners.get("keydown") || []).length !== 0) {
+      throw new Error("recent-sessions listeners not disposed");
     }
   });
 

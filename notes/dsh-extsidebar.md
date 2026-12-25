@@ -2992,3 +2992,39 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - 修复前对照（同隔离 Desktop 临时 home）：同/跨工作区点击后 lease 从 `d4db7977…` 变为 `0213aad9…` / `c17d01a3…`、webview DOM 标记丢失、旧 guest target 超时，确认根因与修复有效。
   - 真实 `~/.dsh/profiles/desktop` 重启后主实例 PID 46932（原参数 `"E:\work\dsh\DeepSeek Harness.exe"`，无调试端口），`capture-window` 截图 `tmp/evidence/recent-sessions/real-desktop.png` 可见侧栏顶部「最近会话」列表与第四栏正常工作，未改动其它插件。
 - 文档：`CHANGELOG.md` Unreleased、`DESIGN-l2-standalone.md`、`DETAIL.md`、`MEMORY.md`、`NOTES.md`、本笔记。真实 `~/.dsh` 安装已完成，主 DSH 已按原参数（无调试端口）重启；隔离实例/临时 home/Edge profile 已清理。未提交未发版。
+
+## 2026-12-25 浮层弹窗独立磨砂表面（修复）
+
+- 用户反馈：搜索过滤的配置弹窗是透明底的，希望改为半透明或磨砂。
+- 根因：`standalone/style.css` 的 `.wsr-dialog` 背景取 `var(--panel)`；外观透明度 `[data-wsr-opacity]` 会把 `--panel` 压到 62%（semi）或 `transparent`（transparent），因此搜索过滤弹窗（`FilterDialog` → `.wsr-dialog.wsr-filters`）、叠在其上的「保存为配置…」命名弹窗（`PromptDialog`）与全部确认/输入浮层在半透明/透明模式下随面板一起变透明（透明模式全透），与下方文字/壁纸重叠。
+- 修复（仅 `standalone/style.css`）：`.wsr-dialog` 表面从 `var(--panel)` 改为右键菜单同一套独立变量 `--menu-bg`（浅 `rgba(250,251,253,0.82)` / 深 `rgba(30,34,42,0.82)`）+ `--menu-blur`（`blur(24px) saturate(1.5)`）。磨砂面直接放弹窗根节点——弹窗内没有固定定位子元素，不需要 `.wsr-menu` 因嵌套 fixed 子菜单而用的 `::before` 间接层（`backdrop-filter` 会成为 fixed 后代的包含块，对弹窗无影响）。三种透明度模式下弹窗外观一致；`--panel` 的面板透明度语义不变。
+- 自动验证：`tests/check-static.ps1` 97 项全过；`node tests/standalone-ui-smoke.mjs` 41/41（含 filter dialog / appearance / 透明菜单表面既有断言）。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`，安装前先 `install.ps1 -Dev -DshHome .\test-home -ProfileName verify -NoVerify` 刷新 junction；headless Edge/CDP `--site-per-process`，探针 `AItmp/2026-12-25-dialog-frost/probe-dialog.mjs`，种子 `dsh.workspace-region.v1.global={"shown":true}` 挂第四栏，OOPIF guest 经 `Target.setAutoAttach` + `/json/list` 兜底发现）9/9 PASS：
+  - 透明/半透明/不透明三态下（设置页 `[data-opacity-choice]` 真实点击切换），搜索过滤弹窗（`button[aria-label="过滤"]` 打开）计算表面均为 `rgba(30, 34, 42, 0.82)` + `blur(24px) saturate(1.5)`、圆角 10px，三态完全一致（`--menu-bg` 独立于 `data-wsr-opacity`）；透明模式下 `html/body` 计算背景 `rgba(0,0,0,0)`。
+  - 叠层验证：「保存为配置…」PromptDialog（`.wsr-dialog:not(.wsr-filters)`）同一磨砂表面，取消按钮关闭后过滤弹窗保留、「完成」关闭。
+  - 全程 `diag.errors=[]`、CDP `Runtime.exceptionThrown` 0。截图：`tmp/evidence/dialog-frost/01-filter-transparent.png`、`02-filter-semi.png`、`03-filter-opaque.png`、`03b-prompt-stacked-transparent.png`，结果 `run.json`。
+  - 探针踩坑记录：此 headless Edge `Target.getTargets` 返回空结果，OOPIF 发现须 `Target.setAutoAttach`（flatten）+ `/json/list` HTTP 兜底，且必须加 `--site-per-process` 才有 `type:"iframe"` 目标；合成 `KeyboardEvent` Escape 在 OOPIF guest 不触发 PromptDialog 的 window keydown 监听，改点「取消」按钮。
+- 范围说明：本次只动弹窗表面；`.wsr-settings` 设置页与各内联面板仍按「第四栏外观自持」的面板透明度语义（半透明/透明），未改成磨砂。工作树中另有并行任务的未提交改动（`shell-client.js`/`phase3-smoke`/`phase4-smoke` 最近会话守卫），与本任务无关，未触碰。
+- 文档：`CHANGELOG.md` Unreleased、`USAGE.md`（磨砂段补弹窗一句）、`DESIGN-l2-standalone.md`（增量节）、`NOTES.md`、本笔记。主 DSH 与真实 `~/.dsh` 未触碰；隔离实例/Edge/探针进程已清理。未提交未发版。
+
+## 2026-12-25 最近会话列表点击锁定第四栏（反馈修复）
+
+- 用户反馈：上一修复后「试了一下，现在看起来还是会刷新，不止第四栏宽度变了，选中查看的工作区目录也会变」。说明只消除 Desktop `<webview>` 重建还不够：第四栏的绑定工作区、持久化宽度与 guest 当前目录仍会随最近会话行切换到目标工作区。
+- 根因：`dsh-recent-sessions` 的跨工作区行点击走 `uiWorkspace.openSession` → `replaceMain`，`uiSession` 当前会话切到目标工作区；薄壳 `rebind` 按新会话解析 `nextWorkspaceId`，读取目标工作区 `dsh.workspace-region.v1.<workspaceId>.width`、调用 `layout.setWorkspacebar(width)` 并经 `wsr:context` 发送新的 `workspaceId/workspacePath/title`，于是即使 webview 元素/租约/guest token 未变，用户仍看到第四栏宽度与工作区目录/树整体变化。
+- 修复（仅 `packages/dsh-workspace-extsidebar/shell-client.js`）：
+  - `apply(ctx)` 在主文档 capture 阶段注册 click/keydown 监听：目标匹配 `.drs-list [role='treeitem'], .drs-back` 时记录 `recentClickAt = Date.now()`（键盘仅 Enter/空格视为激活），其他 click/按键重置为 0；监听经 `ctx.effect` 清理。
+  - `rebind(ctx)` 增加最近会话锁定：当 `region.shown===true`、目标 `nextWorkspaceId` 与当前 `region.workspaceId` 不同，且处于 `Date.now() - recentClickAt <= 1500` 或 `sessionId === recentForeignSession` 时，若短时窗口内则记录 `recentForeignSession = sessionId` 并直接返回；不读取/不应用目标工作区宽度、不更新 `region.workspaceId/workspaceTitle/workspacePath/activeSessionId`，因此不发 `wsr:context`、不改变 layout 宽度与 guest 目录树。
+  - `recentForeignSession` 让锁定在该会话持续处于 active（例如 `workspaces.list` 刷新或短时窗口过期后）时仍然有效；同工作区最近会话点击（`nextWorkspaceId === region.workspaceId`）或导航到另一个有效会话时清除锁定，随后普通工作区导航按原有逻辑切换第四栏并应用目标宽度；第四栏隐藏或当前尚无工作区时不锁定。同工作区的最近点击仍正常更新 `activeSessionId`。
+  - 键盘 Enter/空格在 `.drs-list` 行或 `.drs-back` 上同样锁定；点击/native 树其他区域会重置短时窗口。
+  - `tests/phase3-smoke.mjs`：shell 字节上限按新增逻辑由 112KB 调为 120KB（`phase4-smoke.mjs` 同步）；静态守卫加入 `.drs-list [role='treeitem'], .drs-back` 与 `recentForeignSession`；新增 VM 行为回归「recent-sessions switches pin the fourth region to its current workspace」：初始 ws-a 600，点击最近行 → 外部最近点击/键盘切到 ws-b/ws-c 时保持 ws-a 宽度/路径/activeSessionId 且无 layout 宽度/开关调用；窗口重置后同会话仍锁定；非最近点击导航到 ws-b 后正常切到 ws-b 480 并应用宽度；listener cleanup 验证。
+- 验证：
+  - 自动门禁：`node --check` shell + phase3；`phase3-smoke.mjs` 16/16 PASS（新增行为测试通过）；`phase4-smoke.mjs` 7/7 PASS。
+  - 隔离 DSH Desktop（`AItmp/2026-12-25-recent-pin` 临时 home/profile：base+web-app+desktop-host+layout/extsidebar dev junction+从真实 profile 复制的 `dsh-recent-sessions@1.0.2`/`@deepseek-ai/schemastery`；独立 `--user-data-dir`、独立 CDP 端口；临时 alpha/beta 工作区与 4 个克隆会话；`probe.mjs`，6/6 PASS）：
+    - 初始：主窗口 1280 CSS；beta 持久宽度 620（渲染列/webview 599.33 CSS）、alpha 420；最近列表 4 行（beta-two/alpha-two/beta-one/alpha-one）；guest ws-beta 树 `[beta.txt]`，webview lease `a5a913…`、partition `dsh-sidebar-browser-2be0…`、token `7697c0…`、mark `WV-KEEP-0.4250…`。
+    - 同工作区最近点击 beta-two：主会话切到 `session-eacd3727…`，第四栏 webview mark/lease/partition 不变，`dom-ready`/`did-navigate` 0，guest 仍 ws-beta/`beta.txt`，宽度 599.33 不变。
+    - 跨工作区最近点击 alpha-two：主会话切到 `session-21d8f281…`（alpha 工作区），但第四栏保持 `workspaceId=ws-beta`、`workspacePath=workspacePath(beta)`、599.33px、guest `#workspace=ws-beta`、树 `[beta.txt]`，guest `bootAt` 不变、token 不变、webview mark/lease/partition 不变、reload 计数 0。
+    - 普通导航：点击原生工作区树展开 ws-alpha 并点击原生 alpha-one，主会话 `session-0a000ebe…`；第四栏主 webview rect 正常切到 ws-alpha、宽度 419.33 CSS、guest 树 `[alpha.txt]`、`diag.workspaceId=alpha`，webview lease/partition 仍复用（native 样本里 guest `innerWidth` 仍取到切区前 599，是 900ms 采样时 native webview 尺寸事件未回流；主页面列宽与树/workspaceId 均已切换）；主/guest 运行时异常 0、`diag.errors=[]`。
+    - 证据：`tmp/evidence/recent-sessions/pin-result.json`（含完整 before/same/cross/native 与断言），`pin-recent-cross.png`（CDP 主页面截图：主会话 alpha-two 选中；`<webview>` 为原生 guest 表面，CDP 页面截图可能不合成其内容，guest 状态由 JSON 断言），`pin-desktop-main.png`（原生切换后的主页面状态）。
+    - 临时环境踩坑：isolated profile 必须带 `compatibility.json` 精确豁免（否则 rc.5 组合跳过 `dsh-recent-sessions`）；会话目录名编码须把 `/\\:` 连续段折成单个 `-`；fixture 的 cache 非空/标题只在打开对应会话前有效，探针一次启动后不重载已打开的 fixture 会话（重载会把缓存重算为 blank）；隔离进程清理前先关闭并确认进程树，`fs.rmSync` 遇文件占用/junction 需重试。
+  - 真实 `~/.dsh/profiles/desktop` 已安装 dsh-recent-sessions 1.0.2；主实例（重启前 PID 46932，原参数 `"E:\work\dsh\DeepSeek Harness.exe"` 无参，窗口 1942×1243）已按原参数重启，新主 PID 21908、无 `--remote-debugging-port`；`tmp/evidence/recent-sessions/real-desktop-after-pin.png`（1942×1243）确认「最近会话」列表与第四栏（desktoppet 文件树/README）正常加载新 shell。全量 `tests/run-all.ps1` 最终 9 步全过（首次 standalone-ui 单步失败，单跑 41/41 与二次 run-all 均通过，判断为并行测试/环境瞬态）。
+- 文档：`CHANGELOG.md` Unreleased、`DESIGN-l2-standalone.md`、`DETAIL.md`、`DESIGN.md`、`MEMORY.md`、`NOTES.md`、本笔记。并发提示：`standalone/style.css` 与 `CHANGELOG.md` 的浮层磨砂条目另有并行任务改动，本次未动 `style.css`，仅在共享文档追加本修复段落。

@@ -221,7 +221,7 @@ docs/DETAIL.md        # 插件详情页
    - 动态半面的受限 facade 只允许直接访问 `exports.inject` 声明的服务（反例插件注释实证），故插件 `inject:['slots','locale','shortcuts']`，`workspaces`/`uiSession`/`sessions`/`layout` 全部走 `ctx.get(name)` + undefined 检查。
 2. **作用域模型**：`workspacebar` 是 root 作用域单占位槽，列内容**不接收 sessionId 标准 prop**（框架只对 session 作用域槽注入会话）。工作区绑定由插件自己推导：
    - 当前工作区 = `workspaces.list.getSnapshot().items`（`WorkspaceView{workspaceId, path, title, sessionIds, createdAt, updatedAt}`）中包含 `uiSession.adapter.current.getSnapshot().key`（`publishMain` 实证的 binding 值字段）的 item。
-   - **绑定语义**：同工作区内切换会话 → 列内容不变（这是与会话栏的本质区别）；跨工作区切换会话 → 列内容整体切换；会话属于"未分组" → 空态引导（提示用户把会话放入工作区）。
+   - **绑定语义**：同工作区内切换会话 → 列内容不变（这是与会话栏的本质区别）；普通跨工作区导航 → 列内容与宽度整体切换；最近会话列表（`.drs-list`/`.drs-back`）的点击/键盘激活在薄壳中被识别并锁定当前第四栏工作区、宽度与目录，跨工作区点击不切换第四栏（`recentForeignSession`），下一次非最近工作区导航清除锁定；会话属于"未分组" → 空态引导（提示用户把会话放入工作区）。
    - 订阅 `workspaces.list` 与 `uiSession.adapter.current` 的变更（SnapshotStore 自带 subscribe），组件内用 `React.useSyncExternalStore` 订阅最小切片驱动重渲染（不自己扫 DOM、不轮询）。
 3. **展示控制与入口位置**（按钮入口的三层设计，主次分明）：
    - **主入口（常驻 chrome）：左侧栏底部的 `sidebar.footer.action` 座。** 该座是 list 作用、root 作用域、`replaceRisk: none` 的**加法性座位**（"Optional actions beside Settings at the sidebar foot"，ui-sidebar 声明），owner 只收 `wide`：左栏展开时渲染完整按钮行，收起为 56px 铁轨时渲染图标。语义匹配——第四栏是 root 作用域、跟随工作区的框架级列，它的开关就必须放在 root 作用域的框架 chrome 上；且该座位在 Settings 旁常驻，不随主面板（会话/全局面板）导航消失。**注册形态**：`{ id: 'workspace-extsidebar.toggle', order: <排在既有行之后>, label, locale }` 的 list 行，渲染为带 `aria-pressed` 的开关按钮（列展开时按下态），tooltip 挂 `sidebar.workspace.toggle` 的快捷键提示。

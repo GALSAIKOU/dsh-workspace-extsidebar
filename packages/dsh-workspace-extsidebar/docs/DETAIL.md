@@ -62,8 +62,10 @@
 - **Desktop webview 可选增强**：仅当 `window.dshDesktop.browser.acquire/release` 存在且为本地
   Desktop 页面时启用；薄壳生命周期只按固定存储键 `dsh-workspace-extsidebar:workspacebar` `acquire`
   一次 `{lease, partition}`（不绑定当前工作区），`<webview>` 以 `about:blank#<lease>` 引导，
-  dom-ready 后 `loadURL(daemon/?wsr_embed=desktop)`；切换工作区（含最近会话列表跨工作区切换）只经
-  `wsr:context` 通知 guest 切工作区，同一 `<webview>`/lease 复用，不重建、不冷启动；
+  dom-ready 后 `loadURL(daemon/?wsr_embed=desktop)`；普通工作区导航只经 `wsr:context` 通知 guest 切工作区并应用
+  目标宽度，同一 `<webview>`/lease 复用，不重建、不冷启动；最近会话列表（`.drs-list [role='treeitem']`、`.drs-back`）
+  点击或键盘激活时在 `rebind` 锁定第四栏当前工作区/宽度/目录（`recentForeignSession`），跨工作区点击不变更
+  guest 上下文，下一次非最近工作区导航恢复跟随；
   退出/隐藏/重载/回退时释放 lease；guest 用带 per-lease bridge id 的 `console-message` 回传、
   宿主用 `webview.contentWindow.postMessage` 下发；错误/崩溃/超时自动回退跨源 iframe 并记录
   `diag.webviewFallback`。默认仍保持跨源 iframe。

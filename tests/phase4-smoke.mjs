@@ -135,7 +135,7 @@ check("thin shell carries terminal bridge + legacy context readers without heavy
   for (const forbidden of ["function TerminalTabBody", "xterm.js", "addon-fit.js", "mermaid.min.js", "chunks/markdown"]) {
     if (shell.includes(forbidden)) throw new Error(`thin shell must not embed heavy terminal/UI code: ${forbidden}`);
   }
-  if (shell.length > 112 * 1024) throw new Error(`thin shell exceeded 112 KB: ${shell.length}`);
+  if (shell.length > 120 * 1024) throw new Error(`thin shell exceeded 120 KB: ${shell.length}`);
 });
 
 check("standalone state imports legacy DSH-origin prefs/tabs once and persists terminal tabs", () => {

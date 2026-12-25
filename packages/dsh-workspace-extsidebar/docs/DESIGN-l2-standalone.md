@@ -318,8 +318,10 @@
   模式，等待 `dsh-app://app` 来源的 `wsr:init`（token 不经 URL），宿主→guest 用
   `webview.contentWindow.postMessage`，guest→宿主用 `console-message` 前缀 `__WSR_WEBVIEW__:` + 每租约
   随机 bridge id（拒绝伪造消息与 HTML 预览等子内容冒泡，限制 4MB；`%` 转 `\u0025` 防止 console 格式化）；
-  工作区切换（含最近会话列表跨工作区切换）只发 `wsr:context`，复用同一 `<webview>`/lease（不重建、不冷启动）；
-  退出/隐藏/重载/回退时释放 lease，`webviewFallback` 自动回退 iframe（acquire 失败、加载失败、异常导航、
+  普通工作区导航只发 `wsr:context` 并应用目标工作区宽度，复用同一 `<webview>`/lease（不重建、不冷启动）；
+  最近会话列表（`.drs-list [role='treeitem'], .drs-back` 的 click/Enter/空格）在 `rebind` 中锁定第四栏
+  当前工作区与宽度（`recentForeignSession`），跨工作区点击不切工作区、不发 `wsr:context`，下一次非最近
+  导航清除锁定；退出/隐藏/重载/回退时释放 lease，`webviewFallback` 自动回退 iframe（acquire 失败、加载失败、异常导航、
   guest 崩溃/销毁、启动超时）；shell 的 `shown=true` 合并写入修复启动竞态。
 - [x] 验证与证据：
   - 自动门禁：`tests/phase3-smoke.mjs` 12 项（含代理策略/认证/NDJSON/308/405）、`tests/phase4-smoke.mjs`
@@ -401,6 +403,7 @@
 - [x] 修复（2026-12-24）：半透明/透明真正透出主页面——`standalone/style.css` 在 `data-wsr-opacity` 下把 `html, body` 背景置为 `transparent`（面板继续用半透明/透明变量），薄壳 `.wsr-shellRoot` / `.wsr-shellFrame` / `.wsr-shellWebview` 背景改为 `transparent`；此前两处实色底让透明度在无壁纸或页面未改 token 时完全看不出变化（跨源 iframe / Desktop webview 本身支持透明合成，已用红底对照实测）。页面有壁纸时直接透出并按父视口切片对齐；页面仅设背景图不改 token 时 guest 自绘切片兜底；移除壁纸只清壁纸、保留透明度。验证：`standalone-ui-smoke` 41/41（新增 `html/body` 透明/恢复实色断言）、`phase3-smoke` 15/15（壳容器透明 CSS 守卫）、其余冒烟全过；真实 Desktop（webview）与隔离 Web（iframe）CDP 实测均生效，证据 `tmp/evidence/appearance-transparent-real/`。
 - [x] 通用性核对（2026-12-24，参考第三方插件 `dsh-ui-appearance` v0.2.1，仅作参考不针对适配）：该插件把壁纸画在 `body` 内 `position:fixed; inset:-48px; z-index:-1` 的 `#dsw-appearance-bg` 的 `::before` 上（`background-image: var(--dsw-appearance-bg-image)`，`blob:` URL 写于 body 内联变量），并把 `--dsw-alias-bg-base` 打孔为 transparent；`pageWallpaperImage()`（body/html/`.dsw-skil-bg`）读不到这种实现（`data-wsr-wallpaper` 为 null），但跨源透明合成直接透出其渲染结果——隔离 DSH Web 实例经插件自身设置 UI 上传 4 色块 PNG 后，第四栏半透明/透明时透出同一张壁纸（像素采样：opaque 第四栏 `(14,16,19)`，semi/transparent 与主页面同位置一致 `(127,127,0)` / `(127,64,0)`），未新增任何插件专属选择器/事件/变量；证据 `tmp/evidence/appearance-plugin-generic/`。
 - [x] 修复（2026-12-24）：透明/半透明模式下右键菜单可读性——`standalone/style.css` 为 `.wsr-menu` 增加独立于 `--panel` 的 `--menu-bg`（浅 `rgba(250,251,253,0.82)` / 深 `rgba(30,34,42,0.82)`）与 `--menu-blur`（`blur(24px) saturate(1.5)`），根节点背景透明、磨砂层放 `::before`（`z-index:-1`、`border-radius:inherit`、`pointer-events:none`）以保持嵌套固定定位子菜单的视口坐标；覆盖文件树/页签右键与所有 `ContextMenu` 下拉。验证：`standalone-ui-smoke` 41/41（透明模式菜单表面断言）、`run-all.ps1` 9 步全过；隔离 DSH Web 真机 7/7（透明/半透明/不透明三态表面一致、TortoiseGit 子菜单视口坐标正确、零异常），证据 `tmp/evidence/menu-frost/`。
+- [x] 修复（2026-12-25）：浮层弹窗透明底可读性——`.wsr-dialog` 表面从 `var(--panel)` 改为同一套 `--menu-bg` + `--menu-blur`（磨砂面直接放根节点：弹窗内无固定定位子元素，不需要菜单的 `::before` 间接层），覆盖搜索过滤弹窗、叠层的「保存为配置…」命名弹窗与全部确认/输入浮层；三态透明度下弹窗外观一致，`--panel` 面板语义不变。验证：`check-static` 97 项、`standalone-ui-smoke` 41/41；隔离 DSH Web 真机 9/9（透明/半透明/不透明三态搜索过滤 + 叠层命名弹窗表面均为 `rgba(30,34,42,0.82)` + `blur(24px) saturate(1.5)` 且一致、`diag.errors=[]`、零异常），证据 `tmp/evidence/dialog-frost/`。
 
 ## 5. 风险与边界
 
