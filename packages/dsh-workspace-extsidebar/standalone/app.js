@@ -45,6 +45,10 @@
   var shellContextSource = State.createSource(null);
   var shellEventSource = State.createSource({ seq: 0, type: "", payload: null });
   var shellEventSeq = 0;
+  var pendingFloatDetach = {};
+  var lastFloatDropSeq = 0;
+  var lastFloatRestoreSeq = 0;
+  var mountedFloatSpec = null;
   var WEBVIEW_BRIDGE_PREFIX = "__WSR_WEBVIEW__:";
   // Page-background wallpaper: the shell elides the (megabyte-scale) image
   // string from context updates whenever this document already holds it — keep
@@ -789,6 +793,263 @@
     return String(html || "")
       .replace(/<script[\s\S]*?<\/script>/gi, "")
       .replace(/\s(href|src)="\s*(?:javascript|vbscript|data:text\/html)[^"]*"/gi, ' $1="#"');
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Markdown link navigation helpers                                     *
+   * ------------------------------------------------------------------ */
+
+  // Cross-file heading anchors are applied once the target tab's markdown
+  // finishes rendering; keyed by the tab's `file:<path>` instance key.
+  var pendingMarkdownAnchors = new Map();
+
+  function decodeMarkdownLinkPart(value) {
+    var raw = typeof value === "string" ? value : "";
+    try {
+      return decodeURIComponent(raw);
+    } catch (_invalidEncoding) {
+      return raw;
+    }
+  }
+
+  function parseMarkdownLinkHref(rawHref) {
+    var href = typeof rawHref === "string" ? rawHref.trim() : "";
+    var hashAt = href.indexOf("#");
+    var beforeHash = hashAt === -1 ? href : href.slice(0, hashAt);
+    var fragment = hashAt === -1 ? "" : href.slice(hashAt + 1);
+    var queryAt = beforeHash.indexOf("?");
+    var pathPart = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
+    return { href: href, path: pathPart, fragment: fragment };
+  }
+
+  function markdownLineFromFragment(fragment) {
+    var decoded = decodeMarkdownLinkPart(fragment).trim();
+    var match = /^L(\d+)(?:-L?\d+)?$/i.exec(decoded);
+    if (match === null) return 0;
+    var line = parseInt(match[1], 10);
+    return Number.isFinite(line) && line > 0 ? line : 0;
+  }
+
+  function normalizePathSlashes(value) {
+    return String(value || "").replace(/\\/g, "/");
+  }
+
+  function stripTrailingSlashes(value) {
+    var text = normalizePathSlashes(value);
+    while (text.length > 1 && text.charAt(text.length - 1) === "/") {
+      if (/^[A-Za-z]:\/$/.test(text)) break;
+      text = text.slice(0, -1);
+    }
+    return text;
+  }
+
+  function normalizeAbsoluteLinkPath(value) {
+    var text = normalizePathSlashes(String(value || "").trim());
+    if (text === "") return "";
+    var prefix = "";
+    var rest = text;
+    if (text.indexOf("//") === 0) {
+      prefix = "//";
+      rest = text.slice(2);
+    } else if (/^[A-Za-z]:\//.test(text)) {
+      prefix = text.slice(0, 3);
+      rest = text.slice(3);
+    } else if (text.charAt(0) === "/") {
+      prefix = "/";
+      rest = text.slice(1);
+    }
+    var parts = [];
+    var segments = rest.split("/");
+    for (var index = 0; index < segments.length; index += 1) {
+      var segment = segments[index];
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        if (parts.length > 0) parts.pop();
+        continue;
+      }
+      parts.push(segment);
+    }
+    return prefix + parts.join("/");
+  }
+
+  function dirnameOfLinkPath(value) {
+    var text = stripTrailingSlashes(value);
+    var at = text.lastIndexOf("/");
+    if (at === -1) return "";
+    if (at === 0) return "/";
+    if (/^[A-Za-z]:$/.test(text.slice(0, at))) return text.slice(0, at + 1);
+    return text.slice(0, at);
+  }
+
+  function joinAbsoluteLinkPath(baseDir, relPath) {
+    var rel = normalizePathSlashes(relPath);
+    if (rel.charAt(0) === "/" || /^[A-Za-z]:\//.test(rel) || rel.indexOf("//") === 0) {
+      return normalizeAbsoluteLinkPath(rel);
+    }
+    var base = stripTrailingSlashes(baseDir);
+    if (base === "") return normalizeAbsoluteLinkPath(rel);
+    return normalizeAbsoluteLinkPath(base.charAt(base.length - 1) === "/" ? base + rel : base + "/" + rel);
+  }
+
+  function comparableLinkPath(value) {
+    var text = stripTrailingSlashes(value);
+    return /^[A-Za-z]:\//.test(text) || text.indexOf("//") === 0 ? text.toLowerCase() : text;
+  }
+
+  function relativePathInsideLinkRoot(rootValue, targetValue) {
+    var root = stripTrailingSlashes(rootValue);
+    var target = stripTrailingSlashes(targetValue);
+    if (root === "" || target === "") return "";
+    var foldCase = /^[A-Za-z]:\//.test(root) || root.indexOf("//") === 0;
+    var compareRoot = foldCase ? root.toLowerCase() : root;
+    var compareTarget = foldCase ? target.toLowerCase() : target;
+    var prefix = compareRoot.charAt(compareRoot.length - 1) === "/" ? compareRoot : compareRoot + "/";
+    if (compareTarget.slice(0, prefix.length) !== prefix || target.length <= prefix.length) return "";
+    return target.slice(prefix.length);
+  }
+
+  function resolveWorkspaceRelativeLinkPath(baseDir, linkPath) {
+    var stack = baseDir === "" ? [] : String(baseDir).split("/").filter(function (part) { return part !== ""; });
+    var segments = normalizePathSlashes(linkPath).split("/");
+    for (var index = 0; index < segments.length; index += 1) {
+      var segment = segments[index];
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        if (stack.length === 0) return null;
+        stack.pop();
+        continue;
+      }
+      stack.push(segment);
+    }
+    return stack.join("/");
+  }
+
+  function linkPathIsAbsolute(value) {
+    var text = normalizePathSlashes(value);
+    return text.charAt(0) === "/" || /^[A-Za-z]:\//.test(text) || text.indexOf("//") === 0;
+  }
+
+  /**
+   * Classify a markdown link target relative to the current tab. Workspace
+   * files resolve against their workspace directory; external tabs resolve
+   * against their absolute directory. Results outside the workspace stay
+   * absolute and open through the existing external-tab route.
+   */
+  function resolveMarkdownFileTarget(row, workspace, linkPath) {
+    var decoded = decodeMarkdownLinkPart(linkPath).trim();
+    if (decoded === "" || /[\u0000-\u001f\u007f]/.test(decoded)) return null;
+    if (decoded === "~" || decoded.indexOf("~/") === 0 || decoded.indexOf("~\\") === 0) {
+      return { kind: "query", path: normalizePathSlashes(decoded) };
+    }
+    var pathText = normalizePathSlashes(decoded);
+    var workspaceRoot = workspace && typeof workspace.rootPath === "string" ? stripTrailingSlashes(workspace.rootPath) : "";
+    var currentPath = row && typeof row.path === "string" ? normalizePathSlashes(row.path) : "";
+    var currentExternal = row !== null && row !== undefined && row.external === true;
+    if (linkPathIsAbsolute(pathText)) {
+      var absolute = normalizeAbsoluteLinkPath(pathText);
+      if (workspaceRoot !== "") {
+        var insideAbsolute = relativePathInsideLinkRoot(workspaceRoot, absolute);
+        if (insideAbsolute !== "") return { kind: "workspace", path: insideAbsolute };
+      }
+      return { kind: "external", path: absolute };
+    }
+    if (currentExternal === true) {
+      var fromExternal = joinAbsoluteLinkPath(dirnameOfLinkPath(currentPath), pathText);
+      if (workspaceRoot !== "") {
+        var insideFromExternal = relativePathInsideLinkRoot(workspaceRoot, fromExternal);
+        if (insideFromExternal !== "") return { kind: "workspace", path: insideFromExternal };
+      }
+      return { kind: "external", path: fromExternal };
+    }
+    if (workspaceRoot !== "") {
+      var relative = resolveWorkspaceRelativeLinkPath(dirnameOfLinkPath(currentPath), pathText);
+      if (relative !== null) return { kind: "workspace", path: relative };
+      var currentAbsolute = joinAbsoluteLinkPath(workspaceRoot, currentPath);
+      return { kind: "external", path: joinAbsoluteLinkPath(dirnameOfLinkPath(currentAbsolute), pathText) };
+    }
+    return null;
+  }
+
+  function markdownHeadingSlug(value, renderer) {
+    if (renderer && typeof renderer.slugifyHeading === "function") {
+      try {
+        return renderer.slugifyHeading(value);
+      } catch (_slugFailed) {
+        /* fall through to the local approximation */
+      }
+    }
+    return String(value || "").trim().toLowerCase().replace(/\s+/g, "-");
+  }
+
+  function findMarkdownHeading(root, fragment, renderer) {
+    if (!root || typeof root.querySelectorAll !== "function") return null;
+    var raw = String(fragment || "").trim();
+    if (raw === "") return null;
+    var decoded = decodeMarkdownLinkPart(raw).trim();
+    var candidates = [];
+    function addCandidate(value) {
+      var text = String(value || "").trim();
+      if (text === "" || candidates.indexOf(text) !== -1) return;
+      candidates.push(text);
+      var lower = text.toLowerCase();
+      if (candidates.indexOf(lower) === -1) candidates.push(lower);
+    }
+    addCandidate(raw);
+    addCandidate(decoded);
+    addCandidate(markdownHeadingSlug(decoded, renderer));
+    addCandidate(markdownHeadingSlug(raw, renderer));
+    var headings = root.querySelectorAll("h1,h2,h3,h4,h5,h6,[data-md-slug]");
+    var index;
+    for (index = 0; index < headings.length; index += 1) {
+      var slug = headings[index].getAttribute("data-md-slug") || "";
+      if (slug !== "" && candidates.indexOf(slug) !== -1) return headings[index];
+    }
+    for (index = 0; index < headings.length; index += 1) {
+      if (headings[index].id !== "" && candidates.indexOf(headings[index].id) !== -1) return headings[index];
+    }
+    for (index = 0; index < headings.length; index += 1) {
+      var element = headings[index];
+      var lowerSlug = String(element.getAttribute("data-md-slug") || "").toLowerCase();
+      if (lowerSlug !== "" && candidates.indexOf(lowerSlug) !== -1) return element;
+      var text = String(element.textContent || "").trim();
+      if (text === "") continue;
+      if (candidates.indexOf(text.toLowerCase()) !== -1) return element;
+      if (candidates.indexOf(markdownHeadingSlug(text, renderer)) !== -1) return element;
+    }
+    return null;
+  }
+
+  function scrollMarkdownAnchor(root, fragment, renderer) {
+    var heading = findMarkdownHeading(root, fragment, renderer);
+    if (heading !== null) {
+      try {
+        heading.scrollIntoView({ block: "start", inline: "nearest" });
+        return true;
+      } catch (_unavailable) {
+        return false;
+      }
+    }
+    var line = markdownLineFromFragment(fragment);
+    return line > 0 && scrollMarkdownToPhysicalLine(root, line);
+  }
+
+  function openMarkdownExternalUrl(rawUrl) {
+    var url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    if (url === "" || url.length > 4096 || /[\u0000-\u001f\u007f]/.test(url)) return false;
+    var parsed;
+    try {
+      parsed = new URL(url);
+    } catch (_invalidUrl) {
+      return false;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (embeddedShell) return postToShell("wsr:open-url", { url: parsed.href });
+    try {
+      window.open(parsed.href, "_blank", "noopener,noreferrer");
+      return true;
+    } catch (_unavailable) {
+      return false;
+    }
   }
 
   var mermaidRuntimePromise = null;
@@ -2931,14 +3192,25 @@
     function commit(next) {
       commitPrefs({ appearance: Object.assign({}, appearance, next) });
     }
+    var opacity =
+      typeof appearance.opacity === "number" && isFinite(appearance.opacity)
+        ? Math.round(Math.min(100, Math.max(0, appearance.opacity)))
+        : 100;
+    var translucent = opacity < 100;
     function opacityButton(value, label) {
       return h(
         Button,
         {
-          variant: appearance.opacity === value ? "primary" : "subtle",
+          variant: (value === "transparent" ? translucent : !translucent) ? "primary" : "subtle",
           size: "sm",
           "data-opacity-choice": value,
-          onClick: function () { commit({ opacity: value }); },
+          onClick: function () {
+            if (value === "opaque") {
+              if (opacity !== 100) commit({ opacity: 100 });
+              return;
+            }
+            if (opacity >= 100) commit({ opacity: State.DEFAULT_TRANSLUCENT_OPACITY });
+          },
         },
         label,
       );
@@ -2984,8 +3256,37 @@
           "div",
           { className: "wsr-choiceRow" },
           opacityButton("opaque", t("settings.opacityOpaque")),
-          opacityButton("semi", t("settings.opacitySemi")),
           opacityButton("transparent", t("settings.opacityTransparent")),
+        ),
+      ),
+      h(
+        "div",
+        { className: "wsr-settingRow" },
+        h(
+          "span",
+          { className: "wsr-settingText" },
+          h("span", { className: "wsr-settingLabel" }, t("settings.opacityLevel")),
+          h("span", { className: "wsr-settingHint" }, t("settings.opacityLevelHint")),
+        ),
+        h(
+          "div",
+          { className: "wsr-rangeControl" },
+          h("input", {
+            className: "wsr-setRange",
+            type: "range",
+            min: "0",
+            max: "100",
+            step: "5",
+            value: String(opacity),
+            "aria-label": t("settings.opacityLevel"),
+            "data-opacity-range": "true",
+            onChange: function (event) {
+              var percent = Number(event.target.value);
+              if (!isFinite(percent)) return;
+              commit({ opacity: Math.round(Math.min(100, Math.max(0, percent))) });
+            },
+          }),
+          h("span", { className: "wsr-rangeValue", "data-opacity-value": "true" }, opacity + "%"),
         ),
       ),
       h(
@@ -3105,6 +3406,7 @@
           step: "5",
           value: String(Math.round((appearance.veil || 0) * 100)),
           "aria-label": t("settings.wallpaperVeil"),
+          "data-wallpaper-veil": "true",
           onChange: function (event) {
             var percent = Number(event.target.value);
             if (!isFinite(percent)) return;
@@ -4166,6 +4468,9 @@
     var reloadTick = props.reloadTick;
     var onDirty = props.onDirty;
     var setStatus = props.setStatus;
+    var workspace = props.workspace;
+    var onOpenFile = typeof props.onOpenFile === "function" ? props.onOpenFile : null;
+    var onOpenPath = typeof props.onOpenPath === "function" ? props.onOpenPath : null;
     var paneIndex = typeof props.paneIndex === "number" ? props.paneIndex : 0;
     var commitPrefs = typeof props.commitPrefs === "function" ? props.commitPrefs : function () {};
     var autoSaveOn = prefs.autoSave !== false;
@@ -4382,6 +4687,120 @@
     );
     var tocOpen = prefs.mdToc === true;
 
+    function reportMarkdownLinkError(key, target) {
+      setStatus({ text: tf(t, key, { target: target }), tone: "error" });
+    }
+
+    async function followMarkdownLink(rawHref) {
+      var parsed = parseMarkdownLinkHref(rawHref);
+      var schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(parsed.path);
+      if (schemeMatch !== null && !/^[a-zA-Z]:[\\/]/.test(parsed.path)) {
+        var scheme = schemeMatch[1].toLowerCase();
+        if (scheme === "http" || scheme === "https") {
+          if (!openMarkdownExternalUrl(parsed.href)) reportMarkdownLinkError("file.linkOpenFailed", parsed.href);
+          return;
+        }
+        reportMarkdownLinkError("file.linkUnsupported", parsed.href);
+        return;
+      }
+      var line = markdownLineFromFragment(parsed.fragment);
+      var anchor = parsed.fragment !== "" && line === 0 ? parsed.fragment : "";
+      if (parsed.path === "") {
+        if (parsed.fragment === "") return;
+        if (!scrollMarkdownAnchor(mdBodyRef.current, parsed.fragment, mdRenderer)) {
+          reportMarkdownLinkError("file.linkNotFound", parsed.href);
+        }
+        return;
+      }
+      var target = resolveMarkdownFileTarget(row, workspace, parsed.path);
+      if (target === null) {
+        reportMarkdownLinkError("file.linkNotFound", parsed.href);
+        return;
+      }
+      if (target.kind === "query") {
+        if (onOpenPath === null) {
+          reportMarkdownLinkError("file.linkOpenFailed", parsed.href);
+          return;
+        }
+        await onOpenPath(target.path, line, anchor);
+        return;
+      }
+      if (target.kind === "external") {
+        var sameExternal = row.external === true && comparableLinkPath(row.path) === comparableLinkPath(target.path);
+        if (sameExternal === true) {
+          if (line > 0) {
+            jumpToLine(line);
+            return;
+          }
+          if (anchor !== "" && !scrollMarkdownAnchor(mdBodyRef.current, anchor, mdRenderer)) {
+            reportMarkdownLinkError("file.linkNotFound", parsed.href);
+          }
+          return;
+        }
+        if (onOpenPath === null) {
+          reportMarkdownLinkError("file.linkOpenFailed", parsed.href);
+          return;
+        }
+        await onOpenPath(target.path, line, anchor);
+        return;
+      }
+      if (target.path === "") {
+        setStatus({ text: t("search.pathNotFile"), tone: "error" });
+        return;
+      }
+      var stat = null;
+      try {
+        stat = await client.resStat(sessionId, target.path);
+      } catch (error) {
+        var code = error && error.code ? error.code : "";
+        if (code === "is-directory" || code === "not-a-file") {
+          setStatus({ text: t("search.pathNotFile"), tone: "error" });
+        } else {
+          setStatus({ text: tf(t, "search.pathOpenFailed", { path: target.path }), tone: "error" });
+        }
+        return;
+      }
+      if (stat && stat.inWorkspace === false && typeof stat.absolutePath === "string" && stat.absolutePath !== "") {
+        if (onOpenPath === null) {
+          reportMarkdownLinkError("file.linkOpenFailed", parsed.href);
+          return;
+        }
+        await onOpenPath(stat.absolutePath, line, anchor);
+        return;
+      }
+      var targetKey = State.fileInstanceKey(target.path);
+      if (targetKey === row.key) {
+        if (line > 0) {
+          jumpToLine(line);
+          return;
+        }
+        if (anchor !== "" && !scrollMarkdownAnchor(mdBodyRef.current, anchor, mdRenderer)) {
+          reportMarkdownLinkError("file.linkNotFound", parsed.href);
+        }
+        return;
+      }
+      if (onOpenFile === null) {
+        reportMarkdownLinkError("file.linkOpenFailed", parsed.href);
+        return;
+      }
+      if (anchor !== "") pendingMarkdownAnchors.set(targetKey, anchor);
+      onOpenFile(target.path, line, false);
+    }
+
+    function handleMarkdownLinkClick(event) {
+      if (!event || event.defaultPrevented === true) return;
+      if (typeof event.button === "number" && event.button !== 0) return;
+      var clickTarget = event.target;
+      var anchorElement = clickTarget && typeof clickTarget.closest === "function" ? clickTarget.closest("a") : null;
+      if (!anchorElement || mdBodyRef.current === null || !mdBodyRef.current.contains(anchorElement)) return;
+      var href = anchorElement.getAttribute("href");
+      if (href === null || href === undefined) return;
+      var hrefText = String(href).trim();
+      if (hrefText === "") return;
+      event.preventDefault();
+      void followMarkdownLink(hrefText);
+    }
+
     var findSubject = editing === true ? draft : textState.text;
     var scanSubject = editing === true || showCode === true || showJsonl === true ? findSubject : "";
     var findPatternError = useMemo(
@@ -4518,6 +4937,24 @@
       });
       return function () { window.cancelAnimationFrame(raf); };
     }, [editing, textState.status, textState.text, cursorLine, row.key, localReload, showMarkdown, showJsonl, showCode, mdHtml]);
+
+    useEffect(function () {
+      if (showMarkdown !== true || mdHtml === "" || textState.status !== "ready") return;
+      var pending = pendingMarkdownAnchors.get(row.key);
+      if (pending === undefined) return;
+      pendingMarkdownAnchors.delete(row.key);
+      var root = mdBodyRef.current;
+      if (root === null || root === undefined) return;
+      if (!scrollMarkdownAnchor(root, pending, mdRenderer)) {
+        reportMarkdownLinkError("file.linkNotFound", "#" + pending);
+      }
+    }, [showMarkdown, mdHtml, textState.status, row.key, mdRenderer]);
+
+    useEffect(function () {
+      if (showMarkdown === true) return;
+      if (textState.status !== "ready") return;
+      pendingMarkdownAnchors.delete(row.key);
+    }, [showMarkdown, textState.status, row.key, mdHtml]);
 
     useEffect(function () {
       if (showMarkdown !== true || mdHtml === "") return undefined;
@@ -5343,6 +5780,7 @@
             h("div", {
               ref: mdBodyRef,
               className: "wsr-markdownBody",
+              onClick: handleMarkdownLinkClick,
               dangerouslySetInnerHTML: { __html: mdHtml },
             }),
           ),
@@ -9736,6 +10174,45 @@
       openShellFile(props.shellEvent.payload || {});
     }, [props.shellEvent && props.shellEvent.seq]);
 
+    useEffect(function () {
+      var ev = props.shellEvent;
+      if (!ev) return;
+      if (ev.type === "float-detached") {
+        var detached = ev.payload || {};
+        var request = pendingFloatDetach[detached.requestId];
+        if (request === undefined) return;
+        delete pendingFloatDetach[detached.requestId];
+        if (request.workspaceId === workspaceId) detachTabNow(request.key);
+        return;
+      }
+      if (ev.type === "float-detach-rejected") {
+        var rejected = ev.payload || {};
+        if (pendingFloatDetach[rejected.requestId] !== undefined) delete pendingFloatDetach[rejected.requestId];
+        setStatus({ text: t("tab.floatFailed"), tone: "error" });
+        return;
+      }
+      if (ev.type === "float-drop") {
+        if (ev.seq <= lastFloatDropSeq) return;
+        var drop = ev.payload || {};
+        if (typeof drop.workspaceId === "string" && drop.workspaceId !== "" && drop.workspaceId !== workspaceId) return;
+        lastFloatDropSeq = ev.seq;
+        var targetRow = tabsRef.current.instances.find(function (item) {
+          return item.key === drop.key && item.type === "file";
+        });
+        if (targetRow !== undefined) {
+          requestFloatTab(targetRow, { x: drop.x, y: drop.y });
+        }
+        return;
+      }
+      if (ev.type === "float-restore") {
+        if (ev.seq <= lastFloatRestoreSeq) return;
+        var restore = ev.payload || {};
+        if (typeof restore.workspaceId === "string" && restore.workspaceId !== "" && restore.workspaceId !== workspaceId) return;
+        lastFloatRestoreSeq = ev.seq;
+        restoreFloatTab(restore);
+      }
+    }, [props.shellEvent && props.shellEvent.seq, workspaceId]);
+
     function persistWorkspaceSnapshot() {
       // Persist a bounded copy of the search state: huge streaming results
       // stay in memory for the UI, but serializing them synchronously would
@@ -10027,7 +10504,7 @@
       setNarrowTreeOpen(false);
     }
 
-    async function openPathAsTab(raw, cursorLine) {
+    async function openPathAsTab(raw, cursorLine, anchor) {
       var query = String(raw || "").trim();
       if (query === "") return false;
       var line = typeof cursorLine === "number" && isFinite(cursorLine) && cursorLine > 0
@@ -10035,6 +10512,9 @@
         : 1;
       try {
         var payload = await client.resOpen(sessionId, query);
+        if (typeof anchor === "string" && anchor !== "" && payload && typeof payload.absolutePath === "string" && payload.absolutePath !== "") {
+          pendingMarkdownAnchors.set(State.fileInstanceKey(payload.absolutePath), anchor);
+        }
         setTabs(function (prev) {
           return State.setActiveType(State.openExternalInstance(prev, payload, { cursorLine: line }), "file");
         });
@@ -10267,6 +10747,117 @@
       setTabs(function (prev) { return State.closeInstance(prev, key); });
     }
 
+    function detachTabNow(key) {
+      draftStoreRef.current.delete(key);
+      saveHandlersRef.current.delete(key);
+      setKeyDirty(key, false);
+      setTabs(function (prev) { return State.closeInstance(prev, key); });
+    }
+
+    function floatRowPayload(row) {
+      return {
+        key: row.key,
+        type: "file",
+        kind: "file",
+        path: row.path,
+        name: row.name,
+        external: row.external === true,
+        token: row.external === true && typeof row.token === "string" ? row.token : undefined,
+        cursorLine: row.cursorLine,
+      };
+    }
+
+    function requestFloatTab(row, drop) {
+      if (!row || row.type !== "file") return;
+      var key = row.key;
+      var snap = draftStoreRef.current.get(key);
+      var requestId = "f-" + String(Date.now()) + "-" + Math.random().toString(36).slice(2, 10);
+      pendingFloatDetach[requestId] = { workspaceId: workspaceId, key: key };
+      var draft = null;
+      if (snap && typeof snap === "object") {
+        var draftText = typeof snap.draft === "string" ? snap.draft : "";
+        var baseText = typeof snap.baselineText === "string" ? snap.baselineText : "";
+        draft = {
+          draft: draftText,
+          baselineText: baseText,
+          baselineMtime: typeof snap.baselineMtime === "number" ? snap.baselineMtime : undefined,
+          editing: snap.editing === true,
+          dirty: dirtyKeysRef.current.has(key) || draftText !== baseText,
+        };
+      }
+      var payload = {
+        requestId: requestId,
+        workspaceId: workspaceId,
+        row: floatRowPayload(row),
+        draft: draft,
+      };
+      if (
+        drop &&
+        typeof drop.x === "number" &&
+        isFinite(drop.x) &&
+        typeof drop.y === "number" &&
+        isFinite(drop.y)
+      ) {
+        payload.drop = { x: drop.x, y: drop.y };
+      }
+      postToShell("wsr:float-detach-request", payload);
+    }
+
+    function restoreFloatTab(payload) {
+      if (!payload || typeof payload !== "object") return;
+      var rowRaw = payload.row;
+      if (!rowRaw || typeof rowRaw !== "object" || typeof rowRaw.path !== "string" || rowRaw.path === "") return;
+      var key = typeof rowRaw.key === "string" && rowRaw.key !== "" ? rowRaw.key : State.fileInstanceKey(rowRaw.path);
+      if (tabsRef.current.instances.some(function (item) { return item.key === key; })) {
+        var baseKey = key;
+        var serial = 2;
+        while (tabsRef.current.instances.some(function (item) { return item.key === baseKey + "#" + String(serial); })) {
+          serial += 1;
+        }
+        key = baseKey + "#" + String(serial);
+      }
+      var row = {
+        key: key,
+        type: "file",
+        kind: "file",
+        path: rowRaw.path,
+        external: rowRaw.external === true,
+        token: rowRaw.external === true && typeof rowRaw.token === "string" ? rowRaw.token : undefined,
+        name: typeof rowRaw.name === "string" && rowRaw.name !== "" ? rowRaw.name : State.baseName(rowRaw.path),
+        cursorLine:
+          typeof rowRaw.cursorLine === "number" && isFinite(rowRaw.cursorLine) && rowRaw.cursorLine > 0
+            ? Math.floor(rowRaw.cursorLine)
+            : 1,
+      };
+      var draft = payload.draft && typeof payload.draft === "object" ? payload.draft : null;
+      if (draft && typeof draft.draft === "string" && typeof draft.baselineText === "string") {
+        var editing = draft.editing === true || draft.dirty === true || draft.draft !== draft.baselineText;
+        draftStoreRef.current.set(key, {
+          editing: editing,
+          draft: draft.draft,
+          baselineText: draft.baselineText,
+          baselineMtime: typeof draft.baselineMtime === "number" ? draft.baselineMtime : undefined,
+        });
+        if (editing && draft.draft !== draft.baselineText) {
+          var nextDirty = new Set(dirtyKeysRef.current);
+          nextDirty.add(key);
+          dirtyKeysRef.current = nextDirty;
+          setDirtyKeys(nextDirty);
+        }
+      }
+      setTabs(function (prev) {
+        var next = State.openFileInstance(prev, row.path, {
+          key: key,
+          cursorLine: row.cursorLine,
+          external: row.external === true,
+          token: row.token,
+          name: row.name,
+        });
+        return State.setActiveType(next, "file");
+      });
+      setNarrowTreeOpen(false);
+    }
+
     function closeKeysNow(keys) {
       var drop = new Set(keys);
       keys.forEach(function (key) {
@@ -10419,6 +11010,7 @@
         { id: "duplicate", label: t("tab.duplicate") },
         { id: "open-with", label: t("tab.openWith") },
         { id: "split", label: t("tab.split") },
+        { id: "float", label: t("tab.float") },
         { id: "sep-file", separator: true },
         { id: "copy-relative", label: t("tab.copyRelative") },
         { id: "copy-absolute", label: t("tab.copyAbsolute") },
@@ -10459,6 +11051,10 @@
       }
       if (id === "duplicate") {
         duplicateTab(row);
+        return;
+      }
+      if (id === "float") {
+        requestFloatTab(row);
         return;
       }
       if (id === "open-with") {
@@ -10570,6 +11166,12 @@
       } catch (_unavailable) {
         /* drag is an optional enhancement */
       }
+      postToShell("wsr:float-drag-start", { workspaceId: workspaceId, key: row.key });
+    }
+
+    function endTabDrag(row) {
+      setDropTarget(null);
+      postToShell("wsr:float-drag-end", { workspaceId: workspaceId, key: row.key });
     }
 
     function startFileDrag(path, line, event) {
@@ -10766,6 +11368,9 @@
         reloadTick: reloadTick,
         onDirty: setKeyDirty,
         setStatus: setStatus,
+        workspace: workspace,
+        onOpenFile: openFile,
+        onOpenPath: openPathAsTab,
         paneIndex: paneIndex,
         commitPrefs: commitPrefs,
       };
@@ -11009,7 +11614,7 @@
                       "data-external": row.external === true ? "true" : undefined,
                       draggable: true,
                       onDragStart: function (event) { startTabDrag(row, event); },
-                      onDragEnd: function () { setDropTarget(null); },
+                      onDragEnd: function () { endTabDrag(row); },
                       onContextMenu: function (event) { openTabMenu(row, event); },
                     },
                     h(
@@ -11453,6 +12058,424 @@
    * App + boot                                                            *
    * ------------------------------------------------------------------ */
 
+  function floatSelectionText() {
+    try {
+      var active = document.activeElement;
+      if (
+        active &&
+        active.tagName === "TEXTAREA" &&
+        typeof active.selectionStart === "number" &&
+        typeof active.selectionEnd === "number" &&
+        active.selectionEnd > active.selectionStart
+      ) {
+        return selectionQueryText(active.value.slice(active.selectionStart, active.selectionEnd));
+      }
+      if (typeof window.getSelection === "function") {
+        return selectionQueryText(String(window.getSelection().toString() || ""));
+      }
+    } catch (_unavailable) {
+      /* selection prefill is best effort */
+    }
+    return "";
+  }
+
+  function FloatApp(props) {
+    var client = props.client;
+    var spec = props.float;
+    var workspaceId = spec && typeof spec.workspaceId === "string" ? spec.workspaceId : "";
+    var row = spec && spec.row ? spec.row : null;
+    var prefs = State.useSource(State.prefsSource, function (value) { return value; });
+    var t = useMemo(function () { return I18n.createTranslator(prefs.lang); }, [prefs.lang]);
+    var shellContext = State.useSource(shellContextSource, function (value) { return value; });
+    var shellEvent = State.useSource(shellEventSource, function (value) { return value; });
+    var workspacesPair = useState(null);
+    var workspaces = workspacesPair[0];
+    var setWorkspaces = workspacesPair[1];
+    var fatalPair = useState("");
+    var fatal = fatalPair[0];
+    var setFatal = fatalPair[1];
+    var retryPair = useState(0);
+    var retryTick = retryPair[0];
+    var setRetryTick = retryPair[1];
+    var dirtyPair = useState(false);
+    var dirty = dirtyPair[0];
+    var setDirty = dirtyPair[1];
+    var dirtyRef = useRef(false);
+    dirtyRef.current = dirty;
+    var closeRequestedPair = useState(false);
+    var closeRequested = closeRequestedPair[0];
+    var setCloseRequested = closeRequestedPair[1];
+    var closeBusyPair = useState(false);
+    var closeBusy = closeBusyPair[0];
+    var setCloseBusy = closeBusyPair[1];
+    var closeErrorPair = useState("");
+    var closeError = closeErrorPair[0];
+    var setCloseError = closeErrorPair[1];
+    var closedSentRef = useRef(false);
+    var bootSeqRef = useRef(0);
+    var draftStoreRef = useRef(null);
+    if (draftStoreRef.current === null) {
+      draftStoreRef.current = new Map();
+      if (spec && spec.draft && row) {
+        var initialSnap = spec.draft;
+        if (typeof initialSnap.draft === "string" && typeof initialSnap.baselineText === "string") {
+          draftStoreRef.current.set(row.key, {
+            editing: initialSnap.editing === true || initialSnap.dirty === true,
+            draft: initialSnap.draft,
+            baselineText: initialSnap.baselineText,
+            baselineMtime: typeof initialSnap.baselineMtime === "number" ? initialSnap.baselineMtime : undefined,
+          });
+        }
+      }
+    }
+    var saveHandlersRef = useRef(new Map());
+
+    useEffect(function () {
+      var root = document.documentElement;
+      root.setAttribute("data-wsr-float", "1");
+      root.removeAttribute("data-wsr-opacity");
+      root.style.removeProperty("--wsr-surface-opacity");
+      root.style.removeProperty("--wsr-surface-opacity-subtle");
+      root.removeAttribute("data-wsr-wallpaper");
+      var bodyStyle = document.body.style;
+      bodyStyle.backgroundImage = "";
+      bodyStyle.backgroundAttachment = "";
+      bodyStyle.backgroundRepeat = "";
+      bodyStyle.backgroundSize = "";
+      bodyStyle.backgroundPosition = "";
+      return function () {
+        root.removeAttribute("data-wsr-float");
+      };
+    }, []);
+
+    useEffect(function () {
+      var mode = prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "system";
+      if (mode === "system") document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", mode);
+      document.documentElement.style.colorScheme = mode === "light" ? "light" : mode === "dark" ? "dark" : "light dark";
+      document.documentElement.lang = prefs.lang === "en" ? "en" : "zh-CN";
+    }, [prefs.theme, prefs.lang]);
+
+    useEffect(function () {
+      if (!shellContext) return;
+      var patch = {};
+      if (shellContext.theme === "light" || shellContext.theme === "dark" || shellContext.theme === "system") {
+        patch.theme = shellContext.theme;
+      }
+      if (shellContext.lang === "zh" || shellContext.lang === "en") patch.lang = shellContext.lang;
+      if (patch.theme === undefined && patch.lang === undefined) return;
+      State.commitPrefs(patch);
+    }, [shellContext && shellContext.theme, shellContext && shellContext.lang]);
+
+    useEffect(function () {
+      postToShell("wsr:persist-prefs", { prefs: prefs });
+    }, [prefs]);
+
+    useEffect(function () {
+      var seq = ++bootSeqRef.current;
+      var alive = true;
+      setFatal("");
+      if (workspaceId === "" || row === null) {
+        setWorkspaces([]);
+        setFatal(t("float.invalid"));
+        return undefined;
+      }
+      client.bootstrap().then(
+        function (boot) {
+          if (!alive || seq !== bootSeqRef.current) return;
+          var list = Array.isArray(boot.workspaces) ? boot.workspaces : [];
+          setWorkspaces(list);
+          var found = false;
+          for (var i = 0; i < list.length; i += 1) {
+            if (list[i] && list[i].id === workspaceId) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) setFatal(t("float.workspaceMissing"));
+        },
+        function (error) {
+          if (!alive || seq !== bootSeqRef.current) return;
+          setWorkspaces([]);
+          setFatal(tf(t, "float.loadFailed", { message: Api.errorMessage(error) }));
+        },
+      );
+      return function () {
+        alive = false;
+      };
+    }, [client, workspaceId, retryTick]);
+
+    var workspace = null;
+    if (Array.isArray(workspaces) && row !== null) {
+      for (var index = 0; index < workspaces.length; index += 1) {
+        if (workspaces[index] && workspaces[index].id === workspaceId) {
+          workspace = workspaces[index];
+          break;
+        }
+      }
+    }
+    var sessionId = workspace ? workspace.sessionId || workspace.id : "";
+
+    async function saveDraftByKey(key, info) {
+      var targetRow = info && info.row ? info.row : row;
+      if (!targetRow) return { ok: false, error: "tab closed" };
+      var content = info && typeof info.draft === "string" ? info.draft : "";
+      var baselineMtime = info ? info.baselineMtime : undefined;
+      var payload =
+        targetRow.external === true ? { token: targetRow.token } : { sessionId: sessionId, path: targetRow.path };
+      try {
+        var result = await client.saveText(payload, content, baselineMtime);
+        var lines = physicalLines(content).length;
+        var byteLength = typeof TextEncoder === "function" ? new TextEncoder().encode(content).length : content.length;
+        cacheSet(cacheKeyFor(workspaceId, targetRow), { text: content, lines: lines, bytes: byteLength });
+        return { ok: true, mtimeMs: result.mtimeMs };
+      } catch (error) {
+        if (error && error.code === "fs-conflict") {
+          return { ok: false, conflict: true, error: Api.errorMessage(error) };
+        }
+        return { ok: false, error: Api.errorMessage(error), code: error && error.code };
+      }
+    }
+
+    function onDirtyChange(key, value) {
+      if (!row || key !== row.key) return;
+      var next = value === true;
+      dirtyRef.current = next;
+      setDirty(next);
+      postToShell("wsr:float-state", {
+        id: spec && spec.id ? spec.id : "",
+        workspaceId: workspaceId,
+        dirty: next,
+      });
+    }
+
+    function draftSnapshot() {
+      if (!row || !draftStoreRef.current) return null;
+      var snap = draftStoreRef.current.get(row.key);
+      if (!snap) {
+        return dirtyRef.current ? { draft: "", baselineText: "", editing: true, dirty: true } : null;
+      }
+      return {
+        draft: typeof snap.draft === "string" ? snap.draft : "",
+        baselineText: typeof snap.baselineText === "string" ? snap.baselineText : "",
+        baselineMtime: typeof snap.baselineMtime === "number" ? snap.baselineMtime : undefined,
+        editing: snap.editing === true,
+        dirty:
+          dirtyRef.current ||
+          (typeof snap.draft === "string" &&
+            typeof snap.baselineText === "string" &&
+            snap.draft !== snap.baselineText),
+      };
+    }
+
+    function sendDockPayload() {
+      if (!spec || !row) return;
+      postToShell("wsr:float-dock-payload", {
+        id: spec.id || "",
+        workspaceId: workspaceId,
+        row: row,
+        draft: draftSnapshot(),
+      });
+    }
+
+    function sendClosed() {
+      if (closedSentRef.current) return;
+      closedSentRef.current = true;
+      postToShell("wsr:float-closed", {
+        id: spec && spec.id ? spec.id : "",
+        workspaceId: workspaceId,
+      });
+    }
+
+    async function saveBeforeClose() {
+      if (closeBusy === true || !row) return;
+      setCloseBusy(true);
+      setCloseError("");
+      var ok = false;
+      try {
+        var handler = saveHandlersRef.current.get(row.key);
+        if (typeof handler === "function") {
+          ok = (await handler()) === true;
+          if (!ok) setCloseError(t("float.saveFailed"));
+        } else {
+          var snap = draftSnapshot();
+          if (snap === null) {
+            ok = true;
+          } else {
+            var result = await saveDraftByKey(row.key, {
+              draft: snap.draft,
+              baselineText: snap.baselineText,
+              baselineMtime: snap.baselineMtime,
+              row: row,
+            });
+            ok = result && result.ok === true;
+            if (!ok) {
+              setCloseError(tf(t, "float.closeFailed", { message: (result && result.error) || "" }));
+            }
+          }
+        }
+      } catch (error) {
+        ok = false;
+        setCloseError(tf(t, "float.closeFailed", { message: Api.errorMessage(error) }));
+      }
+      setCloseBusy(false);
+      if (ok) {
+        setCloseRequested(false);
+        sendClosed();
+      }
+    }
+
+    useEffect(function () {
+      var ev = shellEvent;
+      if (!ev) return;
+      if (ev.type === "float-dock-request") {
+        if (spec && ev.payload && ev.payload.id && ev.payload.id !== spec.id) return;
+        sendDockPayload();
+        return;
+      }
+      if (ev.type === "float-close-request") {
+        if (spec && ev.payload && ev.payload.id && ev.payload.id !== spec.id) return;
+        setCloseError("");
+        setCloseRequested(true);
+      }
+    }, [shellEvent && shellEvent.seq]);
+
+    useEffect(function () {
+      if (closeRequested !== true || dirty === true || closedSentRef.current) return;
+      sendClosed();
+    }, [closeRequested, dirty]);
+
+    useEffect(function () {
+      function onKey(event) {
+        if (event.defaultPrevented || event.isComposing === true) return;
+        if (document.querySelector(".wsr-overlay")) return;
+        var shortcuts = prefs.shortcuts || State.DEFAULT_SHORTCUTS;
+        var isFind = State.shortcutMatches(event, shortcuts.findInFile);
+        var isGo = State.shortcutMatches(event, shortcuts.goToLine);
+        if (!isFind && !isGo) return;
+        if (isFind) {
+          var detail = { paneIndex: 0, selection: floatSelectionText(), handled: false };
+          window.dispatchEvent(new CustomEvent("wsr:find-in-file", { detail: detail }));
+          if (detail.handled === true) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        var goDetail = { paneIndex: 0, handled: false };
+        window.dispatchEvent(new CustomEvent("wsr:go-to-line", { detail: goDetail }));
+        if (goDetail.handled === true) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }
+      window.addEventListener("keydown", onKey);
+      return function () {
+        window.removeEventListener("keydown", onKey);
+      };
+    }, [prefs.shortcuts]);
+
+    var fatalText = fatal !== "" ? fatal : !row || workspaceId === "" ? t("float.invalid") : "";
+    if (fatalText !== "") {
+      return h(
+        "div",
+        { className: "wsr-floatApp wsr-floatFallback" },
+        h(
+          "div",
+          { className: "wsr-floatFallbackCard" },
+          h("div", { className: "wsr-floatFallbackTitle" }, t("float.title")),
+          h("div", { className: "wsr-floatFallbackText", role: "alert" }, fatalText),
+          h(
+            Button,
+            {
+              variant: "subtle",
+              size: "sm",
+              onClick: function () {
+                setFatal("");
+                setWorkspaces(null);
+                setRetryTick(function (value) { return value + 1; });
+              },
+            },
+            t("float.retry"),
+          ),
+        ),
+      );
+    }
+    if (workspace === null || row === null) {
+      return h(
+        "div",
+        { className: "wsr-floatApp" },
+        h("div", { className: "wsr-empty wsr-floatLoading" }, t("float.connecting")),
+      );
+    }
+    return h(
+      "div",
+      {
+        className: "wsr-floatApp",
+        "data-wsr-float-app": spec && spec.id ? spec.id : "",
+        "data-dirty": dirty ? "true" : undefined,
+      },
+      h(FileViewer, {
+        key: row.key,
+        client: client,
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        row: row,
+        prefs: prefs,
+        t: t,
+        draftStore: draftStoreRef.current,
+        draftStoreRef: draftStoreRef,
+        saveHandlersRef: saveHandlersRef,
+        saveDraftByKey: saveDraftByKey,
+        reloadTick: 0,
+        onDirty: onDirtyChange,
+        setStatus: function () {},
+        paneIndex: 0,
+        commitPrefs: State.commitPrefs,
+      }),
+      closeRequested === true && dirty === true
+        ? h(Dialog, {
+            t: t,
+            tone: "danger",
+            title: t("float.closeTitle"),
+            message: closeError !== "" ? closeError : t("float.closeMessage"),
+            busy: closeBusy === true,
+            onCancel: function () {
+              if (closeBusy !== true) {
+                setCloseRequested(false);
+                setCloseError("");
+              }
+            },
+            actions: [
+              {
+                label: t("dialog.cancel"),
+                onClick: function () {
+                  if (closeBusy !== true) {
+                    setCloseRequested(false);
+                    setCloseError("");
+                  }
+                },
+              },
+              {
+                label: t("float.closeDiscard"),
+                tone: "danger",
+                onClick: function () {
+                  if (closeBusy !== true) sendClosed();
+                },
+              },
+              {
+                label: t("float.closeSave"),
+                tone: "primary",
+                onClick: function () {
+                  void saveBeforeClose();
+                },
+              },
+            ],
+          })
+        : null,
+    );
+  }
+
   function App(props) {
     var client = props.client;
     var token = props.token;
@@ -11560,9 +12583,16 @@
       var appearance = prefs.appearance || State.DEFAULT_APPEARANCE;
       var root = document.documentElement;
       var bodyStyle = document.body.style;
-      var opacity = appearance.opacity === "semi" || appearance.opacity === "transparent" ? appearance.opacity : "opaque";
-      if (opacity === "opaque") root.removeAttribute("data-wsr-opacity");
-      else root.setAttribute("data-wsr-opacity", opacity);
+      var opacity = typeof appearance.opacity === "number" && isFinite(appearance.opacity) ? Math.min(100, Math.max(0, Math.round(appearance.opacity))) : 100;
+      if (opacity >= 100) {
+        root.removeAttribute("data-wsr-opacity");
+        root.style.removeProperty("--wsr-surface-opacity");
+        root.style.removeProperty("--wsr-surface-opacity-subtle");
+      } else {
+        root.setAttribute("data-wsr-opacity", "on");
+        root.style.setProperty("--wsr-surface-opacity", opacity + "%");
+        root.style.setProperty("--wsr-surface-opacity-subtle", Math.round((opacity * 55) / 62) + "%");
+      }
       var image = "";
       var geometry = null;
       if (appearance.wallpaper === "custom") {
@@ -11862,10 +12892,55 @@
     if (normalized.openPath !== "") dispatchShellEvent("open-file", { path: normalized.openPath });
   }
 
+  function normalizeFloatSpec(raw) {
+    if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var workspaceId = typeof raw.workspaceId === "string" && raw.workspaceId !== "" ? raw.workspaceId : "";
+    var rowRaw = raw.row !== null && typeof raw.row === "object" && !Array.isArray(raw.row) ? raw.row : null;
+    if (workspaceId === "" || rowRaw === null) return null;
+    var path = typeof rowRaw.path === "string" ? rowRaw.path : "";
+    if (path === "") return null;
+    var external = rowRaw.external === true;
+    var token = external && typeof rowRaw.token === "string" && rowRaw.token !== "" ? rowRaw.token : undefined;
+    if (external && token === undefined) return null;
+    var row = {
+      key: typeof rowRaw.key === "string" && rowRaw.key !== "" ? rowRaw.key : "file:" + path,
+      type: "file",
+      kind: "file",
+      path: path,
+      external: external,
+      token: token,
+      name: typeof rowRaw.name === "string" && rowRaw.name !== "" ? rowRaw.name : Api.baseName(path),
+      cursorLine:
+        typeof rowRaw.cursorLine === "number" && isFinite(rowRaw.cursorLine) && rowRaw.cursorLine > 0
+          ? Math.floor(rowRaw.cursorLine)
+          : 1,
+    };
+    var draftRaw = raw.draft !== null && typeof raw.draft === "object" && !Array.isArray(raw.draft) ? raw.draft : null;
+    var draft =
+      draftRaw !== null && typeof draftRaw.draft === "string" && typeof draftRaw.baselineText === "string"
+        ? {
+            editing: draftRaw.editing === true || draftRaw.dirty === true || draftRaw.draft !== draftRaw.baselineText,
+            draft: draftRaw.draft,
+            baselineText: draftRaw.baselineText,
+            baselineMtime:
+              typeof draftRaw.baselineMtime === "number" && isFinite(draftRaw.baselineMtime)
+                ? draftRaw.baselineMtime
+                : undefined,
+            dirty: draftRaw.dirty === true || draftRaw.draft !== draftRaw.baselineText,
+          }
+        : null;
+    return {
+      id: typeof raw.id === "string" ? raw.id : "",
+      workspaceId: workspaceId,
+      row: row,
+      draft: draft,
+    };
+  }
+
   var shellAppMounted = false;
   var shellMountedClient = null;
 
-  function startApp(token, context) {
+  function startApp(token, context, floatSpec) {
     if (shellAppMounted) {
       if (shellMountedClient) {
         shellMountedClient.setToken(token);
@@ -11875,15 +12950,30 @@
       return;
     }
     shellAppMounted = true;
+    var isFloat = floatSpec !== null && floatSpec !== undefined && typeof floatSpec === "object";
+    var normalizedFloat = isFloat ? normalizeFloatSpec(floatSpec) : null;
+    mountedFloatSpec = normalizedFloat;
     var client = Api.createDaemonClient(token);
     shellMountedClient = client;
     Api.setAuthCookie(token);
     if (context !== null && context !== undefined) applyShellContext(context);
     installGlobalHooks(client);
-    State.diagWrite({ boot: true, bootAt: Date.now(), standalone: true, embedded: embeddedShell });
-    ReactDOM.createRoot(appRoot).render(
-      h(ErrorBoundary, { client: client }, h(App, { client: client, token: token })),
-    );
+    State.diagWrite({ boot: true, bootAt: Date.now(), standalone: true, embedded: embeddedShell, float: isFloat ? true : undefined });
+    var rootNode;
+    if (isFloat) {
+      if (normalizedFloat === null) {
+        rootNode = h(
+          "div",
+          { className: "wsr-floatApp wsr-floatFallback" },
+          h("div", { className: "wsr-floatFallbackCard" }, h("div", { className: "wsr-floatFallbackTitle" }, "浮窗"), h("div", { className: "wsr-floatFallbackText", role: "alert" }, "Invalid floating window payload.")),
+        );
+      } else {
+        rootNode = h(FloatApp, { client: client, token: token, float: normalizedFloat });
+      }
+    } else {
+      rootNode = h(App, { client: client, token: token });
+    }
+    ReactDOM.createRoot(appRoot).render(h(ErrorBoundary, { client: client }, rootNode));
   }
 
   function notifyShellReady() {
@@ -11926,7 +13016,7 @@
       }
       var nextToken = typeof data.token === "string" ? data.token : "";
       if (nextToken === "") return;
-      startApp(nextToken, data.context);
+      startApp(nextToken, data.context, data.float);
       return;
     }
     if (webviewEmbedded) {
@@ -11964,6 +13054,45 @@
         openPayload.line = Math.floor(data.line);
       }
       dispatchShellEvent("open-file", openPayload);
+      return;
+    }
+    if (data.type === "wsr:float-drop") {
+      dispatchShellEvent("float-drop", {
+        workspaceId: typeof data.workspaceId === "string" ? data.workspaceId : "",
+        key: typeof data.key === "string" ? data.key : "",
+        x: typeof data.x === "number" && isFinite(data.x) ? data.x : undefined,
+        y: typeof data.y === "number" && isFinite(data.y) ? data.y : undefined,
+      });
+      return;
+    }
+    if (data.type === "wsr:float-restore") {
+      dispatchShellEvent("float-restore", {
+        workspaceId: typeof data.workspaceId === "string" ? data.workspaceId : "",
+        row: data.row !== null && typeof data.row === "object" && !Array.isArray(data.row) ? data.row : null,
+        draft: data.draft !== null && typeof data.draft === "object" && !Array.isArray(data.draft) ? data.draft : null,
+      });
+      return;
+    }
+    if (data.type === "wsr:float-detached") {
+      dispatchShellEvent("float-detached", {
+        requestId: typeof data.requestId === "string" ? data.requestId : "",
+        id: typeof data.id === "string" ? data.id : "",
+      });
+      return;
+    }
+    if (data.type === "wsr:float-detach-rejected") {
+      dispatchShellEvent("float-detach-rejected", {
+        requestId: typeof data.requestId === "string" ? data.requestId : "",
+        error: typeof data.error === "string" ? data.error : "",
+      });
+      return;
+    }
+    if (data.type === "wsr:float-dock-request") {
+      dispatchShellEvent("float-dock-request", { id: typeof data.id === "string" ? data.id : "" });
+      return;
+    }
+    if (data.type === "wsr:float-close-request") {
+      dispatchShellEvent("float-close-request", { id: typeof data.id === "string" ? data.id : "" });
       return;
     }
     if (data.type === "wsr:term-state" && typeof data.key === "string" && data.key !== "") {

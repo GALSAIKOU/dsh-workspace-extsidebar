@@ -5,6 +5,39 @@
 
 ## [Unreleased] — 0.9.0
 
+### 页签浮出为浮窗（功能，2026-12-26）
+
+- **新增**：已打开的文件页签可拖出或在页签右键菜单选「浮出为浮窗」，在 DSH 窗口内形成独立浮窗查看/编辑：拖动标题栏移动、拖四角缩放、按下置顶、点「收回」还原为第四栏页签或点「×」关闭。位置、尺寸与层叠顺序按工作区持久化（`dsh.workspace-region.v1.floats.<workspaceId>`，只存布局记录、不存草稿），刷新或重启后恢复；第四栏收起时浮窗仍显示，收回时自动展开第四栏。有未保存修改的文件关闭时在浮窗内确认（取消 / 丢弃并关闭 / 保存并关闭），保存失败留在浮窗；浮窗表面恒不透明，不受第四栏透明度设置影响。
+- **实现**：
+  - 薄壳 `shell-client.js` 在 `shell.overlay` 座位注册 `workspace-extsidebar.floats`（`useDocumentPortal()` 挂到 `body`，固定视口坐标、`z-index: 65`，位于右侧会话浮窗之上、菜单/弹窗之下；不注册右栏座位、不调用 dockkit/`openRightbar`、不触碰 `dsh.sidebar-right.v1.*` 等会话侧栏键域）。每个浮窗以独立 iframe 加载 standalone guest（`?wsr_float=1`，token 仍仅经 `wsr:init` postMessage 交付、不进 URL），复用 daemon bootstrap/同源代理与外观主题语言同步；Windows 标题栏存在时顶部保留标题栏高度 + 20px 安全区。
+  - 协议：主 guest 拖拽页签发 `wsr:float-drag-start` / `wsr:float-drag-end`；壳在宿主窗口捕获阶段接 `dragover` / `drop` 并回传 `wsr:float-drop` 落点；主 guest 发 `wsr:float-detach-request`（含 row / draft / drop），壳校验工作区与描述后回 `wsr:float-detached`（失败 `wsr:float-detach-rejected`）并把记录写入当前工作区键；收回由壳发 `wsr:float-restore`（row + draft），浮窗关闭由壳发 `wsr:float-close-request`、guest 校验脏状态后回 `wsr:float-closed`；`wsr:float-state` 用于标题栏未保存标记。
+  - `standalone/app.js` 新增 `FloatApp`：接收 `wsr:init.float {id, workspaceId, row, draft}`，用单文件 `FileViewer` 查看/编辑，草稿/基线随 `wsr:float-dock-payload` 交还主 guest；启动不读写工作区 tabs 持久化，空/错状态可重试；主工作台页签右键新增「浮出为浮窗」，收回时键冲突自动加后缀并恢复草稿/光标行。`standalone/i18n.js`、`style.css` 补齐中英文案与浮窗样式。
+- **验证**：`check-static`、`check-pii`、`phase3-smoke` 17/17（float 核心几何/归一化/持久化/分离协议/`wsr_float` URL 无 token）、`standalone-ui-smoke` 46/46（浮窗 guest：不透明无壳样式、初稿恢复、dirty 汇报、dock 载荷、脏关闭取消/丢弃/保存写盘、无工作区页签污染）、`shell-ui-smoke` 12/12、`phase4-smoke` 8/8（浮窗协议/中英词典/禁止右栏耦合静态守卫）；隔离 DSH Web（`test-home` verify profile + headless Edge/CDP OOPIF）17/17 PASS：右键浮出、不透明浮窗且 URL 无 token、拖动/四角缩放持久化、收回还原、双向草稿传递、干净关闭、脏关闭确认取消/丢弃、刷新恢复再收回、iframe 拖出落到 drop 坐标、多浮窗级联/置顶/层叠持久化、保存并关闭写盘、第四栏隐藏时浮窗仍显示且收回自动展开、全程 `diag.errors=[]`，证据 `tmp/evidence/float-window/`。
+
+### 第四栏透明度：合并半透明 / 透明为「透明」+ 不透明度滑块（功能，2026-12-26）
+
+- **改动**：设置页「背景与壁纸」的第四栏透明度由三档（不透明 / 半透明 / 透明）合并为「不透明 / 透明」两态，并新增「面板不透明度」滑块（0–100%，步进 5%，显示当前百分比）。点「透明」默认 60%；滑块 0% 全透、100% 自动回到「不透明」；面板不透明度与不透明/透明状态随设置持久化并同步回 DSH-origin。
+- **实现**：`prefs.appearance.opacity` 改为 0–100 数值（不做旧字符串兼容：旧值/非法值归一为 100 不透明）；`data-wsr-opacity` 改为存在性开关（值 `on`，仅在 <100% 时存在），面板 alpha 由 root 内联 CSS 变量 `--wsr-surface-opacity`（面板）与 `--wsr-surface-opacity-subtle`（次面板，按 55/62 比例派生）驱动，`style.css` 合并为单一 `:root[data-wsr-opacity]` 规则；`shell-client.js` 的 `writePrefsMerge` appearance 白名单改为数值校验；新增 `data-opacity-range` / `data-opacity-value` / `data-wallpaper-veil` 标记，i18n 增 `settings.opacityLevel` / `settings.opacityLevelHint` 并移除 `settings.opacitySemi`；弹窗 / 菜单 / 浮层窗口仍使用独立磨砂或实色表面，不受滑块影响。
+- **验证**：`node --check`、`check-static` 97 项、`check-pii` 12 项 0 命中、`phase3-smoke` 16/16、`standalone-ui-smoke` 45/45（新增滑块默认 60% / 25% / 0% / 100% 自动不透明与 no 半透明断言）、`shell-ui-smoke` 12/12（guest 透明默认 60 同步到壳）、`phase4-smoke` 7/7（appearance 数值归一/上下限/白名单标记断言）；隔离 DSH Web 真机（`test-home` verify profile + headless Edge/CDP OOPIF）11/11 PASS：合并 UI、默认 100 不透明、点透明默认 60% alpha 0.6、滑块 25%（alpha 0.25 / `--wsr-surface-opacity` 25% / subtle 22%）、0% 全透、100% 自动不透明、DSH-origin prefs 同步数值、清除 guest prefs 后 reload 从 DSH-origin 恢复 25%、`diag.errors=[]` 与零运行时异常；证据 `tmp/evidence/opacity-merge/`。
+- **测试阈值对齐**：`tests/phase4-smoke.mjs` 的 thin-shell 体积检查由 120 KB 对齐到 200 KB，与工作区并行 float 改动已放宽的 `tests/phase3-smoke.mjs` 阈值一致（原有未提交改动导致 178 KB 超 120 KB）。
+
+### Markdown 预览链接跳转（功能，2026-12-26）
+
+- **问题**：Markdown 预览里的链接此前只是 `<a target="_blank">`，第四栏内嵌 iframe / webview 中既不打开相对文件也不跳锚点，外链也打不开。
+- **实现**：
+  - `chunks/markdown.js` 为每个标题生成 GitHub 风格 slug 并写入 `data-md-slug`（保留 `id="md-N"` 给目录与旧锚点，重名自动加 `-1`、`-2`；支持中文标题），新增导出 `slugifyHeading`。
+  - `standalone/app.js` 在 `.wsr-markdownBody` 统一委托点击：页内 `#标题`（slug、`id="md-N"`、大小写/百分号编码、中文、`#L行号` 回退）滚动到目标；相对/绝对文件链接（`./`、`../`、`src/app.txt`、`C:/…`、`~/`）在工作区文件与工作区外外部页签之间正确分流，`#L35` 定位物理行，`<md>#heading` 打开目标文档后滚动到对应标题（跨文件 pending anchor，同一文件内直接滚动）；`http(s)` 外链经 `wsr:open-url` 桥交薄壳 `window.open(..., "_blank", "noopener,noreferrer")` 在系统浏览器/新标签页打开，独立直开则直接 `window.open`；`javascript:` / `vbscript:` / `data:text/html` 继续被清洗且绝不触发打开；不支持协议、缺失文件/标题给出本地化状态提示。
+  - `shell-client.js` 新增 `wsr:open-url` 消息桥（仅允许 http/https、长度 ≤4096、拒绝控制字符）并暴露 `__test.openUrlFromUi`；`standalone/i18n.js` 新增 `file.linkNotFound` / `file.linkUnsupported` / `file.linkOpenFailed` 中英文案。
+- **验证**：`node --check`、`check-static` 97/97、`check-pii` 12/12（0 命中）、`standalone-ui-smoke` 45/45（新增「markdown links: anchors, relative files, line/heading targets and external URLs」）、`shell-ui-smoke` 12/12（内嵌 OOPIF 相对文件/锚点/外链桥回归）、`phase3-smoke` 的 `openUrlFromUi` VM 用例通过；隔离 DSH Web 真机 12/12 PASS（真实第四栏 OOPIF：ASCII/中文锚点滚动、相对文件开普通页签、`#L120` 定位、跨文档 `#deep-heading` 滚动、真实鼠标点击外链经 shell `window.open` 打开新标签、`javascript:` 链接无害、嵌套 `../` 相对链接、`diag.errors=[]`、零异常），证据 `tmp/evidence/md-links/`。
+
+### 当前文件页签高亮：页签条 + 页签列表（功能，2026-12-26）
+
+- **问题**：已打开文件页签里正在查看的页签提示偏弱——页签条上只有 2px 顶线与相近底色（透明 / 半透明模式下底色差异消失）；页签条右侧「▾」页签列表里当前页签只靠最右侧一个很小的 ✓，整行没有任何高亮。
+- **实现**（仅 `standalone/style.css`）：
+  - `.wsr-tab.active` 在 `--bg` 上叠加 `--accent-soft` 渐变底色并保留 2px 强调色顶条，标签文字改为强调色（不改字号，避免切换时页签宽度抖动）；透明 / 半透明 / 不透明外观下高亮一致。
+  - `.wsr-menuRow.wsr-menuChecked` 补齐整行高亮：`--accent-soft` 底色 + 强调色文字 + 600 字重（悬停 / 聚焦加深至 22% 强调色），页签列表当前项保留尾部 ✓ 与 `aria-checked="true"`；其他带勾选的菜单项（当前搜索配置、启用的开关等）同步获得整行高亮。
+- **验证**：`node --check`、`standalone-ui-smoke` 44/44（新增「active file tab highlight: strip accent state + tab list checked row」回归，覆盖两处高亮与经列表切换的联动）、`run-all.ps1` 9 步全过；隔离 DSH Web 真机（`test-home` verify profile + headless Edge/CDP，真实第四栏 OOPIF）7/7 PASS（三页签页签条高亮、点击切换、页签列表整行高亮、经列表切换联动、透明模式仍可见、`diag.errors=[]`/零运行时异常），证据 `tmp/evidence/tab-active-highlight/`。
+
 ### Markdown 预览列表层级（功能，2026-12-25）
 
 - **新增**：markdown 预览的列表支持「写法即层级」缩进渲染，最多 5 层（超出封顶第 5 层）：

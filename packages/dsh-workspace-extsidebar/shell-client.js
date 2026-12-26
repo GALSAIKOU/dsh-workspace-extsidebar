@@ -77,6 +77,17 @@ window.__ModuleLoader__.load({
       "menu.openInWorkspace": "在工作区内打开",
       "menu.openInWorkspaceFailed": "无法在工作区内打开文件",
       "menu.openInWorkspaceConceded": "第四栏因窗口过窄暂时让位；请拉宽窗口后重试",
+      "float.title": "浮窗",
+      "float.dock": "收回页签",
+      "float.dockAria": "收回页签「{name}」",
+      "float.close": "关闭浮窗",
+      "float.closeAria": "关闭浮窗「{name}」",
+      "float.dropHint": "松开鼠标，将页签浮出为浮窗",
+      "float.loading": "正在打开浮窗…",
+      "float.loadError": "浮窗加载失败：{message}",
+      "float.retry": "重试",
+      "float.detachRejected": "无法浮出页签",
+      "float.unsaved": "有未保存的修改",
     };
     const en = {
       "footer.label": "Workspace Sidebar",
@@ -103,6 +114,17 @@ window.__ModuleLoader__.load({
       "menu.openInWorkspace": "Open in workspace",
       "menu.openInWorkspaceFailed": "Could not open the file in the workspace",
       "menu.openInWorkspaceConceded": "The fourth region was conceded for width; widen the window and try again",
+      "float.title": "Floating window",
+      "float.dock": "Dock tab",
+      "float.dockAria": "Dock tab “{name}”",
+      "float.close": "Close floating window",
+      "float.closeAria": "Close “{name}”",
+      "float.dropHint": "Release to float this tab as a window",
+      "float.loading": "Opening floating window…",
+      "float.loadError": "Floating window failed to load: {message}",
+      "float.retry": "Retry",
+      "float.detachRejected": "Could not float this tab",
+      "float.unsaved": "Unsaved changes",
     };
 
     function service(ctx, name) {
@@ -270,7 +292,7 @@ window.__ModuleLoader__.load({
           } else if (field === "appearance") {
             if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
             const appearance = {};
-            if (value.opacity === "opaque" || value.opacity === "semi" || value.opacity === "transparent") appearance.opacity = value.opacity;
+            if (typeof value.opacity === "number" && Number.isFinite(value.opacity)) appearance.opacity = Math.round(Math.min(100, Math.max(0, value.opacity)));
             if (value.wallpaper === "page" || value.wallpaper === "custom" || value.wallpaper === "none") appearance.wallpaper = value.wallpaper;
             if (typeof value.image === "string") appearance.image = value.image.length > 3 * 1024 * 1024 ? "" : value.image;
             if (typeof value.veil === "number" && Number.isFinite(value.veil)) appearance.veil = Math.min(1, Math.max(0, value.veil));
@@ -289,6 +311,628 @@ window.__ModuleLoader__.load({
       } catch {
         /* preference still applies to the embedded UI */
       }
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Floating file windows (host-level overlay layer)                     *
+     * ------------------------------------------------------------------ */
+
+    const FLOATS_PREFIX = `${PERSIST_PREFIX}floats.`;
+    const FLOAT_MIN_WIDTH = 320;
+    const FLOAT_MIN_HEIGHT = 220;
+    const FLOAT_DEFAULT_WIDTH = 600;
+    const FLOAT_DEFAULT_HEIGHT = 440;
+    const FLOAT_CASCADE_X = 160;
+    const FLOAT_CASCADE_Y = 120;
+    const FLOAT_CASCADE_STEP = 24;
+    const FLOAT_CAPTION_CLEARANCE = 20;
+
+    function floatBaseName(path) {
+      const trimmed = String(path || "").replace(/[\\/]+$/, "");
+      const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+      return at === -1 ? trimmed : trimmed.slice(at + 1);
+    }
+
+    /** Validate and normalize a floating tab's file descriptor. */
+    function normalizeFloatRow(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const path = typeof raw.path === "string" ? raw.path : "";
+      if (path === "" || path.length > 4096) return null;
+      const external = raw.external === true;
+      const token = external && typeof raw.token === "string" && raw.token !== "" ? raw.token : undefined;
+      if (external && token === undefined) return null;
+      const key = typeof raw.key === "string" && raw.key !== "" && raw.key.length <= 1024 ? raw.key : "file:" + path;
+      const cursorLine =
+        typeof raw.cursorLine === "number" && Number.isFinite(raw.cursorLine) && raw.cursorLine > 0
+          ? Math.floor(raw.cursorLine)
+          : 1;
+      return {
+        key,
+        type: "file",
+        kind: "file",
+        path,
+        external,
+        token,
+        name: typeof raw.name === "string" && raw.name !== "" ? raw.name : floatBaseName(path),
+        cursorLine,
+      };
+    }
+
+    function normalizeFloatRect(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const x = Number(raw.x);
+      const y = Number(raw.y);
+      const width = Number(raw.width);
+      const height = Number(raw.height);
+      if (![x, y, width, height].every((value) => Number.isFinite(value))) return null;
+      return {
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.max(FLOAT_MIN_WIDTH, Math.round(width)),
+        height: Math.max(FLOAT_MIN_HEIGHT, Math.round(height)),
+      };
+    }
+
+    /** Editing snapshot transferred with a floating tab (never persisted). */
+    function normalizeFloatDraft(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const draft = typeof raw.draft === "string" ? raw.draft : null;
+      const baselineText = typeof raw.baselineText === "string" ? raw.baselineText : null;
+      if (draft === null || baselineText === null) return null;
+      const dirty = raw.dirty === true || draft !== baselineText;
+      return {
+        editing: raw.editing === true || dirty,
+        draft,
+        baselineText,
+        baselineMtime:
+          typeof raw.baselineMtime === "number" && Number.isFinite(raw.baselineMtime)
+            ? raw.baselineMtime
+            : undefined,
+        dirty,
+      };
+    }
+
+    function floatViewportBounds() {
+      let top = 0;
+      try {
+        const root = document.documentElement;
+        if (root && root.hasAttribute && root.hasAttribute("data-windows-titlebar") && !root.hasAttribute("data-fullscreen")) {
+          const caption = parseFloat(root.style.getPropertyValue("--dsh-windows-titlebar-height"));
+          top = (Number.isFinite(caption) ? caption : 0) + FLOAT_CAPTION_CLEARANCE;
+        }
+      } catch {
+        top = 0;
+      }
+      const width = typeof window !== "undefined" && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
+      const height = typeof window !== "undefined" && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
+      return { top, width: Math.max(0, width), height: Math.max(0, height) };
+    }
+
+    /** Project a rectangle into the viewport without mutating its record. */
+    function fitFloatRect(rect, bounds) {
+      const area = bounds || floatViewportBounds();
+      const widthLimit = Math.max(1, area.width);
+      const heightLimit = Math.max(1, area.height - area.top);
+      const minWidth = Math.min(FLOAT_MIN_WIDTH, widthLimit);
+      const minHeight = Math.min(FLOAT_MIN_HEIGHT, heightLimit);
+      const rawWidth = Number(rect && rect.width);
+      const rawHeight = Number(rect && rect.height);
+      const rawX = Number(rect && rect.x);
+      const rawY = Number(rect && rect.y);
+      const width = Math.max(minWidth, Math.min(Number.isFinite(rawWidth) ? rawWidth : minWidth, widthLimit));
+      const height = Math.max(minHeight, Math.min(Number.isFinite(rawHeight) ? rawHeight : minHeight, heightLimit));
+      const maxX = Math.max(0, area.width - width);
+      const maxY = Math.max(area.top, area.height - height);
+      const x = Math.max(0, Math.min(Number.isFinite(rawX) ? rawX : 0, maxX));
+      const y = Math.max(area.top, Math.min(Number.isFinite(rawY) ? rawY : area.top, maxY));
+      return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+    }
+
+    function moveFloatRect(start, dx, dy, bounds) {
+      return fitFloatRect({ ...start, x: start.x + dx, y: start.y + dy }, bounds);
+    }
+
+    function resizeFloatRect(start, corner, dx, dy, bounds) {
+      const area = bounds || floatViewportBounds();
+      const minWidth = Math.min(FLOAT_MIN_WIDTH, Math.max(1, area.width));
+      const minHeight = Math.min(FLOAT_MIN_HEIGHT, Math.max(1, area.height - area.top));
+      let left = start.x;
+      let right = start.x + start.width;
+      let top = start.y;
+      let bottom = start.y + start.height;
+      const dir = String(corner || "se");
+      if (dir.indexOf("e") !== -1) right = Math.min(area.width, Math.max(left + minWidth, right + dx));
+      if (dir.indexOf("w") !== -1) left = Math.max(0, Math.min(right - minWidth, left + dx));
+      if (dir.indexOf("s") !== -1) bottom = Math.min(area.height, Math.max(top + minHeight, bottom + dy));
+      if (dir.indexOf("n") !== -1) top = Math.max(area.top, Math.min(bottom - minHeight, top + dy));
+      return { x: Math.round(left), y: Math.round(top), width: Math.round(right - left), height: Math.round(bottom - top) };
+    }
+
+    function newFloatRect(bounds, existing, drop) {
+      const area = bounds || floatViewportBounds();
+      const usableWidth = Math.max(1, area.width);
+      const usableHeight = Math.max(1, area.height - area.top);
+      const minWidth = Math.min(FLOAT_MIN_WIDTH, usableWidth);
+      const minHeight = Math.min(FLOAT_MIN_HEIGHT, usableHeight);
+      const width = Math.max(
+        minWidth,
+        Math.min(Math.max(minWidth, Math.min(FLOAT_DEFAULT_WIDTH, usableWidth * 0.5)), usableWidth),
+      );
+      const height = Math.max(
+        minHeight,
+        Math.min(Math.max(minHeight, Math.min(FLOAT_DEFAULT_HEIGHT, usableHeight * 0.62)), usableHeight),
+      );
+      let x;
+      let y;
+      if (drop && Number.isFinite(drop.x) && Number.isFinite(drop.y)) {
+        x = drop.x - width / 2;
+        y = drop.y - 18;
+      } else {
+        const count = Array.isArray(existing) ? existing.length : 0;
+        x = Math.min(FLOAT_CASCADE_X, Math.max(0, area.width - width)) + count * FLOAT_CASCADE_STEP;
+        y = area.top + Math.min(FLOAT_CASCADE_Y, Math.max(0, usableHeight - height)) + count * FLOAT_CASCADE_STEP;
+      }
+      return fitFloatRect({ x, y, width, height }, area);
+    }
+
+    function normalizeFloatList(rawList, workspaceId) {
+      const out = [];
+      const seen = new Set();
+      if (!Array.isArray(rawList)) return out;
+      for (const item of rawList) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const itemWorkspace =
+          typeof item.workspaceId === "string" && item.workspaceId !== "" ? item.workspaceId : workspaceId;
+        if (workspaceId && itemWorkspace !== workspaceId) continue;
+        const row = normalizeFloatRow(item.row);
+        const rect = normalizeFloatRect(item.rect);
+        if (row === null || rect === null) continue;
+        let id = typeof item.id === "string" && item.id !== "" && item.id.length <= 200 ? item.id : `float-${createBridgeId()}`;
+        while (seen.has(id)) id = `float-${createBridgeId()}`;
+        seen.add(id);
+        out.push({
+          id,
+          workspaceId: itemWorkspace,
+          row,
+          rect,
+          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+        });
+      }
+      return out;
+    }
+
+    function readWorkspaceFloats(workspaceId) {
+      if (typeof workspaceId !== "string" || workspaceId === "") return [];
+      try {
+        const raw = localStorage.getItem(FLOATS_PREFIX + workspaceId);
+        if (typeof raw !== "string" || raw === "") return [];
+        const parsed = JSON.parse(raw);
+        const list = parsed && typeof parsed === "object" && Array.isArray(parsed.floats) ? parsed.floats : [];
+        return normalizeFloatList(list, workspaceId);
+      } catch {
+        return [];
+      }
+    }
+
+    function writeWorkspaceFloats(workspaceId, list) {
+      if (typeof workspaceId !== "string" || workspaceId === "") return;
+      try {
+        if (!Array.isArray(list) || list.length === 0) {
+          localStorage.removeItem(FLOATS_PREFIX + workspaceId);
+          return;
+        }
+        localStorage.setItem(FLOATS_PREFIX + workspaceId, JSON.stringify({ version: 1, floats: list }));
+      } catch {
+        /* floats still stay open in memory for this page */
+      }
+    }
+
+    const floatStoreSource = createSource({ byWorkspace: {}, activeWorkspaceId: null });
+    const floatDragSource = createSource({ active: false });
+    const endpointSource = createSource({
+      status: "idle",
+      url: "",
+      token: "",
+      origin: "",
+      container: "direct",
+      workspaces: [],
+      error: "",
+    });
+    const floatAppearanceSource = createSource({
+      theme: "light",
+      resolvedTheme: "light",
+      lang: "zh",
+      locale: "zh",
+    });
+    const floatInitialPayloads = new Map();
+
+    function ensureFloatsLoaded(workspaceId) {
+      if (typeof workspaceId !== "string" || workspaceId === "") return [];
+      const snapshot = floatStoreSource.getSnapshot();
+      if (Object.prototype.hasOwnProperty.call(snapshot.byWorkspace, workspaceId)) {
+        return snapshot.byWorkspace[workspaceId] || [];
+      }
+      const loaded = readWorkspaceFloats(workspaceId);
+      const byWorkspace = { ...snapshot.byWorkspace, [workspaceId]: loaded };
+      floatStoreSource.set({ byWorkspace, activeWorkspaceId: snapshot.activeWorkspaceId });
+      return loaded;
+    }
+
+    function storeWorkspaceFloats(workspaceId, list) {
+      const snapshot = floatStoreSource.getSnapshot();
+      const byWorkspace = { ...snapshot.byWorkspace };
+      if (Array.isArray(list) && list.length > 0) byWorkspace[workspaceId] = list;
+      else delete byWorkspace[workspaceId];
+      floatStoreSource.set({ byWorkspace, activeWorkspaceId: snapshot.activeWorkspaceId });
+    }
+
+    function setWorkspaceFloats(workspaceId, list) {
+      writeWorkspaceFloats(workspaceId, list);
+      storeWorkspaceFloats(workspaceId, list);
+    }
+
+    function syncFloatsForWorkspace(workspaceId) {
+      const snapshot = floatStoreSource.getSnapshot();
+      const active = typeof workspaceId === "string" && workspaceId !== "" ? workspaceId : null;
+      let byWorkspace = snapshot.byWorkspace;
+      if (active !== null && !Object.prototype.hasOwnProperty.call(byWorkspace, active)) {
+        byWorkspace = { ...byWorkspace, [active]: readWorkspaceFloats(active) };
+      }
+      if (byWorkspace === snapshot.byWorkspace && snapshot.activeWorkspaceId === active) return;
+      floatStoreSource.set({ byWorkspace, activeWorkspaceId: active });
+    }
+
+    function raiseFloatRecord(workspaceId, id) {
+      const list = ensureFloatsLoaded(workspaceId).slice();
+      const at = list.findIndex((item) => item.id === id);
+      if (at === -1 || at === list.length - 1) return;
+      const [record] = list.splice(at, 1);
+      list.push(record);
+      setWorkspaceFloats(workspaceId, list);
+    }
+
+    function updateFloatRect(workspaceId, id, rect) {
+      const list = ensureFloatsLoaded(workspaceId).slice();
+      const at = list.findIndex((item) => item.id === id);
+      if (at === -1) return;
+      const next = fitFloatRect(rect, floatViewportBounds());
+      const current = list[at];
+      if (
+        current.rect.x === next.x &&
+        current.rect.y === next.y &&
+        current.rect.width === next.width &&
+        current.rect.height === next.height
+      ) {
+        return;
+      }
+      list[at] = { ...current, rect: next };
+      setWorkspaceFloats(workspaceId, list);
+    }
+
+    function removeFloatRecord(workspaceId, id) {
+      floatInitialPayloads.delete(id);
+      const list = ensureFloatsLoaded(workspaceId).filter((item) => item.id !== id);
+      setWorkspaceFloats(workspaceId, list);
+    }
+
+    function floatEndpointUrl(payload) {
+      const value = payload && typeof payload.url === "string" ? payload.url : "";
+      if (value === "") return "";
+      return value.endsWith("/") ? value : `${value}/`;
+    }
+
+    function publishDaemonEndpoint(payload, container) {
+      if (!payload || typeof payload.token !== "string" || payload.token === "") return;
+      const url = floatEndpointUrl(payload);
+      if (url === "") return;
+      let origin = "";
+      try {
+        origin = new URL(url, location.href).origin;
+      } catch {
+        return;
+      }
+      const nextContainer = container === "proxy" ? "proxy" : "direct";
+      const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces : [];
+      const prev = endpointSource.getSnapshot();
+      if (
+        prev.status === "ready" &&
+        prev.url === url &&
+        prev.token === payload.token &&
+        prev.origin === origin &&
+        prev.container === nextContainer
+      ) {
+        return;
+      }
+      endpointSource.set({
+        status: "ready",
+        url,
+        token: payload.token,
+        origin,
+        container: nextContainer,
+        workspaces,
+        error: "",
+      });
+    }
+
+    let endpointInFlight = null;
+    function ensureDaemonEndpoint() {
+      const current = endpointSource.getSnapshot();
+      if (current.status === "ready" && current.token !== "" && current.url !== "") return Promise.resolve(current);
+      if (endpointInFlight !== null) return endpointInFlight;
+      endpointSource.set({ ...current, status: "loading", error: "" });
+      endpointInFlight = (async () => {
+        try {
+          const response = await fetch("/workspace-region/daemon/bootstrap", {
+            method: "GET",
+            credentials: "same-origin",
+            headers: {
+              accept: "application/json",
+              "x-wsr-strategy": isLikelyLocalPage() ? "direct" : "proxy",
+            },
+          });
+          let payload = null;
+          try {
+            payload = await response.json();
+          } catch {
+            payload = null;
+          }
+          if (
+            !response.ok ||
+            !payload ||
+            payload.ok !== true ||
+            payload.state === "no-workspace" ||
+            typeof payload.url !== "string" ||
+            payload.url === "" ||
+            typeof payload.token !== "string" ||
+            payload.token === ""
+          ) {
+            const message =
+              payload && payload.error && typeof payload.error.message === "string" && payload.error.message !== ""
+                ? payload.error.message
+                : `HTTP ${response.status}`;
+            endpointSource.set({ ...endpointSource.getSnapshot(), status: "error", error: message });
+            return endpointSource.getSnapshot();
+          }
+          publishDaemonEndpoint(payload, payload.container === "proxy" ? "proxy" : "direct");
+          return endpointSource.getSnapshot();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          endpointSource.set({ ...endpointSource.getSnapshot(), status: "error", error: message });
+          return endpointSource.getSnapshot();
+        } finally {
+          endpointInFlight = null;
+        }
+      })();
+      return endpointInFlight;
+    }
+
+    function readFloatAppearance() {
+      const themeCtx = readThemeContext(activeCtx);
+      const localeCtx = readLocaleContext(activeCtx);
+      return {
+        theme: themeCtx.resolvedTheme,
+        resolvedTheme: themeCtx.resolvedTheme,
+        lang: localeCtx.lang,
+        locale: localeCtx.locale,
+      };
+    }
+
+    function refreshFloatAppearance() {
+      const next = readFloatAppearance();
+      const prev = floatAppearanceSource.getSnapshot();
+      if (
+        prev.theme === next.theme &&
+        prev.resolvedTheme === next.resolvedTheme &&
+        prev.lang === next.lang &&
+        prev.locale === next.locale
+      ) {
+        return;
+      }
+      floatAppearanceSource.set(next);
+    }
+
+    function buildFloatContext(record) {
+      const appearance = floatAppearanceSource.getSnapshot();
+      const region = regionSource.getSnapshot();
+      const same = region.workspaceId === record.workspaceId;
+      return {
+        protocol: 1,
+        workspaceId: record.workspaceId,
+        title: same && typeof region.workspaceTitle === "string" ? region.workspaceTitle : "",
+        workspacePath: same && typeof region.workspacePath === "string" ? region.workspacePath : "",
+        activeSessionId: same && typeof region.activeSessionId === "string" ? region.activeSessionId : null,
+        theme: appearance.theme,
+        resolvedTheme: appearance.resolvedTheme,
+        lang: appearance.lang,
+        locale: appearance.locale,
+        width: null,
+        preference: null,
+        shown: true,
+        canShow: true,
+        wallpaper: { active: false, image: "", imageLen: 0, x: 0, y: 0, width: 0, height: 0 },
+        legacy: null,
+        openPath: "",
+        floatMode: true,
+      };
+    }
+
+    function floatFrameUrl(endpoint) {
+      if (!endpoint || endpoint.status !== "ready" || typeof endpoint.url !== "string" || endpoint.url === "") return "";
+      try {
+        const url = new URL(endpoint.url, location.href);
+        url.searchParams.set("wsr_float", "1");
+        return url.toString();
+      } catch {
+        return "";
+      }
+    }
+
+    let floatDragState = null;
+
+    function setFloatDrag(next) {
+      floatDragState = next || null;
+      const active = floatDragState !== null;
+      if (floatDragSource.getSnapshot().active !== active) floatDragSource.set({ active });
+    }
+
+    let shellMainPost = null;
+
+    function postToMainGuest(type, payload) {
+      if (typeof shellMainPost !== "function") return false;
+      try {
+        shellMainPost(type, payload);
+        return true;
+      } catch (error) {
+        reportError("float-post", error);
+        return false;
+      }
+    }
+
+    function installFloatDragCapture() {
+      if (typeof window === "undefined" || !window || typeof window.addEventListener !== "function") {
+        return () => {};
+      }
+      const onDragOver = (event) => {
+        if (!floatDragState) return;
+        try {
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        } catch {
+          /* ignore drop effect failures */
+        }
+        try {
+          event.preventDefault();
+        } catch {
+          /* ignore */
+        }
+        try {
+          if (typeof event.stopPropagation === "function") event.stopPropagation();
+        } catch {
+          /* ignore */
+        }
+      };
+      const onDrop = (event) => {
+        if (!floatDragState) return;
+        const drag = floatDragState;
+        try {
+          event.preventDefault();
+        } catch {
+          /* ignore */
+        }
+        try {
+          if (typeof event.stopPropagation === "function") event.stopPropagation();
+        } catch {
+          /* ignore */
+        }
+        setFloatDrag(null);
+        const x = typeof event.clientX === "number" && Number.isFinite(event.clientX) ? event.clientX : undefined;
+        const y = typeof event.clientY === "number" && Number.isFinite(event.clientY) ? event.clientY : undefined;
+        postToMainGuest("wsr:float-drop", { workspaceId: drag.workspaceId, key: drag.key, x, y });
+      };
+      window.addEventListener("dragover", onDragOver, true);
+      window.addEventListener("drop", onDrop, true);
+      return () => {
+        try {
+          window.removeEventListener("dragover", onDragOver, true);
+          window.removeEventListener("drop", onDrop, true);
+        } catch {
+          /* ignore */
+        }
+        if (floatDragState) setFloatDrag(null);
+      };
+    }
+
+    const pendingFloatRestores = new Map();
+    let shellFloatFlush = null;
+
+    function queueFloatRestore(workspaceId, payload) {
+      if (typeof workspaceId !== "string" || workspaceId === "") return;
+      const list = pendingFloatRestores.get(workspaceId) || [];
+      list.push(payload);
+      pendingFloatRestores.set(workspaceId, list);
+    }
+
+    function takePendingFloatRestore(workspaceId) {
+      const list = pendingFloatRestores.get(workspaceId);
+      if (!Array.isArray(list) || list.length === 0) return null;
+      const payload = list.shift();
+      if (list.length === 0) pendingFloatRestores.delete(workspaceId);
+      return payload || null;
+    }
+
+    function dockFloatToMain(record, payload) {
+      if (!record || typeof record !== "object") return;
+      if (typeof record.workspaceId !== "string" || typeof record.id !== "string") return;
+      const data = payload && typeof payload === "object" ? payload : {};
+      const row = normalizeFloatRow(data.row) || normalizeFloatRow(record.row);
+      if (row === null) return;
+      const draft = normalizeFloatDraft(data.draft);
+      removeFloatRecord(record.workspaceId, record.id);
+      queueFloatRestore(record.workspaceId, { workspaceId: record.workspaceId, row, draft: draft || null });
+      const region = regionSource.getSnapshot();
+      if (region.workspaceId === record.workspaceId) {
+        if (region.shown !== true) {
+          try {
+            toggleRegion(activeCtx, true);
+          } catch (error) {
+            reportError("float-dock-toggle", error);
+          }
+        }
+        if (typeof shellFloatFlush === "function") {
+          try {
+            shellFloatFlush();
+          } catch (error) {
+            reportError("float-dock-flush", error);
+          }
+        }
+      }
+    }
+
+    /** Handle float messages from the main (fourth-column) guest. */
+    function handleMainFloatMessage(data, postBack) {
+      if (!data || typeof data !== "object") return;
+      const type = data.type;
+      const region = regionSource.getSnapshot();
+      if (type === "wsr:float-drag-start") {
+        if (typeof data.key !== "string" || data.key === "") return;
+        if (typeof data.workspaceId === "string" && data.workspaceId !== "" && data.workspaceId !== region.workspaceId) return;
+        if (typeof region.workspaceId !== "string" || region.workspaceId === "") return;
+        setFloatDrag({ workspaceId: region.workspaceId, key: data.key });
+        return;
+      }
+      if (type === "wsr:float-drag-end") {
+        const drag = floatDragState;
+        if (!drag) return;
+        if (typeof data.key === "string" && data.key !== "" && drag.key !== data.key) return;
+        setFloatDrag(null);
+        return;
+      }
+      if (type !== "wsr:float-detach-request") return;
+      const requestId = typeof data.requestId === "string" && data.requestId.length <= 200 ? data.requestId : "";
+      const workspaceId = typeof data.workspaceId === "string" ? data.workspaceId : "";
+      const row = normalizeFloatRow(data.row);
+      const reject = (error) => {
+        if (requestId !== "" && typeof postBack === "function") {
+          postBack("wsr:float-detach-rejected", { requestId, error });
+        }
+      };
+      if (requestId === "" || workspaceId === "" || workspaceId !== region.workspaceId || row === null) {
+        reject("invalid");
+        return;
+      }
+      const existing = ensureFloatsLoaded(workspaceId).slice();
+      const drop =
+        data.drop && typeof data.drop === "object" && Number.isFinite(data.drop.x) && Number.isFinite(data.drop.y)
+          ? { x: data.drop.x, y: data.drop.y }
+          : null;
+      const rect = newFloatRect(floatViewportBounds(), existing, drop);
+      const id = `float-${createBridgeId()}`;
+      const record = { id, workspaceId, row, rect, createdAt: Date.now() };
+      existing.push(record);
+      const draft = normalizeFloatDraft(data.draft);
+      if (draft !== null) floatInitialPayloads.set(id, draft);
+      setWorkspaceFloats(workspaceId, existing);
+      setFloatDrag(null);
+      if (typeof postBack === "function") postBack("wsr:float-detached", { requestId, id, rect });
     }
 
     function diagWrite(patch) {
@@ -647,6 +1291,24 @@ window.__ModuleLoader__.load({
         (result) => answer(result !== null && result !== undefined && result.ok === true, "failed"),
         () => answer(false, "failed"),
       );
+    }
+
+    function openUrlFromUi(data) {
+      const raw = typeof data?.url === "string" ? data.url.trim() : "";
+      if (raw === "" || raw.length > 4096 || /[\u0000-\u001f\u007f]/.test(raw)) return false;
+      let parsed;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        return false;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      try {
+        window.open(parsed.href, "_blank", "noopener,noreferrer");
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     function listApplicationsFromUi(ctx, data, region, reply) {
@@ -1092,6 +1754,645 @@ window.__ModuleLoader__.load({
       ].join("\n");
     }
 
+    function floatStyle() {
+      return [
+        ".wsr-floatLayer{position:fixed;top:0;left:0;width:0;height:0;z-index:65;pointer-events:none}",
+        ".wsr-floatGroup{display:block}",
+        ".wsr-floatGroup[hidden]{display:none}",
+        ".wsr-floatPanel{position:fixed;display:flex;flex-direction:column;min-width:0;min-height:0;box-sizing:border-box;overflow:hidden;border:.5px solid var(--dsw-alias-border-l2,rgba(255,255,255,.14));border-radius:var(--dsw-radius-panel,12px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#1c2027));color:var(--dsw-alias-label-primary,#e6ebf2);box-shadow:var(--dsw-elevation-prominent,0 16px 48px rgba(0,0,0,.38));pointer-events:auto;touch-action:none;-webkit-app-region:no-drag}",
+        ".wsr-floatPanel[data-dragging='true']{user-select:none}",
+        ".wsr-floatHead{display:flex;align-items:center;gap:6px;flex:none;height:34px;padding:0 6px 0 10px;box-sizing:border-box;background:var(--dsw-alias-bg-subtle,var(--dsw-alias-bg-base,#242831));border-bottom:.5px solid var(--dsw-alias-border-l2,rgba(255,255,255,.1));cursor:grab;user-select:none;touch-action:none}",
+        ".wsr-floatHead:active{cursor:grabbing}",
+        ".wsr-floatTitle{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;line-height:18px}",
+        ".wsr-floatDirty{flex:none;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-warn-primary,#f59e0b)}",
+        ".wsr-floatBtn{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#aab3c2);cursor:pointer}",
+        ".wsr-floatBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08));color:var(--dsw-alias-label-primary,#fff)}",
+        ".wsr-floatBtn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#2563eb));outline-offset:1px}",
+        ".wsr-floatBody{position:relative;flex:1 1 auto;min-height:0;min-width:0;background:var(--dsw-alias-bg-base,#14171c)}",
+        ".wsr-floatFrame{display:block;width:100%;height:100%;border:0;background:transparent}",
+        ".wsr-floatFrame[data-ready='false']{visibility:hidden;pointer-events:none}",
+        ".wsr-floatStatus{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;box-sizing:border-box;text-align:center;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#9aa6b8);background:var(--dsw-alias-bg-layer-2,#1c2027)}",
+        ".wsr-floatStatusBtn{appearance:none;border:.5px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.08));color:inherit;font:inherit;font-size:12px;line-height:16px;padding:5px 10px;cursor:pointer}",
+        ".wsr-floatCorner{position:absolute;width:16px;height:16px;z-index:3;touch-action:none}",
+        ".wsr-floatCorner[data-corner='nw']{top:0;left:0;cursor:nwse-resize}",
+        ".wsr-floatCorner[data-corner='ne']{top:0;right:0;cursor:nesw-resize}",
+        ".wsr-floatCorner[data-corner='sw']{bottom:0;left:0;cursor:nesw-resize}",
+        ".wsr-floatCorner[data-corner='se']{right:0;bottom:0;cursor:nwse-resize}",
+        ".wsr-floatCorner[data-corner='se']::after{content:'';position:absolute;right:4px;bottom:4px;width:8px;height:8px;border-right:1.5px solid var(--dsw-alias-label-tertiary,#7c8798);border-bottom:1.5px solid var(--dsw-alias-label-tertiary,#7c8798);border-bottom-right-radius:2px;opacity:.7}",
+        ".wsr-floatPanel[data-dragging='true'] .wsr-floatBody::after{content:'';position:absolute;inset:0;z-index:4;pointer-events:auto}",
+        ".wsr-floatDropHint{position:fixed;left:50%;top:96px;transform:translateX(-50%);z-index:66;padding:8px 14px;border-radius:999px;border:.5px solid var(--dsw-alias-border-l2,rgba(255,255,255,.16));background:var(--dsw-alias-bg-layer-2,#1c2027);color:var(--dsw-alias-label-primary,#e6ebf2);box-shadow:var(--dsw-elevation-prominent,0 12px 32px rgba(0,0,0,.32));font-size:12px;line-height:18px;white-space:nowrap;pointer-events:none}",
+      ].join("\n");
+    }
+
+    function FloatGlyph(props) {
+      const size = props && props.size ? props.size : 14;
+      if (props && props.name === "close") {
+        return h(
+          "svg",
+          { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
+          h("path", { d: "M4 4l8 8M12 4l-8 8", stroke: "currentColor", strokeWidth: "1.4", strokeLinecap: "round" }),
+        );
+      }
+      return h(
+        "svg",
+        { viewBox: "0 0 16 16", width: size, height: size, "aria-hidden": true, fill: "none", focusable: "false" },
+        h("rect", { x: "2.4", y: "2.8", width: "11.2", height: "10.4", rx: "2", stroke: "currentColor", strokeWidth: "1.3" }),
+        h("path", { d: "M8 5.4v4.4M6 8l2 2 2-2", stroke: "currentColor", strokeWidth: "1.3", strokeLinecap: "round", strokeLinejoin: "round" }),
+      );
+    }
+
+    function FloatPanel(props) {
+      const record = props.record;
+      const endpoint = props.endpoint;
+      const bounds = props.bounds;
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const [phase, setPhase] = useState("loading");
+      const [error, setError] = useState("");
+      const [dirty, setDirty] = useState(false);
+      const [reloadKey, setReloadKey] = useState(0);
+      const [preview, setPreview] = useState(null);
+      const [dragging, setDragging] = useState(false);
+      const iframeRef = useRef(null);
+      const readyRef = useRef(false);
+      const propsRef = useRef(props);
+      propsRef.current = props;
+      const recordRef = useRef(record);
+      recordRef.current = record;
+      const endpointRef = useRef(endpoint);
+      endpointRef.current = endpoint;
+      const boundsRef = useRef(bounds);
+      boundsRef.current = bounds;
+      const handleMessageRef = useRef(null);
+      const gestureRef = useRef(null);
+      const endGestureRef = useRef(null);
+      const dockTimerRef = useRef(null);
+      const appearance = useSource(floatAppearanceSource);
+
+      function frameUrl() {
+        return floatFrameUrl(endpointRef.current || endpoint);
+      }
+
+      function postToFloat(message) {
+        const frame = iframeRef.current;
+        const ep = endpointRef.current;
+        if (!frame || !frame.contentWindow || !ep || ep.status !== "ready" || ep.origin === "") return false;
+        try {
+          frame.contentWindow.postMessage(message, ep.origin);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function sendInit() {
+        const ep = endpointRef.current;
+        if (!ep || ep.status !== "ready" || typeof ep.token !== "string" || ep.token === "") return;
+        const current = recordRef.current;
+        const initial =
+          typeof propsRef.current.getFloatInitial === "function"
+            ? propsRef.current.getFloatInitial(current.id)
+            : floatInitialPayloads.get(current.id) || null;
+        postToFloat({
+          type: "wsr:init",
+          protocol: 1,
+          token: ep.token,
+          context: buildFloatContext(current),
+          float: { id: current.id, workspaceId: current.workspaceId, row: current.row, draft: initial || null },
+        });
+      }
+
+      function sendContext() {
+        if (!readyRef.current) return;
+        postToFloat({ type: "wsr:context", protocol: 1, context: buildFloatContext(recordRef.current) });
+      }
+
+      function clearDockTimer() {
+        if (dockTimerRef.current !== null) {
+          try {
+            clearTimeout(dockTimerRef.current);
+          } catch {
+            /* ignore */
+          }
+          dockTimerRef.current = null;
+        }
+      }
+
+      handleMessageRef.current = (data) => {
+        if (!data || typeof data !== "object" || typeof data.type !== "string") return;
+        if (data.type === "wsr:ui-ready") {
+          readyRef.current = true;
+          setPhase("ready");
+          setError("");
+          sendInit();
+          return;
+        }
+        if (data.type === "wsr:persist-prefs") {
+          if (typeof propsRef.current.persistPrefs === "function") propsRef.current.persistPrefs(data.prefs);
+          return;
+        }
+        if (data.type === "wsr:float-state") {
+          if (data.id === recordRef.current.id) setDirty(data.dirty === true);
+          return;
+        }
+        if (data.type === "wsr:float-closed") {
+          if (data.id === recordRef.current.id && typeof propsRef.current.closeFloat === "function") {
+            propsRef.current.closeFloat(recordRef.current);
+          }
+          return;
+        }
+        if (data.type === "wsr:float-dock-payload") {
+          if (data.id === recordRef.current.id && typeof propsRef.current.dockFloat === "function") {
+            clearDockTimer();
+            propsRef.current.dockFloat(recordRef.current, data);
+          }
+        }
+      };
+
+      useEffect(() => {
+        const onMessage = (event) => {
+          const frame = iframeRef.current;
+          if (!frame || !frame.contentWindow || event.source !== frame.contentWindow) return;
+          const ep = endpointRef.current;
+          if (!ep || ep.origin === "" || event.origin !== ep.origin) return;
+          if (typeof handleMessageRef.current === "function") handleMessageRef.current(event.data);
+        };
+        window.addEventListener("message", onMessage);
+        return () => {
+          window.removeEventListener("message", onMessage);
+          clearDockTimer();
+          if (typeof endGestureRef.current === "function") endGestureRef.current();
+        };
+      }, []);
+
+      useEffect(() => {
+        readyRef.current = false;
+        setPhase("loading");
+        setError("");
+        setDirty(false);
+        setPreview(null);
+        setDragging(false);
+        clearDockTimer();
+      }, [reloadKey, endpoint.url, endpoint.token]);
+
+      useEffect(() => {
+        const url = frameUrl();
+        if (!url || phase !== "loading") return undefined;
+        const timer = setTimeout(() => {
+          if (!readyRef.current) {
+            setPhase("error");
+            setError("timeout");
+          }
+        }, 12000);
+        return () => clearTimeout(timer);
+      }, [phase, endpoint.url, endpoint.token, reloadKey]);
+
+      useEffect(() => {
+        if (endpoint.status === "idle" && typeof propsRef.current.ensureEndpoint === "function") {
+          propsRef.current.ensureEndpoint();
+        }
+      }, [endpoint.status]);
+
+      const appearanceKey = `${appearance.theme}|${appearance.lang}|${appearance.locale}`;
+      useEffect(() => {
+        sendContext();
+      }, [appearanceKey, endpoint.token, endpoint.url]);
+
+      useEffect(() => {
+        const frame = iframeRef.current;
+        if (!frame || typeof frame.addEventListener !== "function") return undefined;
+        const raise = () => {
+          if (typeof propsRef.current.raiseFloat === "function") {
+            propsRef.current.raiseFloat(recordRef.current.workspaceId, recordRef.current.id);
+          }
+        };
+        const onWindowBlur = () => {
+          setTimeout(() => {
+            if (document.activeElement === frame) raise();
+          }, 0);
+        };
+        frame.addEventListener("focus", raise);
+        window.addEventListener("blur", onWindowBlur);
+        return () => {
+          frame.removeEventListener("focus", raise);
+          window.removeEventListener("blur", onWindowBlur);
+        };
+      }, [phase, reloadKey, endpoint.url]);
+
+      function startGesture(mode, corner, event) {
+        if (!event) return;
+        if (typeof event.button === "number" && event.button !== 0) return;
+        const target = event.target;
+        if (mode === "move" && target && typeof target.closest === "function" && target.closest("button") !== null) {
+          return;
+        }
+        try {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+        } catch {
+          /* ignore */
+        }
+        try {
+          if (typeof event.stopPropagation === "function") event.stopPropagation();
+        } catch {
+          /* ignore */
+        }
+        if (typeof propsRef.current.raiseFloat === "function") {
+          propsRef.current.raiseFloat(recordRef.current.workspaceId, recordRef.current.id);
+        }
+        const area = boundsRef.current || floatViewportBounds();
+        const start = fitFloatRect(recordRef.current.rect, area);
+        const currentTarget = event.currentTarget;
+        const pointerId = event.pointerId;
+        try {
+          if (currentTarget && typeof currentTarget.setPointerCapture === "function" && typeof pointerId === "number") {
+            currentTarget.setPointerCapture(pointerId);
+          }
+        } catch {
+          /* pointer capture is optional */
+        }
+        if (typeof endGestureRef.current === "function") endGestureRef.current();
+        const originX = Number.isFinite(event.clientX) ? event.clientX : 0;
+        const originY = Number.isFinite(event.clientY) ? event.clientY : 0;
+        gestureRef.current = { mode, corner, pointerId, originX, originY, start, bounds: area };
+        setPreview(start);
+        setDragging(true);
+        const view = typeof window !== "undefined" ? window : null;
+        if (!view) return;
+        const compute = (gesture, clientX, clientY) => {
+          const dx = clientX - gesture.originX;
+          const dy = clientY - gesture.originY;
+          return gesture.mode === "move"
+            ? moveFloatRect(gesture.start, dx, dy, gesture.bounds)
+            : resizeFloatRect(gesture.start, gesture.corner, dx, dy, gesture.bounds);
+        };
+        let cleanup = null;
+        const finish = (upEvent, cancelled) => {
+          const gesture = gestureRef.current;
+          if (!gesture) return;
+          if (upEvent && pointerId !== undefined && upEvent.pointerId !== pointerId) return;
+          if (typeof cleanup === "function") cleanup();
+          gestureRef.current = null;
+          setDragging(false);
+          setPreview(null);
+          if (cancelled) return;
+          const clientX = upEvent && Number.isFinite(upEvent.clientX) ? upEvent.clientX : gesture.originX;
+          const clientY = upEvent && Number.isFinite(upEvent.clientY) ? upEvent.clientY : gesture.originY;
+          const next = compute(gesture, clientX, clientY);
+          const changed =
+            next.x !== gesture.start.x ||
+            next.y !== gesture.start.y ||
+            next.width !== gesture.start.width ||
+            next.height !== gesture.start.height;
+          if (!changed) return;
+          if (gesture.mode === "move" && typeof propsRef.current.moveFloat === "function") {
+            propsRef.current.moveFloat(recordRef.current.workspaceId, recordRef.current.id, next);
+          } else if (typeof propsRef.current.resizeFloat === "function") {
+            propsRef.current.resizeFloat(recordRef.current.workspaceId, recordRef.current.id, next);
+          }
+        };
+        const onMove = (moveEvent) => {
+          if (pointerId !== undefined && moveEvent.pointerId !== pointerId) return;
+          const gesture = gestureRef.current;
+          if (!gesture) return;
+          setPreview(compute(gesture, moveEvent.clientX, moveEvent.clientY));
+        };
+        const onUp = (upEvent) => finish(upEvent, false);
+        const onCancel = (cancelEvent) => finish(cancelEvent, true);
+        const onBlur = () => finish(null, true);
+        cleanup = () => {
+          try {
+            view.removeEventListener("pointermove", onMove, true);
+            view.removeEventListener("pointerup", onUp, true);
+            view.removeEventListener("pointercancel", onCancel, true);
+            view.removeEventListener("blur", onBlur);
+          } catch {
+            /* ignore */
+          }
+          if (endGestureRef.current === cleanup) endGestureRef.current = null;
+        };
+        view.addEventListener("pointermove", onMove, true);
+        view.addEventListener("pointerup", onUp, true);
+        view.addEventListener("pointercancel", onCancel, true);
+        view.addEventListener("blur", onBlur);
+        endGestureRef.current = cleanup;
+      }
+
+      function requestDock(event) {
+        if (event) {
+          try {
+            event.preventDefault();
+            event.stopPropagation();
+          } catch {
+            /* ignore */
+          }
+        }
+        const current = recordRef.current;
+        if (!readyRef.current) {
+          if (typeof propsRef.current.dockFloat === "function") {
+            propsRef.current.dockFloat(current, { row: current.row, draft: null });
+          }
+          return;
+        }
+        const sent = postToFloat({ type: "wsr:float-dock-request", protocol: 1, id: current.id });
+        if (!sent) {
+          if (typeof propsRef.current.dockFloat === "function") {
+            propsRef.current.dockFloat(current, { row: current.row, draft: null });
+          }
+          return;
+        }
+        clearDockTimer();
+        dockTimerRef.current = setTimeout(() => {
+          dockTimerRef.current = null;
+          if (typeof propsRef.current.dockFloat === "function") {
+            propsRef.current.dockFloat(recordRef.current, { row: recordRef.current.row, draft: null });
+          }
+        }, 2500);
+      }
+
+      function requestClose(event) {
+        if (event) {
+          try {
+            event.preventDefault();
+            event.stopPropagation();
+          } catch {
+            /* ignore */
+          }
+        }
+        const current = recordRef.current;
+        if (!readyRef.current) {
+          if (typeof propsRef.current.closeFloat === "function") propsRef.current.closeFloat(current);
+          return;
+        }
+        postToFloat({ type: "wsr:float-close-request", protocol: 1, id: current.id });
+      }
+
+      function retryLoad() {
+        const ep = endpointRef.current;
+        if (ep && ep.status === "error" && typeof propsRef.current.ensureEndpoint === "function") {
+          readyRef.current = false;
+          setPhase("loading");
+          setError("");
+          propsRef.current.ensureEndpoint();
+          return;
+        }
+        readyRef.current = false;
+        setDirty(false);
+        setPhase("loading");
+        setError("");
+        setReloadKey((value) => value + 1);
+      }
+
+      const rest = fitFloatRect(record.rect, bounds);
+      const rect = preview || rest;
+      const name =
+        record.row.name ||
+        floatBaseName(record.row.path) ||
+        localized(t, "float.title", zh["float.title"], en["float.title"]);
+      const dockLabel = localized(t, "float.dock", zh["float.dock"], en["float.dock"]);
+      const dockAria = formatTemplate(
+        localized(t, "float.dockAria", zh["float.dockAria"], en["float.dockAria"]),
+        { name },
+      );
+      const closeLabel = localized(t, "float.close", zh["float.close"], en["float.close"]);
+      const closeAria = formatTemplate(
+        localized(t, "float.closeAria", zh["float.closeAria"], en["float.closeAria"]),
+        { name },
+      );
+      const url = frameUrl();
+      const endpointError = endpoint && endpoint.status === "error" ? endpoint.error || "unavailable" : "";
+      let statusContent = null;
+      if (endpoint && endpoint.status === "error") {
+        statusContent = h(
+          React.Fragment,
+          null,
+          h(
+            "span",
+            { role: "alert" },
+            formatTemplate(
+              localized(t, "float.loadError", zh["float.loadError"], en["float.loadError"]),
+              { message: endpointError },
+            ),
+          ),
+          h(
+            "button",
+            { type: "button", className: "wsr-floatStatusBtn", onClick: retryLoad },
+            localized(t, "float.retry", zh["float.retry"], en["float.retry"]),
+          ),
+        );
+      } else if (phase === "error") {
+        statusContent = h(
+          React.Fragment,
+          null,
+          h(
+            "span",
+            { role: "alert" },
+            formatTemplate(
+              localized(t, "float.loadError", zh["float.loadError"], en["float.loadError"]),
+              { message: error || "timeout" },
+            ),
+          ),
+          h(
+            "button",
+            { type: "button", className: "wsr-floatStatusBtn", onClick: retryLoad },
+            localized(t, "float.retry", zh["float.retry"], en["float.retry"]),
+          ),
+        );
+      } else if (!url || phase !== "ready") {
+        statusContent = h("span", null, localized(t, "float.loading", zh["float.loading"], en["float.loading"]));
+      }
+      return h(
+        "section",
+        {
+          className: "wsr-floatPanel",
+          "data-wsr-float-panel": record.id,
+          "data-workspace-id": record.workspaceId,
+          "data-phase": phase,
+          "data-dragging": dragging ? "true" : undefined,
+          role: "dialog",
+          "aria-label": name,
+          style: { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: props.zIndex || 1 },
+          onPointerDown: () => {
+            if (typeof propsRef.current.raiseFloat === "function") {
+              propsRef.current.raiseFloat(recordRef.current.workspaceId, recordRef.current.id);
+            }
+          },
+        },
+        h(
+          "div",
+          {
+            className: "wsr-floatHead",
+            "data-wsr-float-head": true,
+            onPointerDown: (event) => startGesture("move", null, event),
+          },
+          h("span", { className: "wsr-floatTitle", title: record.row.path }, name),
+          dirty
+            ? h(
+                "span",
+                {
+                  className: "wsr-floatDirty",
+                  title: localized(t, "float.unsaved", zh["float.unsaved"], en["float.unsaved"]),
+                  "aria-hidden": true,
+                },
+              )
+            : null,
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-floatBtn",
+              "data-wsr-float-dock": true,
+              title: dockLabel,
+              "aria-label": dockAria,
+              onPointerDown: (event) => event.stopPropagation(),
+              onClick: requestDock,
+            },
+            h(FloatGlyph, { name: "dock", size: 14 }),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "wsr-floatBtn",
+              "data-wsr-float-close": true,
+              title: closeLabel,
+              "aria-label": closeAria,
+              onPointerDown: (event) => event.stopPropagation(),
+              onClick: requestClose,
+            },
+            h(FloatGlyph, { name: "close", size: 14 }),
+          ),
+        ),
+        h(
+          "div",
+          { className: "wsr-floatBody" },
+          url
+            ? h("iframe", {
+                key: `${record.id}:${endpoint.url}:${endpoint.token}:${reloadKey}`,
+                ref: iframeRef,
+                className: "wsr-floatFrame",
+                "data-wsr-float-frame": record.id,
+                "data-ready": phase === "ready" ? "true" : "false",
+                title: name,
+                src: url,
+                sandbox: "allow-scripts allow-same-origin allow-forms",
+                allow: "clipboard-read; clipboard-write",
+                referrerPolicy: "no-referrer",
+                onLoad: () => {
+                  sendInit();
+                },
+              })
+            : null,
+          statusContent ? h("div", { className: "wsr-floatStatus", role: "status" }, statusContent) : null,
+        ),
+        ["nw", "ne", "sw", "se"].map((corner) =>
+          h("div", {
+            key: "corner-" + corner,
+            className: "wsr-floatCorner",
+            "data-corner": corner,
+            "aria-hidden": true,
+            onPointerDown: (event) => startGesture("resize", corner, event),
+          }),
+        ),
+      );
+    }
+
+    function WorkspaceFloatLayer(props) {
+      const t = typeof props.t === "function" ? props.t : (key) => key;
+      const store = useSource(floatStoreSource);
+      const region = useSource(regionSource);
+      const endpoint = useSource(endpointSource);
+      const drag = useSource(floatDragSource);
+      const activeWorkspaceId =
+        typeof region.workspaceId === "string" && region.workspaceId !== "" ? region.workspaceId : null;
+      const [bounds, setBounds] = useState(floatViewportBounds);
+      useEffect(() => {
+        const onResize = () => setBounds(floatViewportBounds());
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+      }, []);
+      useEffect(() => {
+        syncFloatsForWorkspace(activeWorkspaceId);
+      }, [activeWorkspaceId]);
+      const byWorkspace = store && store.byWorkspace ? store.byWorkspace : {};
+      const workspaceOrder = Object.keys(byWorkspace).filter(
+        (workspaceId) => Array.isArray(byWorkspace[workspaceId]) && byWorkspace[workspaceId].length > 0,
+      );
+      const hasFloats = workspaceOrder.length > 0;
+      useEffect(() => {
+        if (!hasFloats) return;
+        if (endpoint.status === "idle") void ensureDaemonEndpoint();
+      }, [hasFloats, endpoint.status]);
+      const portalHook = typeof props.useDocumentPortal === "function" ? props.useDocumentPortal : null;
+      const Portal = portalHook !== null ? portalHook() : React.Fragment;
+      const content = [];
+      if (hasFloats) {
+        content.push(h("style", { key: "wsr-float-style" }, floatStyle()));
+        for (const workspaceId of workspaceOrder) {
+          const records = byWorkspace[workspaceId];
+          const hidden = workspaceId !== activeWorkspaceId;
+          content.push(
+            h(
+              "div",
+              {
+                key: "float-group:" + workspaceId,
+                className: "wsr-floatGroup",
+                hidden: hidden || undefined,
+                "data-wsr-float-group": workspaceId,
+              },
+              records.map((record, index) =>
+                h(FloatPanel, {
+                  key: record.id,
+                  record,
+                  bounds,
+                  endpoint,
+                  zIndex: index + 1,
+                  t,
+                  ctx: props.ctx || activeCtx,
+                  ensureEndpoint:
+                    typeof props.ensureEndpoint === "function"
+                      ? props.ensureEndpoint
+                      : () => {
+                          void ensureDaemonEndpoint();
+                        },
+                  raiseFloat: typeof props.raiseFloat === "function" ? props.raiseFloat : raiseFloatRecord,
+                  moveFloat:
+                    typeof props.moveFloat === "function"
+                      ? props.moveFloat
+                      : (workspace, id, rect) => updateFloatRect(workspace, id, rect),
+                  resizeFloat:
+                    typeof props.resizeFloat === "function"
+                      ? props.resizeFloat
+                      : (workspace, id, rect) => updateFloatRect(workspace, id, rect),
+                  getFloatInitial:
+                    typeof props.getFloatInitial === "function"
+                      ? props.getFloatInitial
+                      : (id) => floatInitialPayloads.get(id) || null,
+                  dockFloat: typeof props.dockFloat === "function" ? props.dockFloat : dockFloatToMain,
+                  closeFloat:
+                    typeof props.closeFloat === "function"
+                      ? props.closeFloat
+                      : (target) => removeFloatRecord(target.workspaceId, target.id),
+                  persistPrefs: typeof props.persistPrefs === "function" ? props.persistPrefs : writePrefsMerge,
+                }),
+              ),
+            ),
+          );
+        }
+      }
+      if (drag && drag.active === true) {
+        content.push(
+          h(
+            "div",
+            { key: "wsr-float-drop-hint", className: "wsr-floatDropHint", role: "status" },
+            localized(t, "float.dropHint", zh["float.dropHint"], en["float.dropHint"]),
+          ),
+        );
+      }
+      if (content.length === 0) return null;
+      const layer = h("div", { className: "wsr-floatLayer", "data-wsr-float-layer": true }, content);
+      if (Portal === React.Fragment) return layer;
+      return h(Portal, null, layer);
+    }
+
     class ShellErrorBoundary extends React.Component {
       constructor(props) {
         super(props);
@@ -1500,15 +2801,46 @@ window.__ModuleLoader__.load({
         return true;
       }
 
+      /** Send queued floating-window restores to the main guest once it is ready on the current workspace. */
+      function flushPendingFloatRestores() {
+        const currentRegion = regionRef.current;
+        const workspaceId = currentRegion.workspaceId;
+        if (typeof workspaceId !== "string" || workspaceId === "") return false;
+        if (!pendingFloatRestores.has(workspaceId)) return false;
+        if (snapshotRef.current.phase !== "ready" || !infoRef.current || !uiReadyRef.current) return false;
+        if (modeRef.current === "desktop-webview") {
+          const webview = webviewRef.current;
+          if (!webview || !webview.contentWindow || bridgeIdRef.current === "") return false;
+        } else {
+          const frame = iframeRef.current;
+          if (!frame || !frame.contentWindow || originOf(infoRef.current) === "") return false;
+        }
+        let sent = false;
+        for (;;) {
+          const payload = takePendingFloatRestore(workspaceId);
+          if (!payload) break;
+          postToUi("wsr:float-restore", payload);
+          sent = true;
+        }
+        return sent;
+      }
+
       useEffect(() => {
         shellOpenFlush = flushPendingOpen;
+        shellFloatFlush = flushPendingFloatRestores;
+        shellMainPost = (type, payload) => {
+          postToUi(type, payload);
+        };
         try {
           flushPendingOpen();
+          flushPendingFloatRestores();
         } catch (error) {
           reportError("open-file-flush", error);
         }
         return () => {
           if (shellOpenFlush === flushPendingOpen) shellOpenFlush = null;
+          if (shellFloatFlush === flushPendingFloatRestores) shellFloatFlush = null;
+          shellMainPost = null;
         };
       }, []);
 
@@ -1582,6 +2914,7 @@ window.__ModuleLoader__.load({
           bridgeIdRef.current = "";
           uiReadyRef.current = false;
           loadedRef.current = false;
+          publishDaemonEndpoint(payload, payload.container === "proxy" ? "proxy" : "direct");
           setSnapshot((prev) => ({
             phase: "ready",
             info: payload,
@@ -1617,6 +2950,7 @@ window.__ModuleLoader__.load({
           void loadBootstrap(false);
         } else {
           sendContext();
+          flushPendingFloatRestores();
         }
       }, [region.workspaceId]);
 
@@ -1888,6 +3222,15 @@ window.__ModuleLoader__.load({
             uiReadyRef.current = true;
             sendInit();
             flushPendingOpen();
+            flushPendingFloatRestores();
+            return;
+          }
+          if (
+            data.type === "wsr:float-drag-start" ||
+            data.type === "wsr:float-drag-end" ||
+            data.type === "wsr:float-detach-request"
+          ) {
+            handleMainFloatMessage(data, postToUi);
             return;
           }
           if (data.type === "wsr:open-session" && typeof data.sessionId === "string" && data.sessionId !== "") {
@@ -1908,6 +3251,10 @@ window.__ModuleLoader__.load({
           }
           if (data.type === "wsr:open-external") {
             openExternalFromUi(ctx, data, regionRef.current, postToUi);
+            return;
+          }
+          if (data.type === "wsr:open-url") {
+            openUrlFromUi(data);
             return;
           }
           if (data.type === "wsr:list-applications") {
@@ -2396,6 +3743,7 @@ window.__ModuleLoader__.load({
           phase,
           forkPresent: region.forkPresent === true || layoutOf(ctx) !== undefined,
         });
+        syncFloatsForWorkspace(nextWorkspaceId);
         return;
       }
       if (sessionId === region.activeSessionId && phase === region.phase) return;
@@ -2454,6 +3802,51 @@ window.__ModuleLoader__.load({
       activeCtx = ctx;
       diagWrite({ boot: true, bootAt: Date.now(), shell: true, version: SHELL_VERSION });
       installGlobals();
+      try {
+        refreshFloatAppearance();
+        const onAppearance = () => refreshFloatAppearance();
+        let offTheme = null;
+        let offLocale = null;
+        try {
+          if (typeof ctx.on === "function") {
+            offTheme = ctx.on("theme/change", onAppearance);
+            offLocale = ctx.on("locale/change", onAppearance);
+          }
+        } catch {
+          /* fall back to DOM observation */
+        }
+        let appearanceObserver = null;
+        try {
+          if (typeof MutationObserver === "function" && typeof document !== "undefined" && document.documentElement) {
+            appearanceObserver = new MutationObserver(onAppearance);
+            appearanceObserver.observe(document.documentElement, {
+              attributes: true,
+              attributeFilter: ["lang", "data-ds-theme-source", "style"],
+            });
+            if (document.body) appearanceObserver.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme"] });
+          }
+        } catch {
+          appearanceObserver = null;
+        }
+        const disposeDragCapture = installFloatDragCapture();
+        if (typeof ctx.effect === "function") {
+          ctx.effect(
+            () => () => {
+              try {
+                if (typeof offTheme === "function") offTheme();
+                if (typeof offLocale === "function") offLocale();
+              } catch {
+                /* ignore */
+              }
+              if (appearanceObserver) appearanceObserver.disconnect();
+              disposeDragCapture();
+            },
+            "dsh-workspace-extsidebar: float host listeners",
+          );
+        }
+      } catch {
+        /* non-browser host */
+      }
       try {
         const isRecentControl = (event) =>
           Boolean(event?.target?.closest?.(".drs-list [role='treeitem'], .drs-back"));
@@ -2518,6 +3911,40 @@ window.__ModuleLoader__.load({
           } catch (error) {
             reportError("workspacebar", error);
             regionSource.set({ ...regionSource.getSnapshot(), broken: true });
+            return () => {};
+          }
+        });
+
+        safeInject("shell.overlay", () => {
+          try {
+            return ctx.slots.register(
+              {
+                name: "shell.overlay",
+                id: "workspace-extsidebar.floats",
+                order: 40,
+                locale: NS,
+                inject: () => ({
+                  ctx,
+                  ensureEndpoint: () => {
+                    void ensureDaemonEndpoint();
+                  },
+                  raiseFloat: raiseFloatRecord,
+                  moveFloat: (workspaceId, id, rect) => updateFloatRect(workspaceId, id, rect),
+                  resizeFloat: (workspaceId, id, rect) => updateFloatRect(workspaceId, id, rect),
+                  getFloatInitial: (id) => floatInitialPayloads.get(id) || null,
+                  dockFloat: dockFloatToMain,
+                  closeFloat: (target) => {
+                    if (target && typeof target.workspaceId === "string" && typeof target.id === "string") {
+                      removeFloatRecord(target.workspaceId, target.id);
+                    }
+                  },
+                  persistPrefs: writePrefsMerge,
+                }),
+              },
+              WorkspaceFloatLayer,
+            );
+          } catch (error) {
+            reportError("shell.overlay", error);
             return () => {};
           }
         });
@@ -2664,7 +4091,46 @@ window.__ModuleLoader__.load({
         peekPendingOpen: () => pendingOpenRequest,
         clearPendingOpen,
         openExternalFromUi,
+        openUrlFromUi,
         listApplicationsFromUi,
+        float: {
+          FLOATS_PREFIX,
+          normalizeFloatRow,
+          normalizeFloatRect,
+          normalizeFloatDraft,
+          floatViewportBounds,
+          fitFloatRect,
+          moveFloatRect,
+          resizeFloatRect,
+          newFloatRect,
+          readWorkspaceFloats,
+          writeWorkspaceFloats,
+          floatStoreSource,
+          floatDragSource,
+          endpointSource,
+          floatAppearanceSource,
+          syncFloatsForWorkspace,
+          ensureFloatsLoaded,
+          setWorkspaceFloats,
+          raiseFloatRecord,
+          updateFloatRect,
+          removeFloatRecord,
+          publishDaemonEndpoint,
+          floatFrameUrl,
+          buildFloatContext,
+          getFloatInitial: (id) => floatInitialPayloads.get(id) || null,
+          dockFloatToMain,
+          handleMainFloatMessage,
+          queueFloatRestore,
+          takePendingFloatRestore,
+          setShellMainPost: (fn) => {
+            shellMainPost = fn;
+          },
+          setFloatFlush: (fn) => {
+            shellFloatFlush = fn;
+          },
+          setFloatDrag,
+        },
         buildContext: null,
       },
     };

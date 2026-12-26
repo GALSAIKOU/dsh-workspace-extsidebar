@@ -135,7 +135,7 @@ check("thin shell carries terminal bridge + legacy context readers without heavy
   for (const forbidden of ["function TerminalTabBody", "xterm.js", "addon-fit.js", "mermaid.min.js", "chunks/markdown"]) {
     if (shell.includes(forbidden)) throw new Error(`thin shell must not embed heavy terminal/UI code: ${forbidden}`);
   }
-  if (shell.length > 120 * 1024) throw new Error(`thin shell exceeded 120 KB: ${shell.length}`);
+  if (shell.length > 200 * 1024) throw new Error(`thin shell exceeded 200 KB: ${shell.length}`);
 });
 
 check("standalone state imports legacy DSH-origin prefs/tabs once and persists terminal tabs", () => {
@@ -699,17 +699,20 @@ check("standalone appearance prefs are self-owned and decoupled from any wallpap
   const storage = makeStorage();
   const State = loadState(storage);
   const defaults = State.normalizeAppearance(null);
-  if (defaults.opacity !== "opaque" || defaults.wallpaper !== "page" || defaults.image !== "" || defaults.veil !== 0) {
+  if (defaults.opacity !== 100 || defaults.wallpaper !== "page" || defaults.image !== "" || defaults.veil !== 0) {
     throw new Error(`appearance defaults mismatch: ${JSON.stringify(defaults)}`);
   }
+  if (State.DEFAULT_TRANSLUCENT_OPACITY !== 60) {
+    throw new Error(`translucent default opacity mismatch: ${State.DEFAULT_TRANSLUCENT_OPACITY}`);
+  }
   const normalized = State.normalizeAppearance({
-    opacity: "transparent",
+    opacity: 24.6,
     wallpaper: "custom",
     image: "  data:image/png;base64,AAAA  ",
     veil: 2,
   });
   if (
-    normalized.opacity !== "transparent" ||
+    normalized.opacity !== 25 ||
     normalized.wallpaper !== "custom" ||
     normalized.image !== "data:image/png;base64,AAAA" ||
     normalized.veil !== 1
@@ -717,13 +720,17 @@ check("standalone appearance prefs are self-owned and decoupled from any wallpap
     throw new Error(`appearance normalization mismatch: ${JSON.stringify(normalized)}`);
   }
   const invalid = State.normalizeAppearance({ opacity: "weird", wallpaper: "remote", image: 12, veil: -1 });
-  if (invalid.opacity !== "opaque" || invalid.wallpaper !== "page" || invalid.image !== "" || invalid.veil !== 0) {
+  if (invalid.opacity !== 100 || invalid.wallpaper !== "page" || invalid.image !== "" || invalid.veil !== 0) {
     throw new Error(`appearance invalid fallback mismatch: ${JSON.stringify(invalid)}`);
   }
+  const clamped = State.normalizeAppearance({ opacity: 180 });
+  if (clamped.opacity !== 100) throw new Error(`opacity upper clamp mismatch: ${clamped.opacity}`);
+  const zero = State.normalizeAppearance({ opacity: -30 });
+  if (zero.opacity !== 0) throw new Error(`opacity lower clamp mismatch: ${zero.opacity}`);
   const oversized = State.normalizeAppearance({ wallpaper: "custom", image: "x".repeat(3 * 1024 * 1024 + 1) });
   if (oversized.image !== "") throw new Error("oversized custom wallpaper image must be dropped");
-  const prefs = State.normalizePrefs({ appearance: { opacity: "semi", wallpaper: "none" } });
-  if (prefs.appearance.opacity !== "semi" || prefs.appearance.wallpaper !== "none") {
+  const prefs = State.normalizePrefs({ appearance: { opacity: 35, wallpaper: "none" } });
+  if (prefs.appearance.opacity !== 35 || prefs.appearance.wallpaper !== "none") {
     throw new Error(`normalizePrefs dropped appearance: ${JSON.stringify(prefs.appearance)}`);
   }
   const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
@@ -735,8 +742,76 @@ check("standalone appearance prefs are self-owned and decoupled from any wallpap
     throw new Error("dsh-wallpaper plugin must remain independent (no dsh-wallpaper-change)");
   }
   const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
-  for (const marker of ["data-wsr-opacity", "data-wsr-wallpaper", "settings.opacity", "settings.wallpaperSource"]) {
+  for (const marker of ["data-wsr-opacity", "data-wsr-wallpaper", "data-opacity-range", "settings.opacity", "settings.wallpaperSource"]) {
     if (!app.includes(marker)) throw new Error(`standalone app missing self-owned appearance marker: ${marker}`);
+  }
+});
+
+check("floating file windows keep host layer + guest protocol and zh/en dictionaries aligned", () => {
+  const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+  for (const marker of [
+    "const FLOATS_PREFIX = `${PERSIST_PREFIX}floats.`",
+    "shell.overlay",
+    "workspace-extsidebar.floats",
+    "useDocumentPortal",
+    "wsr_float",
+    "wsr:float-detach-request",
+    "wsr:float-detached",
+    "wsr:float-detach-rejected",
+    "wsr:float-drag-start",
+    "wsr:float-drag-end",
+    "wsr:float-drop",
+    "wsr:float-restore",
+    "wsr:float-state",
+    "wsr:float-dock-request",
+    "wsr:float-dock-payload",
+    "wsr:float-close-request",
+    "wsr:float-closed",
+  ]) {
+    if (!shell.includes(marker)) throw new Error(`shell-client.js missing float marker: ${marker}`);
+  }
+  for (const forbidden of ["dsh.sidebar-right.v1.", "dsh-sidebar:v1:", "dsh.workspace-sidebar.", "dockkit", "openRightbar"]) {
+    if (shell.includes(forbidden)) throw new Error(`float layer couples to the session rightbar: ${forbidden}`);
+  }
+  const app = readFileSync(path.join(pluginDir, "standalone", "app.js"), "utf8");
+  for (const marker of [
+    "function FloatApp",
+    "function normalizeFloatSpec",
+    "wsr:float-detach-request",
+    "wsr:float-drag-start",
+    "wsr:float-drag-end",
+    "wsr:float-dock-payload",
+    "wsr:float-state",
+    "wsr:float-closed",
+    "data-wsr-float",
+    "float.closeDiscard",
+    "float.closeSave",
+  ]) {
+    if (!app.includes(marker)) throw new Error(`standalone app missing float marker: ${marker}`);
+  }
+  const i18n = readFileSync(path.join(pluginDir, "standalone", "i18n.js"), "utf8");
+  for (const key of [
+    "tab.float",
+    "tab.floatFailed",
+    "float.title",
+    "float.invalid",
+    "float.workspaceMissing",
+    "float.loadFailed",
+    "float.connecting",
+    "float.retry",
+    "float.closeTitle",
+    "float.closeMessage",
+    "float.closeFailed",
+    "float.saveFailed",
+    "float.closeDiscard",
+    "float.closeSave",
+  ]) {
+    const matches = i18n.split(`"${key}":`).length - 1;
+    if (matches < 2) throw new Error(`standalone i18n float key missing zh/en pair: ${key} (${matches})`);
+  }
+  const style = readFileSync(path.join(pluginDir, "standalone", "style.css"), "utf8");
+  for (const marker of [":root[data-wsr-float]", ".wsr-floatApp", ".wsr-floatLoading", ".wsr-floatFallback"]) {
+    if (!style.includes(marker)) throw new Error(`standalone style missing float marker: ${marker}`);
   }
 });
 

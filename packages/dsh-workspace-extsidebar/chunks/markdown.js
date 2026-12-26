@@ -49,6 +49,36 @@
       .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
   }
 
+  // GitHub-style heading slug for in-document / cross-document anchors. The
+  // renderer keeps the stable `md-N` ids for the outline and adds this slug on
+  // `data-md-slug`; the standalone UI resolves `[x](#heading)` against both.
+  function headingPlainText(raw) {
+    return String(raw || "")
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/`([^`]*)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/<[^>]*>/g, "")
+      .trim();
+  }
+
+  function slugifyHeading(raw) {
+    var text = headingPlainText(raw).toLowerCase();
+    try {
+      return text.replace(/[^\p{L}\p{N}\s_-]+/gu, "").replace(/\s+/g, "-");
+    } catch (_noUnicodeProperty) {
+      return text.replace(/[^\w\u00C0-\uFFFF\s-]+/g, "").replace(/\s+/g, "-");
+    }
+  }
+
+  function uniqueSlug(slug, counts) {
+    if (slug === "") return "";
+    var count = counts[slug] || 0;
+    counts[slug] = count + 1;
+    return count === 0 ? slug : slug + "-" + String(count);
+  }
+
   // 列表层级行首解析。约定：前导空白每字符（空格/Tab）算一层，"- " 标记串里
   // 每多写一个 "- " 算一层，封顶 5 层；空格缩出来的层级渲染成空心点
   // （wsr-mdLiHollow），多写 "- " 的层级保持默认实心点，缩进量见 style.css
@@ -83,6 +113,7 @@
     var lines = parsed.lines;
     var out = [];
     var headings = 0;
+    var slugCounts = {};
     var index = parsed.start;
     while (index < lines.length) {
       var line = lines[index];
@@ -108,7 +139,9 @@
         var level = heading[1].length;
         var id = "md-" + String(headings);
         headings += 1;
-        out.push("<h" + level + ' id="' + id + '" data-src-line="' + startLine + '">' + markdownInline(heading[2]) + "</h" + level + ">");
+        var slug = uniqueSlug(slugifyHeading(heading[2]), slugCounts);
+        var slugAttr = slug === "" ? "" : ' data-md-slug="' + escapeAttr(slug) + '"';
+        out.push("<h" + level + ' id="' + id + '"' + slugAttr + ' data-src-line="' + startLine + '">' + markdownInline(heading[2]) + "</h" + level + ">");
         index += 1;
         continue;
       }
@@ -176,5 +209,5 @@
     return out;
   }
 
-  registry.markdown = { renderMarkdown: renderMarkdown, markdownToc: markdownToc };
+  registry.markdown = { renderMarkdown: renderMarkdown, markdownToc: markdownToc, slugifyHeading: slugifyHeading };
 })();

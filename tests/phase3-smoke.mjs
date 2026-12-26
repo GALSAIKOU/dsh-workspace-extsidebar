@@ -176,7 +176,10 @@ try {
       throw new Error("retired render-smoke harness still exists");
     }
     const shell = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
-    if (shell.length > 120 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
+    // The thin shell also owns the host-level floating-window layer
+    // (shell.overlay + portal + float guest handshake), so its budget includes
+    // that host UI while all heavy file views stay in the standalone bundle.
+    if (shell.length > 200 * 1024) throw new Error(`thin shell too large: ${shell.length} bytes`);
     // Containers must not paint an opaque backdrop: translucent modes rely on
     // the cross-origin frame/webview compositing over the embedding page.
     for (const transparent of [
@@ -197,6 +200,7 @@ try {
       "allow-scripts allow-same-origin",
       "wsr:open-external",
       "wsr:open-external-result",
+      "wsr:open-url",
       "remote.desktopFiles",
       "contextMenus",
       "wsr:open-file",
@@ -232,6 +236,7 @@ try {
 
   await check("shell open-external bridge validates containment and awaits desktopFiles result", async () => {
     const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    const openedWindows = [];
     let definition = null;
     const fakeReact = {
       createElement() { return null; },
@@ -253,6 +258,10 @@ try {
         innerWidth: 1280,
         innerHeight: 800,
         matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+        open(url, target, features) {
+          openedWindows.push({ url: String(url), target: String(target), features: String(features) });
+          return null;
+        },
       },
       document: {},
       navigator: {},
@@ -437,6 +446,44 @@ try {
     if (outsideApplicationsCalled) throw new Error("outside path reached desktopFiles.applications");
     if (outsideAppReplies.length !== 1 || outsideAppReplies[0].payload.ok !== false || outsideAppReplies[0].payload.error !== "outside") {
       throw new Error(`outside applications reply mismatch: ${JSON.stringify(outsideAppReplies)}`);
+    }
+
+    if (typeof helpers.openUrlFromUi !== "function") throw new Error("shell __test openUrlFromUi missing");
+    if (helpers.openUrlFromUi({ url: "https://example.invalid/docs?x=1&y=2#frag" }) !== true) {
+      throw new Error("openUrlFromUi rejected an https link");
+    }
+    if (helpers.openUrlFromUi({ url: "HTTP://Example.COM/path" }) !== true) {
+      throw new Error("openUrlFromUi rejected an http link");
+    }
+    const rejectedUrls = [
+      "",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///C:/work/a.txt",
+      "vbscript:msgbox(1)",
+      "mailto:example-address",
+      "not a url",
+      "https://example.invalid/" + "a".repeat(5000),
+      "https://example.invalid/a\u0000b",
+    ];
+    for (const url of rejectedUrls) {
+      if (helpers.openUrlFromUi({ url }) !== false) {
+        throw new Error(`openUrlFromUi accepted unsafe url: ${JSON.stringify(url.slice(0, 60))}`);
+      }
+    }
+    if (openedWindows.length !== 2) {
+      throw new Error(`openUrlFromUi window.open call count mismatch: ${JSON.stringify(openedWindows)}`);
+    }
+    if (
+      openedWindows[0].url !== "https://example.invalid/docs?x=1&y=2#frag" ||
+      openedWindows[0].target !== "_blank" ||
+      !openedWindows[0].features.includes("noopener") ||
+      !openedWindows[0].features.includes("noreferrer")
+    ) {
+      throw new Error(`openUrlFromUi https call mismatch: ${JSON.stringify(openedWindows[0])}`);
+    }
+    if (openedWindows[1].url !== "http://example.com/path") {
+      throw new Error(`openUrlFromUi http call mismatch: ${JSON.stringify(openedWindows[1])}`);
     }
   });
 
@@ -885,6 +932,312 @@ try {
     while (disposers.length > 0) disposers.pop()();
     if ((listeners.get("click") || []).length !== 0 || (listeners.get("keydown") || []).length !== 0) {
       throw new Error("recent-sessions listeners not disposed");
+    }
+  });
+
+  await check("float core validates rows/rects, persists per workspace and completes detach/dock protocol", async () => {
+    const source = readFileSync(path.join(pluginDir, "shell-client.js"), "utf8");
+    const storageMap = new Map();
+    const storage = {
+      getItem(key) { return storageMap.has(key) ? storageMap.get(key) : null; },
+      setItem(key, value) { storageMap.set(key, String(value)); },
+      removeItem(key) { storageMap.delete(key); },
+    };
+    let definition = null;
+    const fakeReact = {
+      createElement() { return null; },
+      useEffect() {},
+      useRef(value) { return { current: value }; },
+      useState(value) { return [value, () => {}]; },
+      Component: class FakeComponent { constructor(props) { this.props = props; this.state = {}; } },
+      Fragment: "Fragment",
+    };
+    vm.runInNewContext(
+      source,
+      {
+        window: {
+          __ModuleLoader__: { load(def) { definition = def; } },
+          addEventListener() {},
+          removeEventListener() {},
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          innerWidth: 1024,
+          innerHeight: 768,
+          matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+        },
+        document: {},
+        navigator: {},
+        location: { href: "http://" + loopbackV4 + "/" },
+        localStorage: storage,
+        console,
+        URL,
+        Promise,
+        Date,
+        Math,
+        JSON,
+      },
+      { filename: "shell-client.js" },
+    );
+    if (!definition || typeof definition.factory !== "function") throw new Error("shell module definition missing");
+    const mod = definition.factory(() => fakeReact);
+    const shell = mod.__test;
+    const float = shell.float;
+
+    if (float.FLOATS_PREFIX !== "dsh.workspace-region.v1.floats.") {
+      throw new Error(`float prefix changed: ${float.FLOATS_PREFIX}`);
+    }
+    if (float.normalizeFloatRow(null) !== null || float.normalizeFloatRow({}) !== null) {
+      throw new Error("empty float rows must be rejected");
+    }
+    if (float.normalizeFloatRow({ path: "/tmp/a.txt", external: true }) !== null) {
+      throw new Error("external float rows must carry a token");
+    }
+    const internalRow = float.normalizeFloatRow({ path: "C:/ws/src/a.txt", cursorLine: 4.8 });
+    if (
+      !internalRow ||
+      internalRow.key !== "file:C:/ws/src/a.txt" ||
+      internalRow.name !== "a.txt" ||
+      internalRow.cursorLine !== 4 ||
+      internalRow.external !== false
+    ) {
+      throw new Error(`internal float row mismatch: ${JSON.stringify(internalRow)}`);
+    }
+    const externalRow = float.normalizeFloatRow({ path: "/tmp/x.txt", external: true, token: "ext-token", key: "custom-key" });
+    if (!externalRow || externalRow.token !== "ext-token" || externalRow.key !== "custom-key") {
+      throw new Error(`external float row mismatch: ${JSON.stringify(externalRow)}`);
+    }
+    const smallRect = float.normalizeFloatRect({ x: 1.6, y: 2.2, width: 10, height: 20 });
+    if (!smallRect || smallRect.x !== 2 || smallRect.y !== 2 || smallRect.width !== 320 || smallRect.height !== 220) {
+      throw new Error(`float rect min-size normalization mismatch: ${JSON.stringify(smallRect)}`);
+    }
+    if (float.normalizeFloatDraft({ draft: "a" }) !== null) throw new Error("draft without baseline must be rejected");
+    const dirtyDraft = float.normalizeFloatDraft({ draft: "b", baselineText: "a", baselineMtime: 7 });
+    if (!dirtyDraft || dirtyDraft.editing !== true || dirtyDraft.dirty !== true || dirtyDraft.baselineMtime !== 7) {
+      throw new Error(`dirty draft mismatch: ${JSON.stringify(dirtyDraft)}`);
+    }
+    const cleanDraft = float.normalizeFloatDraft({ draft: "a", baselineText: "a" });
+    if (!cleanDraft || cleanDraft.editing !== false || cleanDraft.dirty !== false) {
+      throw new Error(`clean draft mismatch: ${JSON.stringify(cleanDraft)}`);
+    }
+
+    const area = { top: 40, width: 1000, height: 700 };
+    const fitted = float.fitFloatRect({ x: 900, y: 650, width: 600, height: 440 }, area);
+    if (fitted.x !== 400 || fitted.y !== 260 || fitted.width !== 600 || fitted.height !== 440) {
+      throw new Error(`fitFloatRect clamp mismatch: ${JSON.stringify(fitted)}`);
+    }
+    const expanded = float.fitFloatRect({ x: -20, y: 0, width: 100, height: 100 }, area);
+    if (expanded.x !== 0 || expanded.y !== 40 || expanded.width !== 320 || expanded.height !== 220) {
+      throw new Error(`fitFloatRect expansion mismatch: ${JSON.stringify(expanded)}`);
+    }
+    const moved = float.moveFloatRect({ x: 100, y: 100, width: 400, height: 300 }, 50, -80, area);
+    if (moved.x !== 150 || moved.y !== 40 || moved.width !== 400 || moved.height !== 300) {
+      throw new Error(`moveFloatRect clamp mismatch: ${JSON.stringify(moved)}`);
+    }
+    const resizedSe = float.resizeFloatRect({ x: 500, y: 300, width: 300, height: 250 }, "se", 300, 300, area);
+    if (resizedSe.x !== 500 || resizedSe.y !== 300 || resizedSe.width !== 500 || resizedSe.height !== 400) {
+      throw new Error(`resizeFloatRect se mismatch: ${JSON.stringify(resizedSe)}`);
+    }
+    const resizedNw = float.resizeFloatRect({ x: 500, y: 300, width: 300, height: 250 }, "nw", -500, -500, area);
+    if (resizedNw.x !== 0 || resizedNw.y !== 40 || resizedNw.width !== 800 || resizedNw.height !== 510) {
+      throw new Error(`resizeFloatRect nw mismatch: ${JSON.stringify(resizedNw)}`);
+    }
+    const fresh = float.newFloatRect(area, [], null);
+    if (
+      fresh.width < 320 ||
+      fresh.height < 220 ||
+      fresh.x < 0 ||
+      fresh.y < 40 ||
+      fresh.x + fresh.width > 1000 ||
+      fresh.y + fresh.height > 700
+    ) {
+      throw new Error(`newFloatRect out of bounds: ${JSON.stringify(fresh)}`);
+    }
+    const cascaded = float.newFloatRect(area, [{}, {}, {}], null);
+    if (cascaded.x !== fresh.x + 72 || cascaded.y !== fresh.y + 72) {
+      throw new Error(`newFloatRect cascade mismatch: ${JSON.stringify({ fresh, cascaded })}`);
+    }
+    const dropped = float.newFloatRect(area, [], { x: 700, y: 600 });
+    if (dropped.x !== 450 || dropped.y !== 291) {
+      throw new Error(`newFloatRect drop mismatch: ${JSON.stringify(dropped)}`);
+    }
+
+    // Corrupt / foreign storage entries are dropped; valid records stay isolated.
+    storage.setItem(float.FLOATS_PREFIX + "ws-c", "{bad json");
+    if (float.readWorkspaceFloats("ws-c").length !== 0) throw new Error("corrupt float storage must read as empty");
+    storage.setItem(
+      float.FLOATS_PREFIX + "ws-c",
+      JSON.stringify({
+        version: 1,
+        floats: [
+          { id: "foreign", workspaceId: "ws-other", row: { path: "C:/other.txt" }, rect: { x: 0, y: 0, width: 400, height: 300 } },
+          { id: "kept", workspaceId: "ws-c", row: { path: "C:/c.txt" }, rect: { x: 10, y: 20, width: 420, height: 310 } },
+        ],
+      }),
+    );
+    const kept = float.readWorkspaceFloats("ws-c");
+    if (kept.length !== 1 || kept[0].id !== "kept" || kept[0].row.name !== "c.txt") {
+      throw new Error(`workspace float isolation mismatch: ${JSON.stringify(kept)}`);
+    }
+
+    shell.regionSource.set({
+      ...shell.regionSource.getSnapshot(),
+      workspaceId: "ws-a",
+      workspaceTitle: "Alpha",
+      workspacePath: "C:/ws/a",
+      activeSessionId: "s-a",
+      shown: true,
+      forkPresent: true,
+    });
+    float.syncFloatsForWorkspace("ws-a");
+    if (float.ensureFloatsLoaded("ws-a").length !== 0) throw new Error("fresh workspace should start with no floats");
+
+    const posts = [];
+    const postBack = (type, payload) => { posts.push([type, payload]); };
+    float.handleMainFloatMessage(
+      { type: "wsr:float-detach-request", requestId: "bad-ws", workspaceId: "ws-b", row: { path: "C:/ws/b.txt" } },
+      postBack,
+    );
+    if (posts.length !== 1 || posts[0][0] !== "wsr:float-detach-rejected" || posts[0][1].requestId !== "bad-ws" || posts[0][1].error !== "invalid") {
+      throw new Error(`foreign workspace detach not rejected: ${JSON.stringify(posts)}`);
+    }
+    posts.length = 0;
+    float.handleMainFloatMessage(
+      { type: "wsr:float-detach-request", requestId: "bad-row", workspaceId: "ws-a", row: {} },
+      postBack,
+    );
+    if (posts.length !== 1 || posts[0][0] !== "wsr:float-detach-rejected") {
+      throw new Error(`invalid row detach not rejected: ${JSON.stringify(posts)}`);
+    }
+    posts.length = 0;
+
+    float.handleMainFloatMessage(
+      {
+        type: "wsr:float-detach-request",
+        requestId: "req-1",
+        workspaceId: "ws-a",
+        row: { path: "C:/ws/a.txt", cursorLine: 4 },
+        draft: { editing: true, draft: "changed", baselineText: "base", baselineMtime: 7 },
+        drop: { x: 620, y: 400 },
+      },
+      postBack,
+    );
+    if (posts.length !== 1 || posts[0][0] !== "wsr:float-detached") {
+      throw new Error(`detach reply mismatch: ${JSON.stringify(posts)}`);
+    }
+    const firstId = posts[0][1].id;
+    const firstRect = posts[0][1].rect;
+    if (typeof firstId !== "string" || !firstId.startsWith("float-") || firstRect.x !== 364 || firstRect.y !== 328 || firstRect.width !== 512 || firstRect.height !== 440) {
+      throw new Error(`detach record mismatch: ${JSON.stringify(posts[0][1])}`);
+    }
+    const initial = float.getFloatInitial(firstId);
+    if (!initial || initial.draft !== "changed" || initial.dirty !== true || initial.baselineMtime !== 7) {
+      throw new Error(`initial draft payload mismatch: ${JSON.stringify(initial)}`);
+    }
+    const rawStored = storage.getItem(float.FLOATS_PREFIX + "ws-a");
+    const stored = JSON.parse(rawStored);
+    if (
+      stored.version !== 1 ||
+      stored.floats.length !== 1 ||
+      stored.floats[0].id !== firstId ||
+      stored.floats[0].row.name !== "a.txt" ||
+      stored.floats[0].row.cursorLine !== 4
+    ) {
+      throw new Error(`persisted float record mismatch: ${rawStored}`);
+    }
+    if (rawStored.includes("changed") || rawStored.includes("baselineText")) {
+      throw new Error(`float drafts must not be persisted: ${rawStored}`);
+    }
+
+    float.handleMainFloatMessage(
+      {
+        type: "wsr:float-detach-request",
+        requestId: "req-2",
+        workspaceId: "ws-a",
+        row: { path: "C:/ws/b.txt" },
+      },
+      postBack,
+    );
+    const secondId = posts[1][1].id;
+    if (secondId === firstId) throw new Error("second detach reused the first float id");
+    if (storage.getItem(float.FLOATS_PREFIX + "ws-b") !== null) {
+      throw new Error("detach must not write into another workspace's float key");
+    }
+
+    float.handleMainFloatMessage({ type: "wsr:float-drag-start", workspaceId: "ws-a", key: internalRow.key });
+    if (float.floatDragSource.getSnapshot().active !== true) throw new Error("float drag start did not activate drag state");
+    float.handleMainFloatMessage({ type: "wsr:float-drag-start", workspaceId: "ws-b", key: "other" });
+    float.handleMainFloatMessage({ type: "wsr:float-drag-end", key: "other" });
+    if (float.floatDragSource.getSnapshot().active !== true) throw new Error("foreign drag end cleared active drag");
+    float.handleMainFloatMessage({ type: "wsr:float-drag-end", key: internalRow.key });
+    if (float.floatDragSource.getSnapshot().active !== false) throw new Error("float drag end did not clear drag state");
+
+    float.raiseFloatRecord("ws-a", firstId);
+    const raised = JSON.parse(storage.getItem(float.FLOATS_PREFIX + "ws-a"));
+    if (raised.floats.map((item) => item.id).join(",") !== `${secondId},${firstId}`) {
+      throw new Error(`raiseFloatRecord order mismatch: ${JSON.stringify(raised.floats.map((item) => item.id))}`);
+    }
+    float.updateFloatRect("ws-a", firstId, { x: -100, y: -100, width: 10, height: 10 });
+    const clamped = JSON.parse(storage.getItem(float.FLOATS_PREFIX + "ws-a")).floats.find((item) => item.id === firstId);
+    if (!clamped || clamped.rect.x !== 0 || clamped.rect.y !== 0 || clamped.rect.width !== 320 || clamped.rect.height !== 220) {
+      throw new Error(`updateFloatRect clamp/persist mismatch: ${JSON.stringify(clamped)}`);
+    }
+
+    const dockDraft = { editing: true, draft: "dock draft", baselineText: "base", dirty: true };
+    float.dockFloatToMain(clamped, { row: { path: "C:/ws/a.txt" }, draft: dockDraft });
+    if (float.getFloatInitial(firstId) !== null) throw new Error("dock did not clear the initial draft payload");
+    const pendingRestore = float.takePendingFloatRestore("ws-a");
+    if (
+      !pendingRestore ||
+      pendingRestore.workspaceId !== "ws-a" ||
+      pendingRestore.row.name !== "a.txt" ||
+      pendingRestore.draft.draft !== "dock draft" ||
+      pendingRestore.draft.dirty !== true
+    ) {
+      throw new Error(`dock restore payload mismatch: ${JSON.stringify(pendingRestore)}`);
+    }
+    if (float.takePendingFloatRestore("ws-a") !== null) throw new Error("dock restore payload was not consumed");
+
+    const remaining = JSON.parse(storage.getItem(float.FLOATS_PREFIX + "ws-a"));
+    if (remaining.floats.length !== 1 || remaining.floats[0].id !== secondId) {
+      throw new Error(`dock did not remove only the docked float: ${JSON.stringify(remaining)}`);
+    }
+    float.dockFloatToMain(remaining.floats[0], {});
+    if (storage.getItem(float.FLOATS_PREFIX + "ws-a") !== null) {
+      throw new Error("empty float list must remove the workspace float key");
+    }
+
+    float.floatAppearanceSource.set({ theme: "dark", resolvedTheme: "dark", lang: "en", locale: "en" });
+    const context = float.buildFloatContext({ workspaceId: "ws-a" });
+    if (
+      context.workspaceId !== "ws-a" ||
+      context.title !== "Alpha" ||
+      context.workspacePath !== "C:/ws/a" ||
+      context.activeSessionId !== "s-a" ||
+      context.theme !== "dark" ||
+      context.lang !== "en" ||
+      context.floatMode !== true ||
+      context.shown !== true
+    ) {
+      throw new Error(`buildFloatContext mismatch: ${JSON.stringify(context)}`);
+    }
+
+    float.publishDaemonEndpoint(
+      { url: "http://" + loopbackV4 + ":4567", token: "daemon-secret", workspaces: [{ id: "ws-a" }] },
+      "proxy",
+    );
+    const endpoint = float.endpointSource.getSnapshot();
+    if (endpoint.status !== "ready" || endpoint.origin !== `http://${loopbackV4}:4567` || endpoint.container !== "proxy" || endpoint.token !== "daemon-secret") {
+      throw new Error(`publishDaemonEndpoint mismatch: ${JSON.stringify(endpoint)}`);
+    }
+    const frameUrl = float.floatFrameUrl(endpoint);
+    if (
+      !frameUrl.startsWith(`http://${loopbackV4}:4567/?wsr_float=1`) ||
+      frameUrl.includes("daemon-secret") ||
+      frameUrl.includes("#access_token")
+    ) {
+      throw new Error(`floatFrameUrl must not carry the daemon token: ${frameUrl}`);
     }
   });
 

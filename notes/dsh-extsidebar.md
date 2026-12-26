@@ -3077,3 +3077,72 @@ fork 重基线（`forks/dsh-client-ui-layout-4col` → `0.3.0-rc.2.4col.1`）：
   - 探针踩坑：首版断言把 `- -5 又是负数` 误期望为 D2（`-` 后无空格不成链，正确行为是第一层 plain），修探针不改渲染器；guest iframe target 本轮 URL 为 `http://[::1]:58966/` 不含 `wsr_embed`，补充取证脚本按 `type==="iframe"` 匹配。
 - 收尾：本任务 headless Edge（按 user-data-dir 特征定位）与隔离实例（PID 47404，端口 53115）已停、端口释放；`fixtures/basic/list-levels.md` 已删；`git status` 无仓库遗留（`tmp/` 证据不入库）。主 DSH 与真实 `~/.dsh` 未触碰（主实例未运行；另有他人 verify 实例 PID 49372 未动）。探针/日志/harness 留 `AItmp/2026-12-25-md-list-depth/` 与 `AItmp/2026-12-25-md-list-preview/`。
 - 文档：`CHANGELOG.md` Unreleased、`DEVELOPMENT.md` §3.10（新）、`NOTES.md`、本笔记。未提交未发版。
+
+## 2026-12-26 当前文件页签高亮（页签条 + 页签列表）
+
+- 用户反馈：「当前已打开的文件页签，对于正在选中查看的页签，在页签列表好像没有高亮提示」。核对现状：页签条 `.wsr-tab.active` 仅有 `var(--bg)` 底 + 2px 强调色顶线（半透明/透明模式下底色与 `--panel` 几乎相同）；「▾」页签列表（`tabStripMoreItems`）当前项只带 `checked` → 尾部小 ✓，`.wsr-menuRow.wsr-menuChecked` 类存在但没有任何 CSS，整行无高亮。
+- 实现（仅 `standalone/style.css`）：
+  - `.wsr-tab.active` 背景改为 `linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg)`（保留与内容区衔接的 `--bg`，再叠 12%/16% 强调色浅底），保留 `inset 0 2px 0 var(--accent)` 顶条；`.wsr-tab.active .wsr-tabButton` 文字由 `var(--text)` 改为 `var(--accent)`；不改 `font-weight`，避免切换页签时页签宽度抖动。
+  - `.wsr-menuRow.wsr-menuChecked` 新增：`color: var(--accent)`、`background: var(--accent-soft)`、`font-weight: 600`；悬停/键盘聚焦时底色加深为 `color-mix(in srgb, var(--accent) 22%, transparent)`；当前项仍保留尾部 `.wsr-menuCheck` ✓ 与 `role=menuitemradio`/`aria-checked=true`。该规则同时作用于其他 `checked` 菜单项（当前搜索配置、启用的开关、一行/两行）。
+  - `--accent-soft` 是主题级 rgba（浅 `rgba(37,99,235,0.12)` / 深 `rgba(110,168,255,0.16)`），不随 `data-wsr-opacity` 变透明，半透明/透明模式同样可见。
+- 测试：`tests/standalone-ui-smoke.mjs` 新增「active file tab highlight: strip accent state + tab list checked row」：打开 hello.txt/plain.txt，断言唯一 `.wsr-tab.active` 为 plain、`aria-selected=true`、强调色文字、强调色顶条、渐变含 `--accent-soft`；点 `.wsr-tabStripMore` 断言当前行 `wsr-menuChecked` + `aria-checked=true` + ✓ + 精确 `accent-soft` 底色/强调色/600 字重、非当前行无高亮；经列表点 hello.txt 后页签条 active 与重开列表的选中行同步切换；Esc 关闭列表后仅关闭本次两个页签（菜单不残留，避免 `.wsr-menu` 阻塞后续快捷键处理器）。44/44 PASS。
+- 门禁：`node --check` 全过；`run-all.ps1` 9 步全过（静态 / PII / host / daemon / standalone-ui 44 / phase3 / shell-ui / phase4 / 组合）；文档同步 CHANGELOG/USAGE/DEVELOPMENT/DESIGN-files-interaction/MEMORY/NOTES/notes。
+- 真机复验（隔离 DSH Web：`DSH_HOME=test-home`、`--profile verify --no-open --port 0`，headless Edge/CDP `--site-per-process` OOPIF guest，探针 `AItmp/2026-12-26-tab-highlight/real-probe.mjs`，fixtures-basic 的 README.md/notes.txt/src/app.ts）7/7 PASS：
+  - 页签条：唯一 active 为 app.ts，`aria-selected=true`，含 `inset 2px accent` 顶条、`linear-gradient(rgba(110,168,255,0.16)…)` 浅底、强调色文字 `rgb(110,168,255)`，非当前页签仍 `rgb(151,163,180)`；点 notes.txt 后 active 高亮移动到 notes.txt。
+  - 页签列表（▾）：当前行 notes.txt `wsr-menuChecked`、`aria-checked=true`、✓、`rgba(110,168,255,0.16)` 底、强调色文字、600 字重；README.md/app.ts 无高亮。经列表点 README.md 后页签条 active 切到 README.md，重开列表选中行同步到 README.md。
+  - 透明模式（`data-wsr-opacity=transparent`）：active 页签仍保留强调色浅底渐变、顶条与强调色文字（`html` 背景 `rgba(0,0,0,0)`）。
+  - `diag.errors=[]`、CDP 运行时异常 0。证据 `tmp/evidence/tab-active-highlight/`：`01-real-strip-active.png`、`02-real-strip-switched.png`、`03-real-tab-list-highlight.png`、`04-real-tab-list-switched.png`、`05-real-transparent-strip.png`、`run.json`。
+- 收尾：隔离 DSH Web 与 headless Edge/edge-profile 已停止；test-home 工作区/存储未改动；主 DSH 与真实 `~/.dsh` 未触碰；探针目录 `AItmp/2026-12-26-tab-highlight/` 已清理（证据已归档仓库 `tmp/evidence/tab-active-highlight/`）。未提交未发版。
+
+## 2026-12-26 Markdown 预览链接跳转（页内锚点 / 相对文件 / 行与跨文档标题 / 外链）
+
+- 需求：「希望支持 md 内的链接跳转」。现状：`chunks/markdown.js` 渲染的 `<a href target="_blank">` 无点击处理；第四栏内嵌 iframe sandbox 无 `allow-popups`、Desktop webview 也拦外源导航，点击相对文件/锚点/外链均无反应。
+- 实现：
+  - `chunks/markdown.js`：标题输出 `data-md-slug`（GitHub 风格 slug：去内联标记→小写→去标点（保留 Unicode 字母/数字与 `_`/`-`）→空白转 `-`；重名自动 `-1`/`-2`；保留既有 `id="md-N"`），导出 `slugifyHeading`。
+  - `standalone/app.js`：新增模块级 `pendingMarkdownAnchors` 与路径/锚点辅助（`parseMarkdownLinkHref`、`markdownLineFromFragment`、`resolveMarkdownFileTarget`、`findMarkdownHeading`、`scrollMarkdownAnchor`、`openMarkdownExternalUrl`）。`.wsr-markdownBody` `onClick: handleMarkdownLinkClick` 委托：`#fragment` 按 slug 精确/小写/`slugifyHeading`/`md-N` id/标题文本匹配并 `scrollIntoView({block:"start"})`，无标题命中时 `#L<N>` 回退 `scrollMarkdownToPhysicalLine`；路径先按当前页签（工作区相对 ↔ 外部绝对）解析，工作区内目标经 `client.resStat` 校验后 `openFile` 普通页签（目录/非文件/缺失在状态栏报错），越界/绝对/`~/` 经 `openPathAsTab` 外部页签；`#L35` 写 `cursorLine`；跨文档 `#标题` 在打开前写 pending anchor（`openPathAsTab` 拿到 `absolutePath` 后按 `file:<abs>` 键写入），目标 `TextFileViewer` 在 `mdHtml` 就绪后消费并滚动，同一文件内链接直接滚动；非 markdown 目标不适用时清理 pending。外链仅 http/https：内嵌 `postToShell("wsr:open-url", {url})`，独立直开 `window.open(url, "_blank", "noopener,noreferrer")`；非 http(s) 协议提示不支持，`javascript:`/`vbscript:`/`data:text/html` 仍由 `sanitizeMarkdownHtml` 清成 `#`。`viewerProps` 向查看器补传 `workspace` / `onOpenFile` / `onOpenPath`；`openPathAsTab` 增第三参 `anchor`。
+  - `standalone/i18n.js`：新增 `file.linkNotFound` / `file.linkUnsupported` / `file.linkOpenFailed` zh/en。
+  - `shell-client.js`：新增 `openUrlFromUi(data)`（协议仅 http/https、长度 ≤4096、拒绝控制字符；`window.open(parsed.href, "_blank", "noopener,noreferrer")`）、`handleUiMessage` 分派 `wsr:open-url`、`__test` 暴露 `openUrlFromUi`。
+- 测试：
+  - `tests/standalone-ui-smoke.mjs`：新增夹具 `links.md` / `links-target.md` / `src/nested-links.md`；新增检查「markdown links: anchors, relative files, line/heading targets and external URLs」：slug/中文/percent-encoded/`md-1` 锚点滚动与标题贴顶、`Back to top`、相对文件 `hello.txt`（普通页签）、`src/app.txt`、`#L2500` 大文件滚动、跨文档 `links-target.md#deep-heading` 打开并滚动、外链 `window.open` 参数断言、`Unsafe`/`Missing` 不触发打开且缺失报错、`src/nested-links.md` 的 `../hello.txt`；45/45 PASS。
+  - `tests/shell-ui-smoke.mjs`：新增 `links.md` 夹具与「embedded markdown links: workspace file tab, anchor scroll and wsr:open-url bridge」：内嵌 iframe OOPIF 内点击锚点滚动、相对文件打开普通工作区页签、外链走 `wsr:open-url` 且 guest `window.open` 不被调用、`javascript:` 无动作；12/12 PASS。
+  - `tests/phase3-smoke.mjs`：`shell open-external bridge ...` VM 用例追加 `openUrlFromUi` 断言（http/https 放行并记录 `_blank`/`noopener`/`noreferrer`，空串/javascript/data/file/vbscript/mailto/非 URL/超长/NUL 拒绝；测试 `mailto:` 输入改为 `mailto:example-address` 以过 PII 门禁）；`shell` 必备串列表加 `wsr:open-url`。
+- 门禁：`node --check`（app.js / i18n.js / markdown.js / shell-client.js / tests）；`check-static.ps1` 97/97；`check-pii.ps1` 12/12（0 命中）；`standalone-ui-smoke` 45/45；`shell-ui-smoke` 12/12；`phase3-smoke`（见下方复跑记录）。
+- 真机复验（隔离 DSH Web：独立 AItmp home + verify profile + `install.ps1 -Dev` junction + 自建 workspace `md-links`（`links.md` / `other.md` / `hello.txt` / `lines.txt` / `src/nested-links.md`）+ 独立端口 `127.0.0.1:57830` + headless Edge/CDP 9611 `--site-per-process`；探针 `AItmp/2026-12-26-md-links/probe.mjs`，证据 `tmp/evidence/md-links/`）12/12 PASS：
+  - 真实第四栏 OOPIF（daemon `http://[::1]:57084/`）打开 `links.md`，标题 slug `real-links` / `target-section` / `中文小节`；
+  - 页内 `#target-section` → `scrollTop 2890`、标题相对滚动容器 `offset 0.4375px`；中文锚点 → `5608` / `offset 0.1875px`；
+  - 相对文件 `hello.txt` 打开普通工作区页签（`data-external` 空）；`lines.txt#L120` 滚动到第 120 行（`scrollTop 1817`，`data-line="120"` 在视口内且文本包含 `line 120`）；跨文档 `other.md#deep-heading` 打开后 `scrollTop 2722`、`Deep Heading` 距顶 `0.375px`；
+  - 真实 CDP 鼠标点击外链：壳层 `window.open` 记录 `https://example.invalid/real-md-link?x=1&y=2` / `_blank` / `noopener,noreferrer`，headless Edge 出现新标签 target（证明用户激活随 postMessage 到达壳层、未被弹窗拦截），guest 直接 `window.open` 0 次（走 `wsr:open-url`）；
+  - `javascript:` 链接 href 被清洗为 `#`、无打开动作；`src/nested-links.md` 的 `../hello.txt` 解析回工作区根并打开普通页签；`diag.boot=true`、`diag.errors=[]`、page+guest CDP 运行时异常 0。
+  - 说明：首次探针用程序化 `.click()` 点击外链，无用户激活且 `noopener` 返回值恒为 null，无法判定弹窗；改用 CDP `Input.dispatchMouseEvent` 真实鼠标点击后验证新标签确实打开（`js` 弹出被拦截与否的判定不能复用合成事件）。另核对 `window.open(..., "noopener,...")` 规范返回 `null`，不能用返回值判断成功。
+- 收尾：隔离 DSH Web（端口 57830）与 headless Edge（9611）已停止、端口释放；`AItmp/2026-12-26-md-links/{home,workspace,edge-profile}` 已删除（scripts/logs 留存任务目录），证据已归档仓库 `tmp/evidence/md-links/`；主 DSH 与真实 `~/.dsh` 未触碰；未提交未发版。
+- 注意：本轮工作区与并行会话（浮动文件窗口、当前文件页签高亮）同时有未提交改动；本任务仅追加/改动 md 链接相关代码与文档段落，未回退他人修改；`phase3-smoke` 的 thin-shell 体积门禁已由并行会话随 float 功能放宽至 200KB，本轮未改其阈值。
+
+## 2026-12-26 第四栏透明度合并为「透明」+ 面板不透明度滑块
+
+- 需求：评估把第四栏透明度原「不透明 / 半透明 / 透明」三档里的半透明与透明合并成「透明」一个选项，额外给一条调整透明度值的滑块；结论是两者本就同一原理（`data-wsr-opacity` 下覆写 `--bg`/`--panel`/`--panel-subtle` 与 `html/body/.wsr-app` 透明基底，semi 只是固定 62% 的 color-mix），合并可行。
+- 实现：
+  - `standalone/state.js`：`DEFAULT_APPEARANCE.opacity` 改为 `100`（0–100 数值，100=不透明）；新增 `DEFAULT_TRANSLUCENT_OPACITY = 60` 并导出；`normalizeAppearance` 对数值做四舍五入与 0–100 夹取，非法/旧字符串归一 100（按用户要求不做旧版本兼容）。
+  - `standalone/style.css`：合并 `:root[data-wsr-opacity="semi"]` 与 `[data-wsr-opacity="transparent"]` 为单一 `:root[data-wsr-opacity]` 规则，`--bg`/`--panel` 用 `color-mix(..., var(--wsr-surface-opacity, 60%), transparent)`，`--panel-subtle` 用 `--wsr-surface-opacity-subtle`（默认 53%）；新增 `.wsr-rangeControl` / `.wsr-rangeValue` 供滑块行显示百分比。
+  - `standalone/app.js`：透明度按钮只留「不透明 / 透明」（活跃态由 `opacity < 100` 推导；点在透明上从 100 设 60、再点保持）；新增「面板不透明度」行与 `data-opacity-range` 滑块（min 0 max 100 step 5）及 `data-opacity-value` 百分比；effect 在 `opacity >= 100` 时移除 `data-wsr-opacity` 与两个内联 CSS 变量，否则设 `data-wsr-opacity="on"` 并写入 `--wsr-surface-opacity` / 按 55/62 比例派生的 `--wsr-surface-opacity-subtle`；FloatApp 同步清理两个变量；暗纱滑块补 `data-wallpaper-veil` 标记以便测试区分两个 range。
+  - `shell-client.js`：`writePrefsMerge` 的 appearance 白名单 `opacity` 改为数值校验并夹取 0–100。
+  - `standalone/i18n.js`：zh/en 新增 `settings.opacityLevel` / `settings.opacityLevelHint`，删除 `settings.opacitySemi`。
+  - 文档/测试：`tests/standalone-ui-smoke.mjs`（默认 100、点透明 60% alpha 0.6、滑块 0%/25%、100% 自动不透明、无半透明项）、`tests/shell-ui-smoke.mjs`（guest 默认 60 同步到壳、attr `on`）、`tests/phase4-smoke.mjs`（数值归一/夹取、标记、thin-shell 体积阈值与并行 float 改动已放宽的 `phase3-smoke` 对齐到 200 KB）；`docs/USAGE.md`、`docs/DESIGN-l2-standalone.md`、`docs/DEVELOPMENT.md`、`tests/ACCEPTANCE.md` §3.20、`MEMORY.md`、`NOTES.md`、`CHANGELOG.md` 已同步。
+- 验证：
+  - `node --check` 全部改动 JS；`tests/check-static.ps1` 97/97；`tests/check-pii.ps1` 12/12（0 命中）；`tests/phase3-smoke.mjs` 16/16；`tests/standalone-ui-smoke.mjs` 45/45；`tests/shell-ui-smoke.mjs` 12/12；`tests/phase4-smoke.mjs` 7/7。
+  - 真机复验（隔离 DSH Web：`DSH_HOME=<repo>/test-home`、`--profile verify --no-open --port 0`，headless Edge/CDP `--site-per-process` OOPIF，探针 `AItmp/2026-12-26-opacity-merge/probe-opacity-merge.mjs`，证据 `tmp/evidence/opacity-merge/`）11/11 PASS：设置组显示「不透明 / 透明」+「面板不透明度」滑块且无「半透明」；默认滑块 100/attr 无/实色底；点透明默认 60% → slider 60、`--wsr-surface-opacity:60%`、topbar alpha 0.6、`html/body/.wsr-app` 透明；DSH-origin `prefs.v2` 同步数值 60；滑块 25% → alpha 0.25、var 25%、subtle 22%、DSH-origin 同步 25；滑块 0% → 面板 alpha 0；滑块 100% → attr 摘除、实色底恢复、prefs 100；清除 guest prefs 后 reload → shell legacy 从 DSH-origin 恢复 opacity 25 且设置页显示 25%；`diag.errors=[]`、CDP 运行时异常 0。
+  - 截图：`tmp/evidence/opacity-merge/{01-settings-opaque.png,02-settings-transparent-60.png,03-panel-transparent-60.png,04-settings-transparent-25.png,05-panel-transparent-25.png,06-panel-transparent-0.png,07-settings-opaque-restored.png,08-reloaded-settings-25.png,09-reloaded-panel-25.png}`，`run.json` 记录全部断言。
+- 收尾：隔离 DSH Web 与 headless Edge 进程已停止；探测前后 `test-home/storages`、`test-home/sessions` 无变化（已比对备份）；`AItmp/2026-12-26-opacity-merge/{edge-profile}` 及备份随任务清理策略保留探针脚本/日志；主 DSH 与真实 `~/.dsh` 未触碰；未提交未发版。
+
+## 2026-12-26 页签浮出为浮窗（宿主级 float layer）
+
+- 需求：参考 DSH 自带右侧栏把已打开文件页签拖出为可在 DSH 窗口内自由拖动/缩放的浮窗；直接做最终可用版本（不是最小验证版）。
+- 方案与约束：
+  - 宿主级 `shell.overlay` 座位 + `useDocumentPortal()` 挂到 `body`，fixed 视口坐标、`z-index:65`（位于右侧会话浮窗 60 之上、菜单 70+/弹窗之下）；`shell.overlay` 仅承载浮动文件窗，不画假列、不注册 `rightbar`/不调用 dockkit/不读写 `dsh.sidebar-right.v1.*`。
+  - 每个浮窗为独立 iframe，指向同一 daemon endpoint 的 `?wsr_float=1`（token 仍只在 `wsr:init` postMessage 交付，不进 URL）；standalone 新增 `FloatApp` 单文件 guest（`FileViewer` + 草稿/基线/保存/关闭确认），不读写工作区 tabs 持久化，表面 `data-wsr-float=1` 恒不透明。
+  - 页签交互：右键「浮出为浮窗」直接浮出；拖拽页签时主 guest 发 `wsr:float-drag-start/end`，壳 capture 监听宿主 `dragover/drop` 并回传 `wsr:float-drop`，主 guest 带 drop 坐标发 `wsr:float-detach-request`，壳回 `wsr:float-detached/detach-rejected`；原页签移除由主 guest 完成。收回：壳 `dockFloatToMain` 移除记录、入队 `wsr:float-restore`（row+draft），主 guest 以唯一 key 恢复页签并恢复草稿/脏状态；第四栏隐藏时自动展开。
+  - 关闭/持久化：浮窗 `wsr:float-close-request` → FloatApp 脏检查（取消 / 丢弃并关闭 / 保存并关闭）→ `wsr:float-closed`；布局记录按工作区写 `dsh.workspace-region.v1.floats.<workspaceId>`（仅 id/workspaceId/row/rect/createdAt，不存草稿），最小 320×220、默认 600×440、级联 24px、窗口标题栏安全区、resize 时 fit 视口；多个浮窗点击置顶并持久化 z 顺序。
+- 改动文件：`packages/dsh-workspace-extsidebar/shell-client.js`（float 核心/存储/协议/`FloatPanel`/`WorkspaceFloatLayer`/`__test.float`）、`standalone/app.js`（`FloatApp`/页签菜单/拖出与恢复/消息分发）、`standalone/i18n.js`（zh/en float 文案）、`standalone/style.css`（浮窗不透明与无壳样式）、`tests/phase3-smoke.mjs`、`tests/standalone-ui-smoke.mjs`、`tests/phase4-smoke.mjs`、文档同步。
+- 验证：
+  - 自动门禁：`node --check`（shell/app/i18n/state/test）、`check-static.ps1`、`check-pii.ps1`、`phase3-smoke.mjs` 17/17（新增 float core 单测：行/矩形/草稿归一化、视口 fit/move/resize/new/cascade/drop、每工作区存储与隔离、detach/reject/drag/raise/updateRect/dock/restoreQueue、`buildFloatContext`、endpoint/floatFrameUrl 无 token）、`standalone-ui-smoke.mjs` 46/46（新增 float guest：iframe `?wsr_float=1` 无 token、不透明并隐藏标题/meta、init 草稿恢复、dirty 状态、dock 载荷、关闭对话框取消/丢弃/保存写盘、干净关闭、工作区 tabs localStorage 不变）、`shell-ui-smoke.mjs` 12/12、`phase4-smoke.mjs` 8/8（新增 float 协议/词典/禁止右栏耦合守卫）；隔离安装见 `run-all.ps1 -WithInstallTempProfile` 复跑记录。
+  - 隔离 DSH Web 真机：`test-home` verify profile + `--no-open --port 0` + headless Edge/CDP（OOPIF）；探针 17/17 PASS：右键浮出、浮窗 guest 不透明且 URL 无 token、拖动移动与四角缩放持久化、收回页签、双向草稿（主→浮→主）、干净关闭、脏关闭确认取消/丢弃、刷新恢复并收回、iframe 拖出在 host drop 点创建、多浮窗级联与置顶/层叠顺序持久化、保存并关闭写盘、第四栏隐藏时浮窗仍显示且收回自动展开、全程 `diag.errors=[]`；证据 `tmp/evidence/float-window/`（`01-float-open.png` 等 5 张截图 + `probe-result.json`）。
+  - 收尾：临时夹具 `float-probe.txt` 删除、隔离实例与 Edge profile 关闭、`test-home` 保持可用状态；真实 `~/.dsh` 与主 DSH 未触碰；AItmp 任务目录清理。

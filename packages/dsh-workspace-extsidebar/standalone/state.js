@@ -39,15 +39,17 @@
     goToLine: "Ctrl+G",
   };
   // Fourth-column background appearance, owned entirely by this plugin: the
-  // column's own surface opacity and its own wallpaper source. Nothing here
-  // depends on another plugin, on the embedding page's theme tokens, or on
-  // whether the page itself reveals a wallpaper.
+  // column's own surface opacity (0–100; 100 = opaque, lower values composite
+  // over the host page) and its own wallpaper source. Nothing here depends on
+  // another plugin, on the embedding page's theme tokens, or on whether the
+  // page itself reveals a wallpaper.
   var DEFAULT_APPEARANCE = {
-    opacity: "opaque", // "opaque" | "semi" | "transparent"
+    opacity: 100, // 0..100; 100 = opaque, <100 = translucent over the host page
     wallpaper: "page", // "page" | "custom" | "none"
     image: "",
     veil: 0,
   };
+  var DEFAULT_TRANSLUCENT_OPACITY = 60;
   var APPEARANCE_IMAGE_MAX = 3 * 1024 * 1024;
   var MODIFIER_KEYS = { Control: true, Shift: true, Alt: true, Meta: true };
   var CODE_KEY_NAMES = {
@@ -543,8 +545,12 @@
     var veil = typeof value.veil === "number" && isFinite(value.veil) ? Math.min(1, Math.max(0, value.veil)) : 0;
     var image = typeof value.image === "string" ? value.image.trim() : "";
     if (image.length > APPEARANCE_IMAGE_MAX) image = "";
+    var opacity =
+      typeof value.opacity === "number" && isFinite(value.opacity)
+        ? Math.round(Math.min(100, Math.max(0, value.opacity)))
+        : 100;
     return {
-      opacity: value.opacity === "semi" || value.opacity === "transparent" ? value.opacity : "opaque",
+      opacity: opacity,
       wallpaper: value.wallpaper === "custom" || value.wallpaper === "none" ? value.wallpaper : "page",
       image: image,
       veil: veil,
@@ -1400,6 +1406,7 @@
     DEFAULT_SEARCH_PREFS: DEFAULT_SEARCH_PREFS,
     DEFAULT_PREFS: DEFAULT_PREFS,
     DEFAULT_APPEARANCE: DEFAULT_APPEARANCE,
+    DEFAULT_TRANSLUCENT_OPACITY: DEFAULT_TRANSLUCENT_OPACITY,
     DEFAULT_SHORTCUTS: DEFAULT_SHORTCUTS,
     normalizeAppearance: normalizeAppearance,
     shortcutFromEvent: shortcutFromEvent,

@@ -200,8 +200,10 @@
     渐进分页读取（>8 MB 也走流式分页），>1500 行或 >400KB 启 content-visibility 分块
     （每 100 行一块，保留全部物理行栅格行，长行折行/行号/查找一致）；查看与编辑共用换行开关；
     编辑/自动保存/手动保存（≤1M 字符单次、更大走分块原子保存）、mtime 冲突提示/重载、脏页签关闭
-    三选确认；图片查看（raw + cookie 鉴权）；Markdown 懒加载 `bundle/markdown.js` 渲染、链接 scheme
-    清洗、预览/源码切换；外部路径 token 保存；文件内查找/Go-to-line/编辑态替换；
+    三选确认；图片查看（raw + cookie 鉴权）；Markdown 懒加载 `bundle/markdown.js` 渲染、标题 slug
+    `data-md-slug`、链接 scheme 清洗与预览内跳转（页内锚点 / 相对文件与外部页签 / `#L行号` / 跨文档
+    标题 / http(s) 经 `wsr:open-url` 桥外开）、预览/源码切换；外部路径 token 保存；文件内查找/Go-to-line/
+    编辑态替换；
   - 更改视图：git status 已暂存/未暂存分组、diff、stage/unstage、discard 确认、commit（SVN 只读
     diff 降级）；Git 视图：变更/历史分页/commit 详情/提交图分页；
   - 设置：主题、语言、长行换行、自动保存、紧凑目录链、Markdown TOC、恢复默认；偏好仍用
@@ -380,6 +382,13 @@
 - [x] 打开链路：`shell-client.js` 维护 15 秒 TTL 待打开队列（切工作区/关闭清理），第四栏收起时写全局 `dsh.workspace-region.v1.global` + `layout.openWorkspacebar(true)` 自动展开，在 `wsr:ui-ready`/`wsr:init`/iframe load 或 webview ready 后 flush `wsr:open-file {path, relativePath?, line?}`；`standalone/app.js` 校验 payload 后按 `relativePath` 打开普通工作区页签（`line` 定位）或按绝对路径打开外部页签；`standalone/state.js` `openFileInstance`/`openExternalInstance` 支持 `cursorLine`。窄窗让位（`shown && !canShow`）时经 `contextMenus.notify` 提示并清队列，不静默失败。
 - [x] 验证：`phase3-smoke` 15/15（菜单贡献/目标解析/待打开队列/toggle 展开）、`phase4-smoke` 6/6（`cursorLine`）、`shell-ui-smoke` 10/10（相对路径 + 行号滚动）、隔离 DSH Web 真机两轮 18/18（首轮 10/10 菜单/自动展开/工作区页签；第二轮 8/8 Markdown 外部绝对路径 + `#L35` 外部页签滚动定位；证据 `tmp/evidence/session-open-in-workspace/{result.json,result-ext.json}`）。
 
+### 增量：页签浮出为浮窗（2026-12-26，已完成）
+
+- [x] 宿主级浮窗层：`shell-client.js` 在 `shell.overlay` 注册 `workspace-extsidebar.floats`（`useDocumentPortal()` 挂 `body`，fixed 视口坐标 `z-index:65`，标题栏安全区），按工作区渲染浮窗面板与独立 iframe guest（`?wsr_float=1`，token 仅 `wsr:init` postMessage 不进 URL）；复用 daemon endpoint 与同源代理，外观主题/语言经 `wsr:context` 同步；表面恒不透明，不受第四栏透明度滑块影响。
+- [x] 交互与协议：页签右键「浮出为浮窗」或拖出第四栏（壳 capture `dragover/drop` → `wsr:float-drop`）；`wsr:float-detach-request → detached / detach-rejected` 完成页签迁移；浮窗可拖动标题栏移动、四角缩放、按下置顶（z 顺序持久化）；`wsr:float-dock-request/close-request` + `wsr:float-restore` 完成收回（自动展开隐藏的第四栏）与关闭（脏文件三选确认、保存并关闭写盘，失败留在浮窗）；`FloatApp` 单文件 guest 不读写工作区 tabs。
+- [x] 持久化：布局记录存 `dsh.workspace-region.v1.floats.<workspaceId>`（只存 row/rect/顺序，不存草稿），刷新/重启恢复；不读写 `dsh.sidebar-right.v1.*`/`dsh-sidebar:v1:*`/`dsh.workspace-sidebar.*`，不注册右栏/dockkit。
+- [x] 验证：`phase3-smoke` 17/17（float core VM 用例）、`standalone-ui-smoke` 46/46（float guest 浏览器回归）、`shell-ui-smoke` 12/12、`phase4-smoke` 8/8（协议/词典/禁止右栏耦合静态守卫）、`check-static`/`check-pii` 全绿；隔离 DSH Web 真机 17/17 PASS，证据 `tmp/evidence/float-window/`。
+
 ## 4. 验证门禁
 
 | 层 | 命令 | 覆盖 |
@@ -397,13 +406,14 @@
 
 ### 增量：第四栏背景与壁纸自持（2026-12-24，已完成）
 
-- [x] 设置页新增「背景与壁纸」自持组：`prefs.appearance {opacity: opaque|semi|transparent, wallpaper: page|custom|none, image, veil}`（薄壳 `writePrefsMerge` 白名单/校验，同步回 DSH-origin）；透明度通过 `data-wsr-opacity` 直接作用于独立 UI 面板（semi 62% / transparent 全透明），与页面 token/壁纸无关；自定义图片支持 URL/data URL 或本地选图（FileReader + canvas 压缩），无页面壁纸时也绘制；暗纱浓度 0–100%（guest 内 body 固定层）。
+- [x] 设置页新增「背景与壁纸」自持组：`prefs.appearance {opacity: 0–100 数值, wallpaper: page|custom|none, image, veil}`（薄壳 `writePrefsMerge` 白名单/校验，同步回 DSH-origin）；`data-wsr-opacity` 直接作用于独立 UI 面板（存在即 `<100%`，alpha 由 `--wsr-surface-opacity` / `--wsr-surface-opacity-subtle` 驱动），与页面 token/壁纸无关；自定义图片支持 URL/data URL 或本地选图（FileReader + canvas 压缩），无页面壁纸时也绘制；暗纱浓度 0–100%（guest 内 body 固定层）。
 - [x] 与 `dsh-wallpaper` 完全解耦：该 bundle 移除 `dsh-wallpaper-change` 事件与 README 第四栏段；薄壳删除 `wsr:wallpaper`/`__dshWallpaper` 桥，`readWallpaperContext` 改为直接读 body/html/`.dsw-skil-bg` 计算 `background-image`（不看 token，不做透明检测），观察 DOM/style 变更 + resize 防抖刷新；context `wallpaper{active,image,imageLen,x,y,width,height}` 保留按帧 elision；legacy 仅在 init/工作区切换时附带，避免大壁纸随 resize 重复传输。
 - [x] 验证：`phase4-smoke` 7/7、`standalone-ui-smoke` 41/41、`shell-ui-smoke` 11/11、`run-all.ps1` 9 步全过；隔离 DSH Web 真机（`test-home` verify profile，无 wallpaper 插件）11/11，证据 `tmp/evidence/appearance-real/`。
 - [x] 修复（2026-12-24）：半透明/透明真正透出主页面——`standalone/style.css` 在 `data-wsr-opacity` 下把 `html, body` 背景置为 `transparent`（面板继续用半透明/透明变量），薄壳 `.wsr-shellRoot` / `.wsr-shellFrame` / `.wsr-shellWebview` 背景改为 `transparent`；此前两处实色底让透明度在无壁纸或页面未改 token 时完全看不出变化（跨源 iframe / Desktop webview 本身支持透明合成，已用红底对照实测）。页面有壁纸时直接透出并按父视口切片对齐；页面仅设背景图不改 token 时 guest 自绘切片兜底；移除壁纸只清壁纸、保留透明度。验证：`standalone-ui-smoke` 41/41（新增 `html/body` 透明/恢复实色断言）、`phase3-smoke` 15/15（壳容器透明 CSS 守卫）、其余冒烟全过；真实 Desktop（webview）与隔离 Web（iframe）CDP 实测均生效，证据 `tmp/evidence/appearance-transparent-real/`。
 - [x] 通用性核对（2026-12-24，参考第三方插件 `dsh-ui-appearance` v0.2.1，仅作参考不针对适配）：该插件把壁纸画在 `body` 内 `position:fixed; inset:-48px; z-index:-1` 的 `#dsw-appearance-bg` 的 `::before` 上（`background-image: var(--dsw-appearance-bg-image)`，`blob:` URL 写于 body 内联变量），并把 `--dsw-alias-bg-base` 打孔为 transparent；`pageWallpaperImage()`（body/html/`.dsw-skil-bg`）读不到这种实现（`data-wsr-wallpaper` 为 null），但跨源透明合成直接透出其渲染结果——隔离 DSH Web 实例经插件自身设置 UI 上传 4 色块 PNG 后，第四栏半透明/透明时透出同一张壁纸（像素采样：opaque 第四栏 `(14,16,19)`，semi/transparent 与主页面同位置一致 `(127,127,0)` / `(127,64,0)`），未新增任何插件专属选择器/事件/变量；证据 `tmp/evidence/appearance-plugin-generic/`。
 - [x] 修复（2026-12-24）：透明/半透明模式下右键菜单可读性——`standalone/style.css` 为 `.wsr-menu` 增加独立于 `--panel` 的 `--menu-bg`（浅 `rgba(250,251,253,0.82)` / 深 `rgba(30,34,42,0.82)`）与 `--menu-blur`（`blur(24px) saturate(1.5)`），根节点背景透明、磨砂层放 `::before`（`z-index:-1`、`border-radius:inherit`、`pointer-events:none`）以保持嵌套固定定位子菜单的视口坐标；覆盖文件树/页签右键与所有 `ContextMenu` 下拉。验证：`standalone-ui-smoke` 41/41（透明模式菜单表面断言）、`run-all.ps1` 9 步全过；隔离 DSH Web 真机 7/7（透明/半透明/不透明三态表面一致、TortoiseGit 子菜单视口坐标正确、零异常），证据 `tmp/evidence/menu-frost/`。
 - [x] 修复（2026-12-25）：浮层弹窗透明底可读性——`.wsr-dialog` 表面从 `var(--panel)` 改为同一套 `--menu-bg` + `--menu-blur`（磨砂面直接放根节点：弹窗内无固定定位子元素，不需要菜单的 `::before` 间接层），覆盖搜索过滤弹窗、叠层的「保存为配置…」命名弹窗与全部确认/输入浮层；三态透明度下弹窗外观一致，`--panel` 面板语义不变。验证：`check-static` 97 项、`standalone-ui-smoke` 41/41；隔离 DSH Web 真机 9/9（透明/半透明/不透明三态搜索过滤 + 叠层命名弹窗表面均为 `rgba(30,34,42,0.82)` + `blur(24px) saturate(1.5)` 且一致、`diag.errors=[]`、零异常），证据 `tmp/evidence/dialog-frost/`。
+- [x] 合并透明度选项（2026-12-26）：原「不透明 / 半透明（62%）/ 透明」三档合并为「不透明 / 透明」两态 + 「面板不透明度」滑块（0–100%，步进 5%；点「透明」默认 60%，0% 全透、100% 自动回到不透明）；`prefs.appearance.opacity` 从字符串改为 0–100 数值（不做旧值兼容，非法/旧字符串归一为 100 不透明）；`data-wsr-opacity` 变为存在性开关（值 `on`），面板 alpha 由 root 内联变量 `--wsr-surface-opacity` / `--wsr-surface-opacity-subtle`（按 55/62 比例派生）驱动，`style.css` 合并为单一 `:root[data-wsr-opacity]` 规则；`shell-client.js` `writePrefsMerge` 白名单改为数值校验；i18n 增 `settings.opacityLevel` / `settings.opacityLevelHint`、删 `settings.opacitySemi`。验证：`check-static` 97、`check-pii` 12/0、`phase3-smoke` 16/16、`standalone-ui-smoke` 45/45、`shell-ui-smoke` 12/12、`phase4-smoke` 7/7（thin-shell 阈值与 `phase3` 对齐 200 KB）；隔离 DSH Web 真机 11/11（设置合并 UI、默认 60%、滑块 25%/0%/100%、DSH-origin 数值同步、清 guest prefs 后 reload 恢复 25%、零异常），证据 `tmp/evidence/opacity-merge/`。
 
 ## 5. 风险与边界
 

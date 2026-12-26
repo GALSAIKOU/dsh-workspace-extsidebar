@@ -65,6 +65,9 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 - 写入：`localStorage["dsh.workspace-region.v1.<workspaceId>"]` =
   `{width, tabs}`（旧 `shown` 保留只读，仅用于首次播种全局开关）；全局开关
   `localStorage["dsh.workspace-region.v1.global"] = {shown}`（切换工作区不收起）。`tabs` = `{activeType, instances[], active{type:key|null}}`。
+- 浮动文件窗：`localStorage["dsh.workspace-region.v1.floats.<workspaceId>"]` =
+  `{version:1, floats:[{id, workspaceId, row, rect:{x,y,width,height}, createdAt}]}`；只保存布局记录，
+  **不保存草稿/基线文本**，空列表移除键。
 - **绝不读写**：`dsh.sidebar-right.v1.*`、`dsh-sidebar:v1:*`、`dsh.workspace-sidebar.*`。
 - 落盘只写 `preference`（拖拽/回放），**不落求解 `width`**。
 - 实例去重键：文件 = `file:<工作区相对路径>`；Git/任务为单实例；终端 =
@@ -130,7 +133,8 @@ fiber**：`plugin_manager set_bundle <name> false` 再 `true`，或重启 DSH；
 
 注册 `rightbar`/`rightbar.session`/`sidebar.right.pane.tab*`；调用
 `ctx.sidebarRight`/`ctx.sidebarRightTabs`/dockkit；劫持 `uiSession.adapter.current`；
-借用 `ctx.layout.openRightbar`；`shell.overlay` 画假列；注册 `root` 替换 `AppFrame`。
+借用 `ctx.layout.openRightbar`；`shell.overlay` 画假列或替代第四栏/右栏；注册 `root` 替换 `AppFrame`。
+`shell.overlay` 仅用于宿主级非布局浮层（当前为浮动文件窗 `workspace-extsidebar.floats`）。
 
 ### 2.6 文件写路由（B3）
 
@@ -287,6 +291,12 @@ AbortController，卸载时取消。
   `WorkspaceBarRoot` 直接不渲染 `TypeBar`（整行消失，约 30px 全部还给内容区），
   **不是**缩成 chip 的矮条——这是"收起没腾出空间"被投诉的根因。状态存
   `tabs.typeBarCollapsed`。
+- **二级文件页签高亮（2026-12-26）**：页签条 `.wsr-tab.active` = 在 `--bg` 上叠
+  `linear-gradient(var(--accent-soft), var(--accent-soft))` 浅底 + `inset 0 2px 0 var(--accent)`
+  顶条 + `.wsr-tabButton` 强调色文字（`aria-selected="true"` 同步），不改字号避免切换宽度抖动；
+  页签条右侧「▾」页签列表复用 `ContextMenu` 的 `checked` 项，`.wsr-menuRow.wsr-menuChecked`
+  给 `--accent-soft` 整行底 + 强调色 600 字重 + 尾部 ✓（当前页签 `aria-checked="true"`）。
+  `--accent-soft` 独立于 `--panel`，透明模式（任意面板不透明度）下高亮同样可见。
 - **文件工具条**：`tabs.fileBarCollapsed` 持久化，整行（搜索/新建/布局/
   刷新）作为一个整体收起。紧凑模式与排序已迁移到设置面板（§3.7）。
   展开时收起按钮是行内最后一个图标；收起后只留一条 16px 高的
@@ -771,6 +781,70 @@ AbortController，卸载时取消。
   Tab 空心、7 个 `-` 封顶 D5）；隔离 DSH Web 真机 17/17 PASS（真实第四栏 OOPIF 断言各级 class、
   `list-style-type`、`margin-left`、封顶、孤儿缩进、负数内容、diag 无错误、零异常），证据
   `tmp/evidence/md-list-depth/`。
+
+### 3.11 Markdown 预览链接跳转（2026-12-26）
+
+- **决策**：Markdown 预览里的 `<a>` 链接不再交给浏览器默认 `target="_blank"`（在第四栏内嵌
+  iframe sandbox 无 `allow-popups`、Desktop webview 也拦外源导航，点击等于无反应），改由
+  `.wsr-markdownBody` 统一委托点击并在 `standalone/app.js` 分类处理：
+  - **页内锚点** `#fragment`：`chunks/markdown.js` 为每个标题输出 `data-md-slug`（GitHub 风格
+    slug，保留 `id="md-N"`，重名加 `-1/-2`，支持中文）；`findMarkdownHeading` 依次匹配 slug 精确值、
+    小写值、`slugifyHeading(fragment)`（百分号解码后）、`id="md-N"`、标题文本；命中用
+    `scrollIntoView({ block: "start" })`，未命中标题且 fragment 为 `L<数字>` 时回退
+    `scrollMarkdownToPhysicalLine`。
+  - **文件链接**：`resolveMarkdownFileTarget` 按当前页签类型解析：工作区相对页签以工作区目录为基
+    归一化 `./`/`../`；越界或绝对路径/`~/` 交给 `openPathAsTab`（`/res/open` 外部页签）；
+    当前是外部页签时以绝对目录为基，解析结果落回工作区内的转为普通工作区页签。工作区内文件先经
+    `resStat` 校验（目录/非文件/缺失给状态栏错误，不打开坏页签）再 `openFile`；`#L35` 写
+    `cursorLine` 复用既有物理行定位。
+  - **跨文档标题**：`other.md#heading` 的 fragment 在打开前写入模块级 `pendingMarkdownAnchors`
+    （键为页签 `file:<path>` 实例键），目标 `TextFileViewer` 在 `mdHtml` 渲染就绪后取用并滚动，随后删除；
+    非 markdown 目标或渲染模式不适用时清理脏 entry；同一文件内链接直接滚动不排 pending。
+  - **外链**：仅 `http:`/`https:` 允许外出；内嵌 iframe/webview 经 `postToShell("wsr:open-url")`
+    交给 `shell-client.js` 的 `openUrlFromUi`（校验协议、≤4096 字符、拒绝控制字符）调用
+    `window.open(url, "_blank", "noopener,noreferrer")`（DSH Desktop 主窗口 `setWindowOpenHandler`
+    转 `shell.openExternal`，DSH Web 在浏览器新标签打开；测试确认真实鼠标点击的用户激活会随
+    postMessage 到达壳层页面）；独立直开直接 `window.open`。`javascript:` / `vbscript:` /
+    `data:text/html` 由既有 `sanitizeMarkdownHtml` 清成 `#`，点击处理对非 http(s) 协议只提示不打开。
+  - **边界**：不做目录链接打开（提示用文件树）；不解析 `mailto:` 等其它协议；Markdown 标题/链接
+    渲染器仍不引入第三方库，slug 算法与 `slugifyHeading` 导出在 chunk 内自洽。
+- **验证**：`standalone-ui-smoke` 45/45（新增 markdown links 回归：slug/中文/编码/id 锚点、
+  相对文件、`#L2500`、跨文档标题、外链 `window.open` 参数、`javascript:` 与缺失文件、嵌套 `../`）；
+  `shell-ui-smoke` 12/12（新增内嵌 OOPIF 回归：相对文件、锚点、`wsr:open-url` 桥且不绕过壳）；
+  `phase3-smoke` 的 `openUrlFromUi` VM 用例（允许 http/https、拒绝其它协议/超长/控制字符）；
+  隔离 DSH Web 真机 12/12 PASS（真实第四栏 OOPIF，真实鼠标点击外链确实打开新标签页），证据
+  `tmp/evidence/md-links/`。
+
+### 3.12 页签浮出为浮窗（2026-12-26）
+
+- **决策**：在宿主级 `shell.overlay` 座位注册 `workspace-extsidebar.floats`（order 40），使用
+  `useDocumentPortal()` 把浮窗层 portal 到 `body`，固定视口坐标、`z-index: 65`（高于右侧会话浮窗 60，
+  低于菜单/弹窗）；不复用 `rightbar`/dockkit，不注册右栏座位，不读写 `dsh.sidebar-right.v1.*` 等会话侧栏键域。
+  Windows 标题栏存在时顶部保留 `--dsh-windows-titlebar-height + 20px` 安全区。浮窗层按工作区渲染分组，
+  非当前工作区用 `hidden` 保持 iframe 挂载。
+- **浮窗 guest**：每个记录一个 `.wsr-floatPanel`（标题栏含文件名/未保存标记、收回、关闭按钮），内部
+  sandbox iframe 指向 `endpoint.url + "?wsr_float=1"`；**token 只经 `wsr:init` postMessage 交付，不进 URL**。
+  `FloatApp` 读取 `wsr:init.float {id, workspaceId, row, draft}`，用单文件 `FileViewer` 查看/编辑；不读写
+  工作区 tabs 持久化，草稿/基线由 `draftStoreRef` 持有并可随收回转移；`data-wsr-float="1"` 强制不透明表面并隐藏
+  文件标题/元信息（文件页头部仅留操作按钮）。空/错误状态显示可重试卡片；loading/错误由浮窗层与 guest 各自兜底。
+- **页签迁移协议**：
+  - 右键页签「浮出为浮窗」→ 主 guest 生成 row/draft 并发送 `wsr:float-detach-request {requestId, workspaceId, row, draft}`；
+    拖拽页签 → `wsr:float-drag-start {workspaceId, key}` / `wsr:float-drag-end`；壳在 window capture 阶段监听
+    `dragover/drop`，在 `drop` 时回发 `wsr:float-drop {workspaceId, key, x, y}`；主 guest 带 `drop` 再发 detach 请求。
+  - 壳校验 requestId/workspaceId 与当前绑定工作区一致且 row 合法；通过则按 `newFloatRect` 生成位置（级联或 drop 点居中，
+    夹进视口）写入工作区键、暂存 init draft，回 `wsr:float-detached {requestId, id, rect}`；失败回
+    `wsr:float-detach-rejected {requestId, error}`。主 guest 收到 detached 才移除原页签。
+  - 收回：壳移除记录并入队 `wsr:float-restore {workspaceId, row, draft}`，第四栏隐藏时自动 `toggleRegion(true)` 后 flush；
+    主 guest 恢复页签（键冲突加后缀，保留 cursorLine）并把 draft 放回 `draftStoreRef`、标记 dirty。
+  - 关闭：壳发 `wsr:float-close-request {id}`；FloatApp 干净时直接回 `wsr:float-closed`，dirty 时弹三选确认
+    （取消 / 丢弃并关闭 / 保存并关闭）；保存失败留在浮窗并显示错误；壳收到 `wsr:float-closed` 才删记录。
+  - `wsr:float-state {id, workspaceId, dirty}` 驱动标题栏未保存指示。
+- **布局**：`normalizeFloatRect` 最小 320×220；`newFloatRect` 默认 600×440（小视口按比例收缩）、级联步进 24px；
+  `fitFloatRect` 在窗口 resize、拖动、缩放时把矩形夹进可视区；拖动标题栏/四角使用 pointer capture，浮窗 iframe 在拖拽中
+  加 `data-dragging` 指针屏蔽；点击置顶通过 `raiseFloatRecord` 移到最后（数组末尾 = 最高层）并持久化。
+- **验证**：`phase3-smoke` 的 `float core` 用例覆盖归一化/几何/工作区隔离/协议/队列/`floatFrameUrl` 无 token；
+  `standalone-ui-smoke` 的 `float guest` 用例覆盖不透明无壳样式/初稿/dirty/dock 载荷/关闭三选/写盘/不污染工作区 tabs；
+  `phase4-smoke` 静态守卫覆盖协议、中英文词典与禁止右栏耦合；真机 17/17 见 `CHANGELOG.md` 与 `tmp/evidence/float-window/`。
 
 ## 4. 扩展点（给后续批次）
 

@@ -85,21 +85,17 @@
 
 /* Fourth-column appearance (owned by this plugin): opacity applies directly to
    the workbench's own surfaces, independent of any page wallpaper or theme
-   color change. The cross-origin frame composites transparently over the host
-   page, so in translucent modes the guest base document itself must stay
-   transparent (the page background/wallpaper then shows through everywhere the
-   panels leave gaps); the guest may still paint its own wallpaper slice on
-   body for the page/custom sources. Panels use the translucent variables. */
-:root[data-wsr-opacity="semi"] {
-  --bg: color-mix(in srgb, var(--bg-solid) 62%, transparent);
-  --panel: color-mix(in srgb, var(--panel-solid) 62%, transparent);
-  --panel-subtle: color-mix(in srgb, var(--panel-subtle-solid) 55%, transparent);
-}
-
-:root[data-wsr-opacity="transparent"] {
-  --bg: transparent;
-  --panel: transparent;
-  --panel-subtle: transparent;
+   color change. `data-wsr-opacity` is present whenever the panel is not fully
+   opaque; the guest base document must then stay transparent because the
+   cross-origin frame composites over the host page (the page background and
+   wallpaper show through everywhere the panels leave gaps). Panel alpha comes
+   from `--wsr-surface-opacity` / `--wsr-surface-opacity-subtle` (0–100%, set
+   inline by the app from `prefs.appearance.opacity`); the guest may still paint
+   its own wallpaper slice on body for the page/custom sources. */
+:root[data-wsr-opacity] {
+  --bg: color-mix(in srgb, var(--bg-solid) var(--wsr-surface-opacity, 60%), transparent);
+  --panel: color-mix(in srgb, var(--panel-solid) var(--wsr-surface-opacity, 60%), transparent);
+  --panel-subtle: color-mix(in srgb, var(--panel-subtle-solid) var(--wsr-surface-opacity-subtle, 53%), transparent);
 }
 
 /* Do not paint the opaque solid base behind translucent panels. */
@@ -150,9 +146,92 @@ body {
   height: 100%;
 }
 
+/* Host-level floating file window: always opaque inside the shell panel,
+   independent of the fourth column's translucent appearance prefs. */
+:root[data-wsr-float] {
+  --bg: var(--bg-solid);
+  --panel: var(--panel-solid);
+  --panel-subtle: var(--panel-subtle-solid);
+}
+
+:root[data-wsr-float] body {
+  background: var(--bg-solid);
+}
+
+.wsr-floatApp {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-solid);
+  color: var(--text);
+}
+
+.wsr-floatApp .wsr-fileTitle,
+.wsr-floatApp .wsr-fileMeta {
+  display: none;
+}
+
+.wsr-floatApp .wsr-viewerHead {
+  justify-content: flex-end;
+}
+
+.wsr-floatLoading {
+  flex: 1 1 auto;
+}
+
+.wsr-floatApp.wsr-floatFallback {
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.wsr-floatFallbackCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 340px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow);
+}
+
+.wsr-floatFallbackTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.wsr-floatFallbackText {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
 .wsr-setRange {
   width: 140px;
   accent-color: var(--accent);
+}
+
+.wsr-rangeControl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.wsr-rangeValue {
+  min-width: 38px;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 button,
@@ -1166,8 +1245,11 @@ textarea {
   border-right: 1px solid var(--border);
 }
 
+/* Active file tab: accent top bar + accent-soft tint + accent label so the
+   selected tab stays obvious in opaque, semi and transparent modes (the tint
+   layers over --bg instead of replacing it, keeping the connected-tab look). */
 .wsr-tab.active {
-  background: var(--bg);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--bg);
   box-shadow: inset 0 2px 0 var(--accent);
 }
 
@@ -1187,7 +1269,7 @@ textarea {
 }
 
 .wsr-tab.active .wsr-tabButton {
-  color: var(--text);
+  color: var(--accent);
 }
 
 .wsr-tabButton svg {
@@ -2722,6 +2804,20 @@ textarea {
 
 .wsr-menuRow.wsr-menuDanger {
   color: var(--danger);
+}
+
+/* Checked menu items (current file tab in the tab list, active search preset,
+   enabled toggles, current tab-strip rows) get a highlighted row in addition
+   to the trailing check mark. */
+.wsr-menuRow.wsr-menuChecked {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.wsr-menuRow.wsr-menuChecked:hover:not(:disabled),
+.wsr-menuRow.wsr-menuChecked:focus-visible {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .wsr-menuHeader {

@@ -21,7 +21,7 @@
 
 | 路径 | 角色 | 关键点 |
 |---|---|---|
-| `插件根/shell-client.js` | 默认 `./client` 薄壳：DSH 页面唯一加载的客户端插件（workspacebar 座位容器 = 跨源 iframe 或可选 Desktop webview + 回退、入口/设置/快捷键、postMessage/console 桥、持久化迁移同步） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；token 只经 postMessage，不进 iframe URL/日志；Desktop webview 失败/崩溃自动回退 iframe |
+| `插件根/shell-client.js` | 默认 `./client` 薄壳：DSH 页面唯一加载的客户端插件（workspacebar 座位容器 = 跨源 iframe 或可选 Desktop webview + 回退、`shell.overlay` 浮动文件窗层、入口/设置/快捷键、postMessage/console 桥、持久化迁移同步） | 浏览器 classic script（`window.__ModuleLoader__.load`），React 由宿主提供；token 只经 postMessage，不进 iframe URL/日志；Desktop webview 失败/崩溃自动回退 iframe；浮窗层不复用 rightbar/dockkit |
 | `插件根/standalone/` | 独立工作台 UI（vendor React 18、自有 CSS/词典/静态壳）：`app.js`（视图）、`state.js`（状态/持久化）、`api.js`（daemon 客户端/代理 base）、`i18n.js`（zh/en）、`style.css`、`index.html`、`primitives.js` | 由 daemon 静态托管；所有 UI/交互/高级查看器/终端页在此；改文案同步 `i18n.js` zh/en |
 | `插件根/daemon/` | 独立 Workbench Daemon 进程（`main.js` CLI/生命周期/`--token-stdin`、`server.js` HTTP 路由/loopback token 围栏/静态壳/chunk） | Node ESM；与 DSH 进程隔离；Host 懒拉起、经 stdin 收 token；数据路由 `host/routes/*` 仅由 daemon 复用 |
 | `插件根/index.js` + `插件根/host/` | Host 入口 + 共享层 + `host/routes/*`：`index.js` 仅注册 `daemon-shell.js` 生命周期/代理薄路由；`host/daemon-manager.js` 拉起/重启/回收 daemon；`host/daemon-proxy.js` 同源代理；`host/routes/daemon.js` list/watch；`host/routes/{fs,git,vcs,raw,res,...}` 仅 daemon 挂载 | Node ESM；连接 `isTrustedRequest` 围栏、工作区包含性检查、8 MB JSON 上限、原子写；Host 半改动需重建 fiber 或重启 DSH |
@@ -59,6 +59,7 @@
 ### 2.1 数据与协议契约不能动
 
 - 持久化键：`dsh.workspace-region.v1.<workspaceId>`（`width` / `tabs`；旧 `shown` 仅作一次性迁移）、
+  `dsh.workspace-region.v1.floats.<workspaceId>`（浮动文件窗布局记录，不含草稿）、
   `dsh.workspace-region.v1.global`（全局开关 `shown`）、`dsh.workspace-region.v1.prefs.v2`、
   `dsh.workspace-region.diag.v1`。
   新增键必须带 `dsh.workspace-region.v` 前缀并按工作区隔离（全局开关为显式例外）。
@@ -74,7 +75,8 @@
 
 - 禁止：注册 `rightbar` / `rightbar.session` / `sidebar.right.pane.tab*`；调用
   `ctx.sidebarRight*` / dockkit；改写 `uiSession.adapter.current`；借用
-  `ctx.layout.openRightbar`；用 `shell.overlay` 画假列；注册 `root` 替换 `AppFrame`。
+  `ctx.layout.openRightbar`；用 `shell.overlay` 画假列或替代第四栏/右栏；注册 `root` 替换 `AppFrame`。
+  `shell.overlay` 仅允许用于宿主级非布局浮层（当前为浮动文件窗 `workspace-extsidebar.floats`）。
 - 完整清单：`插件根/DESIGN.md` §4.2、`插件根/docs/DEVELOPMENT.md` §2.5。
 
 ### 2.3 座位与 fork 契约

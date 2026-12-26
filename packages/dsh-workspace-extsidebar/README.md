@@ -37,12 +37,16 @@ Standalone UI（standalone/：vendor React 18、自有 CSS/词典/状态/视图�
   daemon 复用。
 - 独立 UI 已迁移：工作区选择、文件树懒加载 + 单连接多路径 watch、名称/内容流式搜索、工作区替换、
   文件页签（分屏/拖拽/页签菜单/批量关闭/搜索预设/紧凑目录链）、编辑/自动保存/分块保存/冲突提示、
-  虚拟化大文件预览、图片、Markdown（TOC/Mermaid/文档内查找）、HTML 沙箱、JSONL、文件内查找/行跳转/
+  虚拟化大文件预览、图片、Markdown（TOC/Mermaid/文档内查找/预览链接跳转：页内锚点、相对文件页签、
+  `#L` 行定位、跨文档标题、http(s) 外链桥）、HTML 沙箱、JSONL、文件内查找/行跳转/
   替换、改动与 Git 历史/图、设置、终端页（xterm 在独立 UI，经薄壳可选桥接 DSH `webTerminals`；
   独立直开模式明确不支持；关闭页签确认后终止宿主进程）。任务页数据源当前无可用接口，保持诚实占位。
 - 会话文件右键「在工作区内打开」：会话 `@file`/Markdown 链接等共享 `file` 上下文目标提供该菜单项；
   第四栏收起时自动展开，工作区内文件开普通工作区页签、工作区外绝对路径经既有 token 路由开外部页签，
   支持 `line` 行号定位；仅绑定工作区匹配时出项，窄窗让位时经宿主菜单提示。
+- 页面浮出为浮窗：文件页签可右键「浮出为浮窗」或直接拖出第四栏，成为宿主级浮窗（`shell.overlay` +
+  document portal，独立 iframe guest `?wsr_float=1`，token 仍仅经 postMessage），可拖动/四角缩放/置顶/收回/关闭，
+  脏文件关闭确认保存/丢弃；位置、尺寸与层叠顺序按工作区持久化（`dsh.workspace-region.v1.floats.<workspaceId>`）。
 
 ## 与现有右侧会话侧边栏的关系
 
@@ -52,7 +56,8 @@ Standalone UI（standalone/：vendor React 18、自有 CSS/词典/状态/视图�
 - 不调用 `ctx.sidebarRight` / `ctx.sidebarRightTabs` / dockkit 的 split/float；
 - 不劫持 `uiSession.adapter.current`；
 - 不读写会话侧边栏的 per-session 持久化键（`dsh.sidebar-right.v1.*` 等）；
-- 不借用 `ctx.layout.openRightbar` 轨道，不在 `shell.overlay` 里画假列。
+- 不借用 `ctx.layout.openRightbar` 轨道，不在 `shell.overlay` 里画假列或替代第四栏/右栏（`shell.overlay`
+  仅用于宿主级非布局浮层，当前为浮动文件窗）。
 
 第四区域是框架 Grid 的**独立第四轨道**，区域数 = 轨道数。收起会话侧边栏
 （第三轨道）时，第四栏依然存在。

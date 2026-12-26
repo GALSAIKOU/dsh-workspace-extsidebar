@@ -326,6 +326,74 @@ async function run() {
   }
   findScrollMarkdown.push("FIND_ANCHOR_TOKEN bottom match", "");
   writeFileSync(path.join(workspace, "find-scroll.md"), findScrollMarkdown.join("\n"));
+  const linkFillers = [];
+  for (let index = 1; index <= 120; index += 1) {
+    linkFillers.push(`Link filler paragraph ${String(index)} for scrolling the markdown preview.`, "");
+  }
+  const targetFillers = [];
+  for (let index = 1; index <= 90; index += 1) {
+    targetFillers.push(`Target filler paragraph ${String(index)} for cross-document heading scrolling.`, "");
+  }
+  const linkTailFillers = [];
+  for (let index = 1; index <= 60; index += 1) {
+    linkTailFillers.push(`Link tail paragraph ${String(index)} after the anchor headings.`, "");
+  }
+  writeFileSync(
+    path.join(workspace, "links.md"),
+    [
+      "# Links Demo",
+      "",
+      "- [Jump target section](#target-section)",
+      "- [Jump chinese](#目标章节)",
+      "- [Jump encoded chinese](#%E7%9B%AE%E6%A0%87%E7%AB%A0%E8%8A%82)",
+      "- [Jump by heading id](#md-1)",
+      "- [Back to top](#links-demo)",
+      "- [Open hello](hello.txt)",
+      "- [Open src app](src/app.txt)",
+      "- [Deep line](big-lines.txt#L2500)",
+      "- [Target doc heading](links-target.md#deep-heading)",
+      "- [External](https://example.invalid/docs?x=1&y=2)",
+      "- [Unsafe](javascript:alert(1))",
+      "- [Missing](missing-doc.md)",
+      "",
+      ...linkFillers,
+      "## Target Section",
+      "",
+      "TARGET_SECTION_BODY",
+      "",
+      ...targetFillers,
+      "## 目标章节",
+      "",
+      "CHINESE_ANCHOR_BODY",
+      "",
+      ...linkTailFillers,
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(workspace, "links-target.md"),
+    [
+      "# Target Doc",
+      "",
+      ...targetFillers,
+      "## Deep Heading",
+      "",
+      "DEEP_LINK_TARGET body",
+      "",
+      ...linkTailFillers,
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(workspace, "src", "nested-links.md"),
+    [
+      "# Nested Links",
+      "",
+      "- [Parent hello](../hello.txt)",
+      "- [Sibling app](./app.txt)",
+      "",
+    ].join("\n"),
+  );
   writeFileSync(
     path.join(workspace, "demo.html"),
     "<!doctype html><html><body><h1>Sandbox Demo</h1><script>document.documentElement.dataset.scriptRan = 'yes';</script></body></html>\n",
@@ -1013,6 +1081,178 @@ async function run() {
       await screenshot("standalone-ui-smoke-markdown.png");
     });
 
+    await check("markdown links: anchors, relative files, line/heading targets and external URLs", async () => {
+      await clickText(".treeRow", "links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Links Demo"`, "links markdown render");
+      const slugs = await evaluate(`Array.from(document.querySelectorAll(".wsr-markdownBody h1, .wsr-markdownBody h2")).map(function(heading){
+        return { id: heading.id, slug: heading.getAttribute("data-md-slug"), text: heading.textContent };
+      })`);
+      const targetHeading = slugs.find((item) => item.text === "Target Section");
+      const chineseHeading = slugs.find((item) => item.text === "目标章节");
+      if (!targetHeading || targetHeading.slug !== "target-section" || targetHeading.id !== "md-1") {
+        throw new Error(`markdown heading slug mismatch: ${JSON.stringify(slugs)}`);
+      }
+      if (!chineseHeading || chineseHeading.slug !== "目标章节") {
+        throw new Error(`markdown chinese heading slug mismatch: ${JSON.stringify(slugs)}`);
+      }
+      const unsafeHref = await evaluate(`(function(){
+        var link = Array.from(document.querySelectorAll(".wsr-markdownBody a")).find(function(a){ return a.textContent.includes("Unsafe"); });
+        return link ? link.getAttribute("href") : null;
+      })()`);
+      if (unsafeHref !== "#") throw new Error(`unsafe markdown link was not sanitized: ${unsafeHref}`);
+
+      const headingTopInScroll = (title) => evaluate(`(function(){
+        var box = document.querySelector(".wsr-mdScroll");
+        var heading = Array.from(document.querySelectorAll(".wsr-markdownBody h1, .wsr-markdownBody h2")).find(function(h){ return h.textContent === ${JSON.stringify(title)}; });
+        if (!box || !heading) return null;
+        var rect = heading.getBoundingClientRect();
+        var boxRect = box.getBoundingClientRect();
+        return { scrollTop: box.scrollTop, offset: rect.top - boxRect.top };
+      })()`);
+
+      await clickText(".wsr-markdownBody a", "Jump target section");
+      await waitFor(`document.querySelector(".wsr-mdScroll")?.scrollTop > 200`, "same-doc anchor scrolled");
+      let anchorState = await headingTopInScroll("Target Section");
+      if (!anchorState || anchorState.offset < -4 || anchorState.offset > 80) {
+        throw new Error(`same-doc anchor heading not near top: ${JSON.stringify(anchorState)}`);
+      }
+      const firstScrollTop = anchorState.scrollTop;
+
+      await clickText(".wsr-markdownBody a", "Jump chinese");
+      await waitFor(`document.querySelector(".wsr-mdScroll")?.scrollTop > ${firstScrollTop + 100}`, "chinese anchor scrolled further");
+      anchorState = await headingTopInScroll("目标章节");
+      if (!anchorState || anchorState.offset < -4 || anchorState.offset > 80) {
+        throw new Error(`chinese anchor heading not near top: ${JSON.stringify(anchorState)}`);
+      }
+      const chineseScrollTop = anchorState.scrollTop;
+
+      await clickText(".wsr-markdownBody a", "Jump encoded chinese");
+      await sleep(80);
+      anchorState = await headingTopInScroll("目标章节");
+      if (!anchorState || Math.abs(anchorState.scrollTop - chineseScrollTop) > 4) {
+        throw new Error(`percent-encoded chinese anchor moved: ${JSON.stringify({ chineseScrollTop, anchorState })}`);
+      }
+
+      await clickText(".wsr-markdownBody a", "Back to top");
+      await waitFor(`document.querySelector(".wsr-mdScroll")?.scrollTop < 80`, "back to top anchor");
+      await clickText(".wsr-markdownBody a", "Jump by heading id");
+      await waitFor(`document.querySelector(".wsr-mdScroll")?.scrollTop > 200`, "md-N heading id anchor scrolled");
+      anchorState = await headingTopInScroll("Target Section");
+      if (!anchorState || anchorState.offset < -4 || anchorState.offset > 80) {
+        throw new Error(`md-N anchor heading not near top: ${JSON.stringify(anchorState)}`);
+      }
+      await clickText(".wsr-markdownBody a", "Back to top");
+      await waitFor(`document.querySelector(".wsr-mdScroll")?.scrollTop < 80`, "back to top before file links");
+
+      await clickText(".wsr-markdownBody a", "Open hello");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "hello.txt" && document.getElementById("preview")?.textContent.includes("second line") === true`,
+        "markdown relative link opens workspace file tab",
+      );
+      if ((await evaluate(`document.querySelector(".wsr-tab.active")?.getAttribute("data-external") || ""`)) === "true") {
+        throw new Error("workspace file link opened as an external tab");
+      }
+
+      await clickText(".wsr-tabButton", "links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Links Demo"`, "links restored for nested file link");
+      await clickText(".wsr-markdownBody a", "Open src app");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "app.txt" && document.getElementById("preview")?.textContent.includes("app changed") === true`,
+        "markdown link opens nested workspace file",
+      );
+
+      await clickText(".wsr-tabButton", "links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Links Demo"`, "links restored for line link");
+      await clickText(".wsr-markdownBody a", "Deep line");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "big-lines.txt" && document.querySelector('#preview[data-chunked="true"]') !== null`,
+        "markdown line link opens large file",
+      );
+      await waitFor(`(function(){
+        var row = document.querySelector('.wsr-codeRow[data-line="2500"]');
+        var box = document.getElementById("preview");
+        if (!row || !box) return false;
+        var rect = row.getBoundingClientRect();
+        var boxRect = box.getBoundingClientRect();
+        return box.scrollTop > 0 && rect.bottom > boxRect.top + 4 && rect.top < boxRect.bottom - 4;
+      })()`, "markdown line link scrolls to line 2500");
+
+      await clickText(".wsr-tabButton", "links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Links Demo"`, "links restored for cross-doc link");
+      await clickText(".wsr-markdownBody a", "Target doc heading");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "links-target.md" && document.querySelector(".wsr-markdownBody h2")?.textContent === "Deep Heading"`,
+        "markdown cross-doc heading link opens target file",
+      );
+      await waitFor(`(function(){
+        var box = document.querySelector(".wsr-mdScroll");
+        var heading = Array.from(document.querySelectorAll(".wsr-markdownBody h2")).find(function(h){ return h.textContent === "Deep Heading"; });
+        if (!box || !heading) return false;
+        var rect = heading.getBoundingClientRect();
+        var boxRect = box.getBoundingClientRect();
+        var offset = rect.top - boxRect.top;
+        return box.scrollTop > 200 && offset >= -4 && offset <= 80;
+      })()`, "markdown cross-doc heading link scrolls to the heading");
+
+      await clickText(".wsr-tabButton", "links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Links Demo"`, "links restored for external link");
+      await evaluate(`(function(){
+        window.__wsrOpenCalls = [];
+        window.__wsrOriginalOpen = window.open;
+        window.open = function(url, target, features){
+          window.__wsrOpenCalls.push({ url: String(url), target: String(target), features: String(features) });
+          return null;
+        };
+        return true;
+      })()`);
+      await clickText(".wsr-markdownBody a", "External");
+      await waitFor(`window.__wsrOpenCalls && window.__wsrOpenCalls.length === 1`, "external markdown link calls window.open");
+      const externalCall = await evaluate(`window.__wsrOpenCalls[0]`);
+      if (
+        !externalCall ||
+        externalCall.url !== "https://example.invalid/docs?x=1&y=2" ||
+        externalCall.target !== "_blank" ||
+        !externalCall.features.includes("noopener")
+      ) {
+        throw new Error(`external markdown link call mismatch: ${JSON.stringify(externalCall)}`);
+      }
+      await clickText(".wsr-markdownBody a", "Unsafe");
+      await clickText(".wsr-markdownBody a", "Missing");
+      await waitFor(`document.getElementById("status")?.getAttribute("data-tone") === "error"`, "missing markdown link error status");
+      const openCount = await evaluate(`window.__wsrOpenCalls.length`);
+      if (openCount !== 1) throw new Error(`unsafe or missing link triggered window.open: ${openCount}`);
+      await evaluate(`(function(){
+        if (window.__wsrOriginalOpen) window.open = window.__wsrOriginalOpen;
+        delete window.__wsrOriginalOpen;
+        delete window.__wsrOpenCalls;
+        return true;
+      })()`);
+
+      // Nested markdown: relative links resolve against src/, including ../.
+      if ((await evaluate(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") === "true"`)) === true) {
+        await click(".wsr-filebarTreeToggle");
+        await waitFor(`document.querySelector(".wsr-treePane")?.getAttribute("data-hidden") !== "true"`, "tree visible for nested links");
+      }
+      const srcExpanded = await evaluate(`(function(){
+        var row = Array.from(document.querySelectorAll(".treeRow")).find(function(r){ return r.textContent.trim().startsWith("src"); });
+        return row ? row.getAttribute("aria-expanded") : null;
+      })()`);
+      if (srcExpanded !== "true") {
+        await clickText(".treeRow", "src");
+      }
+      await waitFor(
+        `Array.from(document.querySelectorAll(".treeRow")).some(function(row){ return row.textContent.includes("nested-links.md"); })`,
+        "nested-links.md visible in tree",
+      );
+      await clickText(".treeRow", "nested-links.md");
+      await waitFor(`document.querySelector(".wsr-markdownBody h1")?.textContent === "Nested Links"`, "nested links markdown render");
+      await clickText(".wsr-markdownBody a", "Parent hello");
+      await waitFor(
+        `document.getElementById("fileTitle")?.textContent === "hello.txt" && document.getElementById("preview")?.textContent.includes("second line") === true`,
+        "parent directory markdown link opens workspace file",
+      );
+    });
+
     await check("html sandbox preview + source toggle", async () => {
       await clickText(".treeRow", "demo.html");
       await waitFor(`document.querySelector(".wsr-htmlFrame") !== null`, "html sandbox frame");
@@ -1268,6 +1508,159 @@ async function run() {
       await waitFor(`document.getElementById("editFile") !== null`, "edit cancelled");
       await click(".wsr-tab.active .wsr-tabClose");
       await waitFor(`document.querySelector(".wsr-dialog") === null`, "clean tab closed");
+    });
+
+    await check("active file tab highlight: strip accent state + tab list checked row", async () => {
+      await clickText(".treeRow", "hello.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "hello.txt"`, "hello open for active highlight");
+      await clickText(".treeRow", "plain.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "plain.txt"`, "plain active for active highlight");
+
+      const probeVars = `(function(){
+        var accentProbe = document.createElement("span");
+        accentProbe.style.color = "var(--accent)";
+        var softProbe = document.createElement("span");
+        softProbe.style.backgroundColor = "var(--accent-soft)";
+        document.body.appendChild(accentProbe);
+        document.body.appendChild(softProbe);
+        var result = {
+          accent: getComputedStyle(accentProbe).color,
+          accentSoft: getComputedStyle(softProbe).backgroundColor
+        };
+        accentProbe.remove();
+        softProbe.remove();
+        return result;
+      })()`;
+      const strip = await evaluate(`(function(){
+        var vars = ${probeVars};
+        var tabs = Array.from(document.querySelectorAll(".wsr-tab"));
+        var active = tabs.filter(function(tab){ return tab.classList.contains("active"); });
+        var plain = tabs.find(function(tab){ return tab.textContent.indexOf("plain.txt") !== -1; });
+        var hello = tabs.find(function(tab){ return tab.textContent.indexOf("hello.txt") !== -1; });
+        if (!plain || !hello || active.length !== 1 || active[0] !== plain) {
+          return { tabs: tabs.length, active: active.length, vars: vars };
+        }
+        var act = active[0];
+        var actStyle = getComputedStyle(act);
+        var actButton = getComputedStyle(act.querySelector(".wsr-tabButton"));
+        var otherButton = getComputedStyle(hello.querySelector(".wsr-tabButton"));
+        return {
+          vars: vars,
+          text: act.textContent,
+          ariaSelected: act.querySelector('[role="tab"]').getAttribute("aria-selected"),
+          shadow: actStyle.boxShadow,
+          backgroundImage: actStyle.backgroundImage,
+          activeColor: actButton.color,
+          otherColor: otherButton.color
+        };
+      })()`);
+      if (!strip.vars || typeof strip.text !== "string") throw new Error(`strip active count mismatch: ${JSON.stringify(strip)}`);
+      if (strip.text.indexOf("plain.txt") === -1 || strip.ariaSelected !== "true") {
+        throw new Error(`strip active tab mismatch: ${JSON.stringify(strip)}`);
+      }
+      if (strip.activeColor !== strip.vars.accent || strip.otherColor === strip.vars.accent) {
+        throw new Error(`strip active label not accent-colored: ${JSON.stringify(strip)}`);
+      }
+      if (!strip.shadow.includes("inset") || !strip.shadow.includes(strip.vars.accent)) {
+        throw new Error(`strip active accent bar missing: ${JSON.stringify(strip)}`);
+      }
+      if (!strip.backgroundImage.includes("linear-gradient") || !strip.backgroundImage.includes(strip.vars.accentSoft)) {
+        throw new Error(`strip active accent tint missing: ${JSON.stringify(strip)}`);
+      }
+
+      await click(".wsr-tabStripMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab list menu for active highlight");
+      const list = await evaluate(`(function(){
+        var vars = ${probeVars};
+        var rows = Array.from(document.querySelectorAll(".wsr-menuRow")).filter(function(row){
+          return row.textContent.includes("hello.txt") || row.textContent.includes("plain.txt");
+        });
+        return {
+          vars: vars,
+          rows: rows.map(function(row){
+            var cs = getComputedStyle(row);
+            return {
+              text: row.textContent,
+              cls: row.className,
+              checked: row.getAttribute("aria-checked"),
+              role: row.getAttribute("role"),
+              bg: cs.backgroundColor,
+              color: cs.color,
+              weight: cs.fontWeight,
+              check: row.querySelector(".wsr-menuCheck") ? row.querySelector(".wsr-menuCheck").textContent : null
+            };
+          })
+        };
+      })()`);
+      if (list.rows.length !== 2) throw new Error(`tab list rows mismatch: ${JSON.stringify(list)}`);
+      const activeRow = list.rows.find((row) => row.text.includes("plain.txt"));
+      const inactiveRow = list.rows.find((row) => row.text.includes("hello.txt"));
+      if (!activeRow || !inactiveRow) throw new Error(`tab list current row missing: ${JSON.stringify(list)}`);
+      if (activeRow.checked !== "true" || activeRow.role !== "menuitemradio" || activeRow.check !== "✓") {
+        throw new Error(`tab list active marker mismatch: ${JSON.stringify(activeRow)}`);
+      }
+      if (!activeRow.cls.includes("wsr-menuChecked") || activeRow.bg !== list.vars.accentSoft || activeRow.color !== list.vars.accent || activeRow.weight !== "600") {
+        throw new Error(`tab list active row not highlighted: ${JSON.stringify({ activeRow, vars: list.vars })}`);
+      }
+      if (inactiveRow.checked !== "false" || inactiveRow.check !== null) {
+        throw new Error(`tab list inactive row unexpectedly marked: ${JSON.stringify(inactiveRow)}`);
+      }
+      if (inactiveRow.bg === list.vars.accentSoft || inactiveRow.color === list.vars.accent) {
+        throw new Error(`tab list inactive row unexpectedly highlighted: ${JSON.stringify(inactiveRow)}`);
+      }
+      await screenshot("standalone-ui-smoke-tab-list-active.png");
+
+      // Switching via the tab list moves both the strip highlight and the checked row.
+      await clickText(".wsr-menuRow", "hello.txt");
+      await waitFor(`document.getElementById("fileTitle")?.textContent === "hello.txt"`, "hello switched from tab list");
+      const stripAfter = await evaluate(`(function(){
+        var active = document.querySelectorAll(".wsr-tab.active");
+        if (active.length !== 1) return { count: active.length };
+        return {
+          count: active.length,
+          text: active[0].textContent,
+          ariaSelected: active[0].querySelector('[role="tab"]').getAttribute("aria-selected"),
+          color: getComputedStyle(active[0].querySelector(".wsr-tabButton")).color
+        };
+      })()`);
+      if (stripAfter.count !== 1 || stripAfter.text.indexOf("hello.txt") === -1 || stripAfter.ariaSelected !== "true" || stripAfter.color !== list.vars.accent) {
+        throw new Error(`strip highlight did not follow tab list switch: ${JSON.stringify(stripAfter)}`);
+      }
+      await click(".wsr-tabStripMore");
+      await waitFor(`document.querySelector(".wsr-menu") !== null`, "tab list menu reopened");
+      const reopened = await evaluate(`(function(){
+        var rows = Array.from(document.querySelectorAll(".wsr-menuRow")).filter(function(row){
+          return row.textContent.includes("hello.txt") || row.textContent.includes("plain.txt");
+        });
+        return rows.map(function(row){
+          return { text: row.textContent, checked: row.getAttribute("aria-checked"), cls: row.className };
+        });
+      })()`);
+      const reopenedActive = reopened.find((row) => row.text.includes("hello.txt"));
+      const reopenedInactive = reopened.find((row) => row.text.includes("plain.txt"));
+      if (!reopenedActive || !reopenedInactive || reopenedActive.checked !== "true" || !reopenedActive.cls.includes("wsr-menuChecked") || reopenedInactive.checked !== "false" || reopenedInactive.cls.includes("wsr-menuChecked")) {
+        throw new Error(`tab list highlight did not follow switch: ${JSON.stringify(reopened)}`);
+      }
+      await evaluate(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))`);
+      await waitFor(`document.querySelector(".wsr-menu") === null`, "tab list menu closed");
+
+      // Close only the two tabs opened by this check (other checks may leave tabs behind).
+      const closed = await evaluate(`(function(){
+        var names = ["hello.txt", "plain.txt"];
+        var targets = Array.from(document.querySelectorAll(".wsr-tab")).filter(function(tab){
+          return names.some(function(name){ return tab.textContent.indexOf(name) !== -1; });
+        });
+        targets.forEach(function(tab){ tab.querySelector(".wsr-tabClose").click(); });
+        return targets.length;
+      })()`);
+      await sleep(120);
+      if (await evaluate(`document.querySelector(".wsr-dialog") !== null`)) {
+        await clickText(".wsr-dialog button", "丢弃并关闭");
+      }
+      await waitFor(`Array.from(document.querySelectorAll(".wsr-tab")).every(function(tab){
+        return !tab.textContent.includes("hello.txt") && !tab.textContent.includes("plain.txt");
+      })`, "highlight test tabs closed");
+      if (closed < 2) throw new Error(`highlight test did not find both tabs: ${closed}`);
     });
 
     await check("split panes (drag / resize / close) + tab menu batch close", async () => {
@@ -4233,46 +4626,82 @@ async function run() {
       await click("#openSettings");
       await waitFor(`document.querySelector(".wsr-settings") !== null`, "settings open for appearance");
       const surface = await evaluate(`document.querySelector(".wsr-settings").textContent`);
-      for (const label of ["背景与壁纸", "第四栏透明度", "不透明", "半透明", "透明", "壁纸来源", "跟随页面", "暗纱浓度"]) {
+      for (const label of ["背景与壁纸", "第四栏透明度", "不透明", "透明", "面板不透明度", "壁纸来源", "跟随页面", "暗纱浓度"]) {
         if (!surface.includes(label)) throw new Error(`appearance settings label missing: ${label}`);
       }
+      if (surface.includes("半透明")) throw new Error("merged opacity setting must not show a separate 半透明 option");
       if (surface.includes("透出页面壁纸") || surface.includes("dsh-wallpaper")) {
         throw new Error("appearance settings still bridge to dsh-wallpaper");
       }
       if ((await evaluate(`document.documentElement.getAttribute("data-wsr-opacity")`)) !== null) {
         throw new Error("default opacity should be opaque");
       }
-      await click('[data-opacity-choice="semi"]');
-      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "semi"`, "semi opacity");
-      const semi = await evaluate(`(function(){
-        return {
-          top: getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor,
-          app: getComputedStyle(document.querySelector(".wsr-app")).backgroundColor
-        };
+      const alphaOf = (css) => {
+        const rgba = /^rgba\(([^)]+)\)$/.exec(css);
+        if (rgba) return Number(rgba[1].split(",")[3]);
+        if (/^rgb\(/.test(css)) return 1;
+        const slash = /\/\s*([\d.]+)\)$/.exec(css);
+        return slash ? Number(slash[1]) : NaN;
+      };
+      const initialRange = await evaluate(`(function(){
+        var range = document.querySelector("[data-opacity-range]");
+        var value = document.querySelector("[data-opacity-value]");
+        return range ? { min: range.min, max: range.max, step: range.step, value: range.value, text: value ? value.textContent : "" } : null;
       })()`);
-      if (!/0\.62/.test(semi.top)) throw new Error(`semi opacity not applied to panels: ${JSON.stringify(semi)}`);
-      if (semi.app !== "rgba(0, 0, 0, 0)") throw new Error(`app root should be transparent when translucent: ${semi.app}`);
-      const semiBase = await evaluate(`(function(){
-        return {
-          html: getComputedStyle(document.documentElement).backgroundColor,
-          body: getComputedStyle(document.body).backgroundColor
-        };
-      })()`);
-      if (semiBase.html !== "rgba(0, 0, 0, 0)" || semiBase.body !== "rgba(0, 0, 0, 0)") {
-        throw new Error(`translucent mode must leave the base document transparent so the page shows through: ${JSON.stringify(semiBase)}`);
+      if (!initialRange || initialRange.min !== "0" || initialRange.max !== "100" || initialRange.step !== "5" || initialRange.value !== "100" || initialRange.text !== "100%") {
+        throw new Error(`opacity range initial state mismatch: ${JSON.stringify(initialRange)}`);
       }
       await click('[data-opacity-choice="transparent"]');
-      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "transparent"`, "transparent opacity");
-      const clearTop = await evaluate(`getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor`);
-      if (clearTop !== "rgba(0, 0, 0, 0)") throw new Error(`transparent opacity should clear panel background: ${clearTop}`);
-      const clearBase = await evaluate(`(function(){
+      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === "on"`, "translucent opacity on");
+      const defaultTrans = await evaluate(`(function(){
         return {
+          prefs: JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}").appearance,
+          range: document.querySelector("[data-opacity-range]").value,
+          text: document.querySelector("[data-opacity-value]").textContent,
+          varValue: document.documentElement.style.getPropertyValue("--wsr-surface-opacity"),
+          top: getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor,
+          app: getComputedStyle(document.querySelector(".wsr-app")).backgroundColor,
           html: getComputedStyle(document.documentElement).backgroundColor,
           body: getComputedStyle(document.body).backgroundColor
         };
       })()`);
-      if (clearBase.html !== "rgba(0, 0, 0, 0)" || clearBase.body !== "rgba(0, 0, 0, 0)") {
-        throw new Error(`transparent mode must leave the base document transparent: ${JSON.stringify(clearBase)}`);
+      if (!defaultTrans.prefs || defaultTrans.prefs.opacity !== 60) {
+        throw new Error(`translucent default opacity should be 60: ${JSON.stringify(defaultTrans)}`);
+      }
+      if (defaultTrans.range !== "60" || defaultTrans.text !== "60%" || defaultTrans.varValue !== "60%") {
+        throw new Error(`translucent slider state mismatch: ${JSON.stringify(defaultTrans)}`);
+      }
+      if (Math.abs(alphaOf(defaultTrans.top) - 0.6) > 0.005) {
+        throw new Error(`translucent default opacity not applied to panels: ${JSON.stringify(defaultTrans)}`);
+      }
+      if (defaultTrans.app !== "rgba(0, 0, 0, 0)") throw new Error(`app root should be transparent when translucent: ${defaultTrans.app}`);
+      if (defaultTrans.html !== "rgba(0, 0, 0, 0)" || defaultTrans.body !== "rgba(0, 0, 0, 0)") {
+        throw new Error(`translucent mode must leave the base document transparent so the page shows through: ${JSON.stringify(defaultTrans)}`);
+      }
+      await setValue("[data-opacity-range]", "0");
+      await waitFor(`document.querySelector("[data-opacity-range]").value === "0" && document.querySelector("[data-opacity-value]").textContent === "0%"`, "opacity range 0");
+      const clearTop = await evaluate(`getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor`);
+      if (alphaOf(clearTop) !== 0) throw new Error(`0% opacity should clear panel background: ${clearTop}`);
+      await setValue("[data-opacity-range]", "25");
+      await waitFor(`document.querySelector("[data-opacity-range]").value === "25" && document.querySelector("[data-opacity-value]").textContent === "25%"`, "opacity range 25");
+      const quarter = await evaluate(`(function(){
+        return {
+          prefs: JSON.parse(localStorage.getItem("dsh.workspace-region.v1.prefs.v2") || "{}").appearance,
+          attr: document.documentElement.getAttribute("data-wsr-opacity"),
+          top: getComputedStyle(document.querySelector(".wsr-topbar")).backgroundColor,
+          varValue: document.documentElement.style.getPropertyValue("--wsr-surface-opacity"),
+          html: getComputedStyle(document.documentElement).backgroundColor,
+          body: getComputedStyle(document.body).backgroundColor
+        };
+      })()`);
+      if (!quarter.prefs || quarter.prefs.opacity !== 25 || quarter.attr !== "on" || quarter.varValue !== "25%") {
+        throw new Error(`slider opacity state mismatch: ${JSON.stringify(quarter)}`);
+      }
+      if (Math.abs(alphaOf(quarter.top) - 0.25) > 0.005) {
+        throw new Error(`slider opacity not applied to panels: ${JSON.stringify(quarter)}`);
+      }
+      if (quarter.html !== "rgba(0, 0, 0, 0)" || quarter.body !== "rgba(0, 0, 0, 0)") {
+        throw new Error(`slider translucency must leave the base document transparent: ${JSON.stringify(quarter)}`);
       }
       await click('button[aria-label="关闭设置"]');
       await waitFor(`document.querySelector(".wsr-settings") === null`, "settings closed for frosted menu check");
@@ -4327,7 +4756,7 @@ async function run() {
 
       await click("#openSettings");
       await waitFor(
-        `document.querySelector(".wsr-settings") !== null && document.documentElement.getAttribute("data-wsr-opacity") === "transparent"`,
+        `document.querySelector(".wsr-settings") !== null && document.documentElement.getAttribute("data-wsr-opacity") === "on"`,
         "settings reopened for appearance",
       );
 
@@ -4378,21 +4807,31 @@ async function run() {
       if (custom.attr !== "on" || custom.size !== "cover" || !String(custom.position).startsWith("center")) {
         throw new Error(`custom wallpaper geometry mismatch: ${JSON.stringify(custom)}`);
       }
-      if (!custom.prefs || custom.prefs.wallpaper !== "custom" || custom.prefs.image !== customUrl || custom.prefs.opacity !== "transparent") {
+      if (!custom.prefs || custom.prefs.wallpaper !== "custom" || custom.prefs.image !== customUrl || custom.prefs.opacity !== 25) {
         throw new Error(`custom wallpaper prefs mismatch: ${JSON.stringify(custom.prefs)}`);
       }
-      await setValue(".wsr-setRange", "40");
+      await setValue("[data-wallpaper-veil]", "40");
       await waitFor(`document.documentElement.style.getPropertyValue("--wsr-wallpaper-veil") === "0.4"`, "veil 40%");
       await setSelectValue("[data-wallpaper-source]", "none");
       await waitFor(`document.documentElement.getAttribute("data-wsr-wallpaper") === null`, "wallpaper cleared for none");
       const cleared = await evaluate(`({ image: document.body.style.backgroundImage, opacity: document.documentElement.getAttribute("data-wsr-opacity") })`);
-      if (cleared.image !== "" || cleared.opacity !== "transparent") {
+      if (cleared.image !== "" || cleared.opacity !== "on") {
         throw new Error(`wallpaper source none should only clear the image: ${JSON.stringify(cleared)}`);
       }
       await setSelectValue("[data-wallpaper-source]", "page");
       await waitFor(`document.querySelector('[data-wallpaper-source]').value === "page"`, "page source");
       await click('[data-opacity-choice="opaque"]');
-      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === null`, "opaque opacity");
+      await waitFor(`document.documentElement.getAttribute("data-wsr-opacity") === null && document.querySelector("[data-opacity-range]").value === "100"`, "opaque opacity");
+      const opaqueSurface = await evaluate(`(function(){
+        return {
+          varValue: document.documentElement.style.getPropertyValue("--wsr-surface-opacity"),
+          range: document.querySelector("[data-opacity-range]").value,
+          text: document.querySelector("[data-opacity-value]").textContent
+        };
+      })()`);
+      if (opaqueSurface.varValue !== "" || opaqueSurface.range !== "100" || opaqueSurface.text !== "100%") {
+        throw new Error(`opaque opacity surface mismatch: ${JSON.stringify(opaqueSurface)}`);
+      }
       const opaqueBase = await evaluate(`(function(){
         return {
           html: getComputedStyle(document.documentElement).backgroundColor,
@@ -4403,7 +4842,7 @@ async function run() {
         throw new Error(`opaque mode must restore the solid base document: ${JSON.stringify(opaqueBase)}`);
       }
       const saved = await readPrefs();
-      if (saved.appearance.opacity !== "opaque" || saved.appearance.wallpaper !== "page") {
+      if (saved.appearance.opacity !== 100 || saved.appearance.wallpaper !== "page") {
         throw new Error(`appearance prefs mismatch: ${JSON.stringify(saved.appearance)}`);
       }
       await evaluate(`window.WsrState.commitPrefs({ appearance: Object.assign({}, window.WsrState.DEFAULT_APPEARANCE) }); true`);
@@ -4411,6 +4850,329 @@ async function run() {
       await click('button[aria-label="关闭设置"]');
       await waitFor(`document.querySelector(".wsr-settings") === null`, "settings closed after appearance");
       await waitFor(`document.documentElement.getAttribute("data-wsr-wallpaper") === null && document.documentElement.getAttribute("data-wsr-opacity") === null`, "appearance restored");
+    });
+
+    await check("float guest: isolated view, draft/dock/close handshake, save/discard, no token in URL or tabs", async () => {
+      const floatFile = path.join(workspace, "float-probe.txt");
+      const baseText = "float base\nsecond line\n";
+      const savedText = "float saved draft\nsecond line\n";
+      const prefsKey = "dsh.workspace-region.v1.prefs.v2";
+      const tabsKey = "dsh.workspace-region.v1.ui";
+      writeFileSync(floatFile, baseText);
+      const previousPrefs = await evaluate(`localStorage.getItem(${JSON.stringify(prefsKey)})`);
+      const tabsBefore = await evaluate(`localStorage.getItem(${JSON.stringify(tabsKey)})`);
+      await evaluate(`(function(){
+        var raw = localStorage.getItem(${JSON.stringify(prefsKey)});
+        var prefs = {};
+        try { prefs = raw ? JSON.parse(raw) : {}; } catch (e) { prefs = {}; }
+        prefs.autoSave = false;
+        localStorage.setItem(${JSON.stringify(prefsKey)}, JSON.stringify(prefs));
+        window.__floatTestMount = function(init) {
+          var old = document.getElementById("floatTestHost");
+          if (old) old.remove();
+          if (window.__floatTestListener) window.removeEventListener("message", window.__floatTestListener);
+          window.__floatTestEvents = [];
+          window.__floatTestSent = false;
+          var host = document.createElement("div");
+          host.id = "floatTestHost";
+          host.style.cssText = "position:fixed;left:0;top:0;width:640px;height:480px;z-index:2147483000;background:#fff;";
+          var frame = document.createElement("iframe");
+          frame.id = "floatTestFrame";
+          frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+          frame.style.cssText = "width:100%;height:100%;border:0;";
+          frame.src = location.protocol + "//" + location.host + "/workspace-region/daemon/proxy/?wsr_float=1";
+          window.__floatTestListener = function(event){
+            if (event.source !== frame.contentWindow) return;
+            var data = event.data;
+            if (!data || typeof data !== "object") return;
+            window.__floatTestEvents.push(data);
+            if (data.type === "wsr:ui-ready" && !window.__floatTestSent) {
+              window.__floatTestSent = true;
+              frame.contentWindow.postMessage(init, "*");
+            }
+          };
+          window.addEventListener("message", window.__floatTestListener);
+          host.appendChild(frame);
+          document.body.appendChild(host);
+          return true;
+        };
+        window.__floatTestPost = function(payload) {
+          var frame = document.getElementById("floatTestFrame");
+          if (!frame || !frame.contentWindow) return false;
+          frame.contentWindow.postMessage(payload, "*");
+          return true;
+        };
+        return true;
+      })()`);
+      const frameRun = async (code) =>
+        evaluate(
+          `(function(){
+            var frame = document.getElementById("floatTestFrame");
+            if (!frame || !frame.contentWindow) return null;
+            var w = frame.contentWindow;
+            var d = w.document;
+            return (${code});
+          })()`,
+        );
+      const waitFrame = async (code, label, timeoutMs = 15000) => {
+        const deadline = Date.now() + timeoutMs;
+        let last = null;
+        for (;;) {
+          try {
+            last = await frameRun(code);
+            if (last) return last;
+          } catch (error) {
+            last = error.message;
+          }
+          if (Date.now() > deadline) throw new Error(`timeout waiting for ${label}; last=${JSON.stringify(last)}`);
+          await sleep(100);
+        }
+      };
+      const waitEvent = async (type, label, timeoutMs = 15000) => {
+        const deadline = Date.now() + timeoutMs;
+        let last = null;
+        for (;;) {
+          last = await evaluate(`window.__floatTestEvents.find(function(e){ return e.type === ${JSON.stringify(type)}; }) || null`);
+          if (last) return last;
+          if (Date.now() > deadline) {
+            const seen = await evaluate(`window.__floatTestEvents.map(function(e){ return e.type; })`);
+            throw new Error(`timeout waiting for ${label}; events=${JSON.stringify(seen)}`);
+          }
+          await sleep(100);
+        }
+      };
+      const mountFloat = async (id, draft) => {
+        const init = {
+          type: "wsr:init",
+          protocol: 1,
+          token,
+          context: {
+            protocol: 1,
+            workspaceId: "ui",
+            title: "UI",
+            workspacePath: workspace,
+            activeSessionId: "ui",
+            theme: "light",
+            lang: "zh",
+            locale: "zh",
+            floatMode: true,
+          },
+          float: {
+            id,
+            workspaceId: "ui",
+            row: {
+              key: "file:float-probe.txt",
+              type: "file",
+              kind: "file",
+              path: "float-probe.txt",
+              external: false,
+              name: "float-probe.txt",
+              cursorLine: 1,
+            },
+            draft,
+          },
+        };
+        await evaluate(`window.__floatTestMount(${JSON.stringify(init)})`);
+        return waitEvent("wsr:ui-ready", `float ${id} ui-ready`);
+      };
+
+      try {
+        await mountFloat("float-test", {
+          editing: true,
+          draft: "float initial draft\nsecond line\n",
+          baselineText: baseText,
+          dirty: true,
+        });
+        const initial = await waitFrame(
+          `(function(){
+            var app = d.querySelector('.wsr-floatApp[data-wsr-float-app="float-test"]');
+            var el = d.getElementById("editor");
+            return app && el ? {
+              value: el.value,
+              rootAttr: d.documentElement.getAttribute("data-wsr-float"),
+              bodyBg: w.getComputedStyle(d.body).backgroundColor,
+              titleDisplay: d.querySelector(".wsr-fileTitle") ? w.getComputedStyle(d.querySelector(".wsr-fileTitle")).display : "",
+              headJustify: d.querySelector(".wsr-viewerHead") ? w.getComputedStyle(d.querySelector(".wsr-viewerHead")).justifyContent : ""
+            } : null;
+          })()`,
+          "float initial draft editor",
+        );
+        if (initial.value !== "float initial draft\nsecond line\n") {
+          throw new Error(`float draft was not restored from init payload: ${JSON.stringify(initial)}`);
+        }
+        if (
+          initial.rootAttr !== "1" ||
+          initial.bodyBg === "rgba(0, 0, 0, 0)" ||
+          initial.titleDisplay !== "none" ||
+          !String(initial.headJustify).endsWith("end")
+        ) {
+          throw new Error(`float guest is not opaque / chrome-less: ${JSON.stringify(initial)}`);
+        }
+        const frameInfo = await evaluate(`(function(){
+          var frame = document.getElementById("floatTestFrame");
+          return {
+            href: frame.contentWindow.location.href,
+            search: frame.contentWindow.location.search,
+            hash: frame.contentWindow.location.hash,
+            sandbox: frame.getAttribute("sandbox")
+          };
+        })()`);
+        if (
+          frameInfo.search !== "?wsr_float=1" ||
+          frameInfo.hash !== "" ||
+          frameInfo.href.includes(token) ||
+          frameInfo.href.includes("access_token") ||
+          frameInfo.sandbox !== "allow-scripts allow-same-origin allow-forms"
+        ) {
+          throw new Error(`float frame URL/sandbox leaked or changed: ${JSON.stringify(frameInfo)}`);
+        }
+        const dirtyEvent = await waitEvent("wsr:float-state", "float dirty state");
+        if (dirtyEvent.id !== "float-test" || dirtyEvent.workspaceId !== "ui" || dirtyEvent.dirty !== true) {
+          throw new Error(`float dirty state mismatch: ${JSON.stringify(dirtyEvent)}`);
+        }
+
+        await evaluate(`window.__floatTestPost({ type: "wsr:float-dock-request", protocol: 1, id: "float-test" })`);
+        const dockEvent = await waitEvent("wsr:float-dock-payload", "float dock payload");
+        if (
+          dockEvent.id !== "float-test" ||
+          dockEvent.workspaceId !== "ui" ||
+          !dockEvent.row ||
+          dockEvent.row.path !== "float-probe.txt" ||
+          !dockEvent.draft ||
+          dockEvent.draft.draft !== "float initial draft\nsecond line\n" ||
+          dockEvent.draft.dirty !== true
+        ) {
+          throw new Error(`float dock payload mismatch: ${JSON.stringify(dockEvent)}`);
+        }
+        if ((await evaluate(`window.__floatTestEvents.some(function(e){ return e.type === "wsr:float-closed"; })`)) === true) {
+          throw new Error("dock request must not close the float guest");
+        }
+
+        await evaluate(`window.__floatTestPost({ type: "wsr:float-close-request", protocol: 1, id: "float-test" })`);
+        const dialog = await waitFrame(
+          `(function(){
+            var box = d.querySelector(".wsr-overlay .wsr-dialog");
+            if (!box) return null;
+            return {
+              title: box.querySelector(".wsr-dialogTitle") ? box.querySelector(".wsr-dialogTitle").textContent : "",
+              message: box.querySelector(".wsr-dialogMessage") ? box.querySelector(".wsr-dialogMessage").textContent : "",
+              actions: Array.from(box.querySelectorAll(".wsr-dialogActions button")).map(function(btn){ return btn.textContent; })
+            };
+          })()`,
+          "dirty float close dialog",
+        );
+        if (
+          dialog.title !== "关闭浮窗？" ||
+          !dialog.message.includes("未保存") ||
+          dialog.actions.join("|") !== "取消|丢弃并关闭|保存并关闭"
+        ) {
+          throw new Error(`dirty float close dialog mismatch: ${JSON.stringify(dialog)}`);
+        }
+        await frameRun(`(function(){
+          var btn = Array.from(d.querySelectorAll(".wsr-dialogActions button")).find(function(b){ return b.textContent === "取消"; });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`);
+        await waitFrame(
+          `d.querySelector(".wsr-overlay .wsr-dialog") === null`,
+          "dirty float close dialog cancelled",
+        );
+        if ((await evaluate(`window.__floatTestEvents.some(function(e){ return e.type === "wsr:float-closed"; })`)) === true) {
+          throw new Error("cancelled float close must not emit float-closed");
+        }
+
+        await frameRun(`(function(){
+          var el = d.getElementById("editor");
+          var setter = Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, "value").set;
+          setter.call(el, "float saved draft\\nsecond line\\n");
+          el.dispatchEvent(new w.Event("input", { bubbles: true }));
+          return el.value;
+        })()`);
+        await evaluate(`window.__floatTestPost({ type: "wsr:float-close-request", protocol: 1, id: "float-test" })`);
+        await waitFrame(
+          `d.querySelector(".wsr-overlay .wsr-dialog") !== null`,
+          "float save-and-close dialog after edit",
+        );
+        await frameRun(`(function(){
+          var btn = Array.from(d.querySelectorAll(".wsr-dialogActions button")).find(function(b){ return b.textContent === "保存并关闭"; });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`);
+        const closed = await waitEvent("wsr:float-closed", "float save-and-close closed event");
+        if (closed.id !== "float-test" || closed.workspaceId !== "ui") {
+          throw new Error(`float closed event mismatch: ${JSON.stringify(closed)}`);
+        }
+        if (readFileSync(floatFile, "utf8") !== savedText) {
+          throw new Error(`float save-and-close disk content mismatch: ${JSON.stringify(readFileSync(floatFile, "utf8"))}`);
+        }
+
+        await mountFloat("float-test-2", {
+          editing: true,
+          draft: "float discard draft\nsecond line\n",
+          baselineText: savedText,
+          dirty: true,
+        });
+        await waitFrame(
+          `(function(){ var el = d.getElementById("editor"); return el && el.value === "float discard draft\\nsecond line\\n"; })()`,
+          "float discard draft editor",
+        );
+        await evaluate(`window.__floatTestPost({ type: "wsr:float-close-request", protocol: 1, id: "float-test-2" })`);
+        await waitFrame(
+          `(function(){
+            var box = d.querySelector(".wsr-overlay .wsr-dialog");
+            return box && Array.from(box.querySelectorAll(".wsr-dialogActions button")).some(function(b){ return b.textContent === "丢弃并关闭"; });
+          })()`,
+          "float discard dialog",
+        );
+        await frameRun(`(function(){
+          var btn = Array.from(d.querySelectorAll(".wsr-dialogActions button")).find(function(b){ return b.textContent === "丢弃并关闭"; });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`);
+        await waitEvent("wsr:float-closed", "float discard closed event");
+        if (readFileSync(floatFile, "utf8") !== savedText) {
+          throw new Error(`float discard changed disk content: ${JSON.stringify(readFileSync(floatFile, "utf8"))}`);
+        }
+
+        await mountFloat("float-test-3", null);
+        await waitFrame(
+          `(function(){
+            var app = d.querySelector('.wsr-floatApp[data-wsr-float-app="float-test-3"]');
+            var preview = d.getElementById("preview");
+            return app && preview && preview.textContent.includes("float saved draft");
+          })()`,
+          "float clean preview",
+        );
+        await evaluate(`window.__floatTestPost({ type: "wsr:float-close-request", protocol: 1, id: "float-test-3" })`);
+        const cleanClosed = await waitEvent("wsr:float-closed", "float clean close event");
+        if (cleanClosed.id !== "float-test-3") {
+          throw new Error(`float clean close id mismatch: ${JSON.stringify(cleanClosed)}`);
+        }
+        if ((await frameRun(`d.querySelector(".wsr-overlay .wsr-dialog") !== null`)) === true) {
+          throw new Error("clean float close must not open the dirty dialog");
+        }
+
+        const tabsAfter = await evaluate(`localStorage.getItem(${JSON.stringify(tabsKey)})`);
+        if (tabsAfter !== tabsBefore) {
+          throw new Error(`float guest modified workspace tabs persistence: before=${tabsBefore} after=${tabsAfter}`);
+        }
+      } finally {
+        await evaluate(`(function(){
+          var old = document.getElementById("floatTestHost");
+          if (old) old.remove();
+          if (window.__floatTestListener) window.removeEventListener("message", window.__floatTestListener);
+          delete window.__floatTestMount;
+          delete window.__floatTestPost;
+          if (${JSON.stringify(previousPrefs)} === null) localStorage.removeItem(${JSON.stringify(prefsKey)});
+          else localStorage.setItem(${JSON.stringify(prefsKey)}, ${JSON.stringify(previousPrefs)});
+          return true;
+        })()`);
+        rmSync(floatFile, { force: true });
+        await sleep(200);
+      }
     });
 
     await check("tasks/terminal placeholders + zero runtime errors", async () => {

@@ -225,6 +225,33 @@ async function run() {
   const lineRows = [];
   for (let index = 1; index <= 140; index += 1) lineRows.push(`workspace line ${index}`);
   writeFileSync(path.join(workspaceB, "lines.txt"), `${lineRows.join("\n")}\n`);
+  const embeddedLinkFillers = [];
+  for (let index = 1; index <= 90; index += 1) {
+    embeddedLinkFillers.push(`Embedded filler paragraph ${String(index)} for anchor scrolling.`, "");
+  }
+  const embeddedTailFillers = [];
+  for (let index = 1; index <= 60; index += 1) {
+    embeddedTailFillers.push(`Embedded tail paragraph ${String(index)} after the anchor heading.`, "");
+  }
+  writeFileSync(
+    path.join(workspaceB, "links.md"),
+    [
+      "# Embedded Links",
+      "",
+      "- [Jump heading](#target-heading)",
+      "- [Open second](second.txt)",
+      "- [External](https://example.invalid/embedded?x=1)",
+      "- [Unsafe](javascript:alert(1))",
+      "",
+      ...embeddedLinkFillers,
+      "## Target Heading",
+      "",
+      "EMBEDDED_TARGET_BODY",
+      "",
+      ...embeddedTailFillers,
+      "",
+    ].join("\n"),
+  );
 
   const token = `wsr-shell-${randomBytes(16).toString("hex")}`;
   let daemon = null;
@@ -363,7 +390,7 @@ async function run() {
     maxRows: 200,
     scrollback: 1000
   };
-  var state = { readyCount: 0, initCount: 0, messages: [], src: "", term: term, persist: { prefs: [], workspace: [] }, openExternal: [], openExternalMode: "ok", listApplications: [] };
+  var state = { readyCount: 0, initCount: 0, messages: [], src: "", term: term, persist: { prefs: [], workspace: [] }, openExternal: [], openExternalMode: "ok", openUrl: [], listApplications: [] };
   window.__shellErrors = [];
   window.addEventListener("error", function(e){ window.__shellErrors.push(String(e.message || e.error)); });
   function send(type, payload) {
@@ -405,6 +432,10 @@ async function run() {
       send("wsr:open-external-result", state.openExternalMode === "ok"
         ? { requestId: data.requestId, ok: true }
         : { requestId: data.requestId, ok: false, error: "failed" });
+      return;
+    }
+    if (data.type === "wsr:open-url") {
+      state.openUrl.push(String(data.url || ""));
       return;
     }
     if (data.type === "wsr:list-applications") {
@@ -772,8 +803,13 @@ async function run() {
       );
       await evalIn(childSession, `(function(){ document.querySelector("#openSettings").click(); return true; })()`);
       await waitForIn(childSession, `document.querySelector(".wsr-settings") !== null`, "settings open for appearance");
-      await evalIn(childSession, `(function(){ document.querySelector('[data-opacity-choice="semi"]').click(); return true; })()`);
-      await waitForIn(childSession, `document.documentElement.getAttribute("data-wsr-opacity") === "semi"`, "semi opacity in guest");
+      await evalIn(childSession, `(function(){ document.querySelector('[data-opacity-choice="transparent"]').click(); return true; })()`);
+      await waitForIn(childSession, `document.documentElement.getAttribute("data-wsr-opacity") === "on"`, "translucent opacity in guest");
+      await waitForIn(
+        parentSession,
+        `window.__shell.state.persist.prefs.some(function(p){ return p && p.appearance && p.appearance.opacity === 60; })`,
+        "translucent opacity posted to shell",
+      );
       await evalIn(childSession, `(function(){ document.querySelector('button[aria-label="关闭设置"]').click(); return true; })()`);
       await waitForIn(childSession, `document.querySelector(".wsr-settings") === null`, "settings closed after appearance");
       await waitForIn(
@@ -785,7 +821,7 @@ async function run() {
         childSession,
         `({ size: document.body.style.backgroundSize, position: document.body.style.backgroundPosition, attr: document.documentElement.getAttribute("data-wsr-opacity") })`,
       );
-      if (first.size !== "1480px 960px" || first.position !== "-220px -12px" || first.attr !== "semi") {
+      if (first.size !== "1480px 960px" || first.position !== "-220px -12px" || first.attr !== "on") {
         throw new Error(`page wallpaper slice geometry mismatch: ${JSON.stringify(first)}`);
       }
       // Elided update: same length, empty image string — guest must keep its
@@ -821,7 +857,7 @@ async function run() {
         childSession,
         `({ image: document.body.style.backgroundImage, opacity: document.documentElement.getAttribute("data-wsr-opacity") })`,
       );
-      if (cleared.image !== "" || cleared.opacity !== "semi") {
+      if (cleared.image !== "" || cleared.opacity !== "on") {
         throw new Error(`source none should only clear the image: ${JSON.stringify(cleared)}`);
       }
       await evalIn(childSession, `window.WsrState.commitPrefs({ appearance: Object.assign({}, window.WsrState.DEFAULT_APPEARANCE) }); true`);
@@ -928,6 +964,119 @@ async function run() {
       );
       const errors = await evalIn(parentSession, `window.__shell.errors()`);
       if (errors.length > 0) throw new Error(`parent shell errors during external open bridge: ${JSON.stringify(errors)}`);
+    });
+
+    await check("embedded markdown links: workspace file tab, anchor scroll and wsr:open-url bridge", async () => {
+      const opened = await evalIn(
+        childSession,
+        `(function(){
+          window.__wsrDirectOpenCalls = [];
+          window.__wsrOriginalOpen = window.open;
+          window.open = function(url){ window.__wsrDirectOpenCalls.push(String(url)); return null; };
+          var row = Array.from(document.querySelectorAll(".treeRow")).find(function(r){ return r.textContent.trim() === "links.md"; });
+          if (!row) return false;
+          row.click();
+          return true;
+        })()`,
+      );
+      if (!opened) throw new Error("links.md tree row missing in embedded workspace");
+      await waitForIn(
+        childSession,
+        `document.querySelector(".wsr-markdownBody h1")?.textContent === "Embedded Links"`,
+        "embedded markdown links render",
+      );
+      await evalIn(
+        childSession,
+        `(function(){
+          var link = Array.from(document.querySelectorAll(".wsr-markdownBody a")).find(function(a){ return a.textContent.includes("Jump heading"); });
+          if (!link) return false;
+          link.click();
+          return true;
+        })()`,
+      );
+      await waitForIn(
+        childSession,
+        `(function(){
+          var box = document.querySelector(".wsr-mdScroll");
+          var heading = Array.from(document.querySelectorAll(".wsr-markdownBody h2")).find(function(h){ return h.textContent === "Target Heading"; });
+          if (!box || !heading) return false;
+          var rect = heading.getBoundingClientRect();
+          var boxRect = box.getBoundingClientRect();
+          return box.scrollTop > 200 && rect.top - boxRect.top >= -4 && rect.top - boxRect.top <= 80;
+        })()`,
+        "embedded markdown anchor scroll",
+      );
+      await evalIn(
+        childSession,
+        `(function(){
+          var link = Array.from(document.querySelectorAll(".wsr-markdownBody a")).find(function(a){ return a.textContent.includes("Open second"); });
+          if (!link) return false;
+          link.click();
+          return true;
+        })()`,
+      );
+      await waitForIn(
+        childSession,
+        `document.getElementById("fileTitle")?.textContent === "second.txt" && document.getElementById("preview")?.textContent.includes("second needle") === true`,
+        "embedded markdown relative file link",
+      );
+      const activeExternal = await evalIn(
+        childSession,
+        `document.querySelector(".wsr-tab.active")?.getAttribute("data-external") || ""`,
+      );
+      if (activeExternal === "true") throw new Error("embedded markdown workspace link opened as external tab");
+
+      await evalIn(
+        childSession,
+        `(function(){
+          var tab = Array.from(document.querySelectorAll(".wsr-tabButton")).find(function(button){ return button.textContent.includes("links.md"); });
+          if (!tab) return false;
+          tab.click();
+          return true;
+        })()`,
+      );
+      await waitForIn(
+        childSession,
+        `document.querySelector(".wsr-markdownBody h1")?.textContent === "Embedded Links"`,
+        "embedded links tab reactivated",
+      );
+      await evalIn(
+        childSession,
+        `(function(){
+          var link = Array.from(document.querySelectorAll(".wsr-markdownBody a")).find(function(a){ return a.textContent.includes("External"); });
+          if (!link) return false;
+          link.click();
+          return true;
+        })()`,
+      );
+      await waitForIn(
+        parentSession,
+        `window.__shell.state.openUrl.includes("https://example.invalid/embedded?x=1")`,
+        "wsr:open-url bridge message",
+      );
+      await evalIn(
+        childSession,
+        `(function(){
+          var link = Array.from(document.querySelectorAll(".wsr-markdownBody a")).find(function(a){ return a.textContent.includes("Unsafe"); });
+          if (link) link.click();
+          return true;
+        })()`,
+      );
+      await sleep(100);
+      const directCalls = await evalIn(childSession, `window.__wsrDirectOpenCalls.slice()`);
+      const shellUrls = await evalIn(parentSession, `window.__shell.state.openUrl.slice()`);
+      if (directCalls.length !== 0) {
+        throw new Error(`embedded markdown link bypassed shell bridge: ${JSON.stringify(directCalls)}`);
+      }
+      if (shellUrls.length !== 1 || shellUrls[0] !== "https://example.invalid/embedded?x=1") {
+        throw new Error(`embedded wsr:open-url mismatch: ${JSON.stringify(shellUrls)}`);
+      }
+      await evalIn(
+        childSession,
+        `(function(){ if (window.__wsrOriginalOpen) window.open = window.__wsrOriginalOpen; delete window.__wsrOriginalOpen; delete window.__wsrDirectOpenCalls; return true; })()`,
+      );
+      const errors = await evalIn(parentSession, `window.__shell.errors()`);
+      if (errors.length > 0) throw new Error(`parent shell errors during markdown link bridge: ${JSON.stringify(errors)}`);
     });
 
     await check("terminal page bridges recover/open/state/ack/input/close over postMessage", async () => {
